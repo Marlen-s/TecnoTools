@@ -94,7 +94,7 @@ function Show-Estado {
   $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\381b4222-f694-41f0-9685-ff5bb260df2e\54533251-82be-4824-96c1-47b60b740d00\75b0ae3f-bce0-45a7-8c89-c9611c25e100'
   $f = Get-ItemProperty $k -ErrorAction SilentlyContinue
   if ($f) { "--- Freq. máx. CPU (MHz, 0 = sem limite): tomada = $($f.ACSettingIndex) | bateria = $($f.DCSettingIndex)" }
-  "--- hiberfil.sys presente: $(Test-Path C:\hiberfil.sys)"
+  "--- hiberfil.sys presente: $([IO.File]::Exists('C:\hiberfil.sys'))"
 }
 
 if ($SomenteLer) { Show-Estado; return }

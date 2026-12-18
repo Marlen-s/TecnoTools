@@ -822,7 +822,8 @@ function Set-TTPerfilDesempenho {
 }
 
 function Set-TTHibernacao {
-  if (Test-Path "$env:SystemDrive\hiberfil.sys") {
+  # Test-Path nao enxerga o hiberfil.sys no Windows PowerShell 5.1 (arquivo de sistema em uso)
+  if ([IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) {
     if (Read-TTSimNao 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?') { powercfg /h off; Write-TT 'Hibernacao desligada.' ok }
   } else {
     if (Read-TTSimNao 'Hibernacao esta desligada. Religar?') { powercfg /h on; Write-TT 'Hibernacao ligada.' ok }
@@ -834,7 +835,7 @@ function Set-TTAcaoTampa {
   $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
   $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
   if ($ac -notmatch '^[0-3]$' -or $dc -notmatch '^[0-3]$') { Write-TT 'Valores invalidos, nada alterado.' aviso; return }
-  if (($ac -eq '2' -or $dc -eq '2') -and -not (Test-Path "$env:SystemDrive\hiberfil.sys")) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
+  if (($ac -eq '2' -or $dc -eq '2') -and -not [IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
   Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $ac
   Invoke-PowerCfg /setdcvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $dc
   Invoke-PowerCfg /setactive $TT_Scheme
@@ -911,12 +912,11 @@ function Invoke-TTLimpeza {
   $sel = @(); $dism = $false
   if (-not $esc) { $sel = @($alvos | Where-Object Padrao) }
   else {
-    foreach ($p in ($esc.ToUpper() -split '[,;\s]+' | Where-Object { $_ })) {
+    foreach ($p in ($esc.ToUpper() -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
       if ($p -eq 'D') { $dism = $true }
       elseif ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $alvos.Count) { $sel += $alvos[[int]$p - 1] }
       else { Write-TT "Opcao '$p' invalida. Nada foi apagado." aviso; return }
     }
-    $sel = @($sel | Select-Object -Unique)
   }
   if ($sel.Count -eq 0 -and -not $dism) { Write-TT 'Nada selecionado.' dim; return }
 
@@ -1094,11 +1094,10 @@ function Invoke-TTAppsFabrica {
   $sel = @()
   if (-not $esc) { $sel = @($alvos | Where-Object Padrao) }
   else {
-    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
       if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $alvos.Count) { $sel += $alvos[[int]$p - 1] }
       else { Write-TT "Opcao '$p' invalida. Nada foi removido." aviso; return }
     }
-    $sel = @($sel | Select-Object -Unique)
   }
   if ($sel.Count -eq 0) { Write-TT 'Nada selecionado.' dim; return }
 
@@ -1139,11 +1138,10 @@ function Invoke-TTDesinstalar {
   $esc = Read-TT 'Numeros separados por virgula (Enter ou 0 = cancelar)'
   if (-not $esc -or $esc -eq '0') { return }
   $sel = @()
-  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
     if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $lista.Count) { $sel += $lista[[int]$p - 1] }
     else { Write-TT "Opcao '$p' invalida. Nada foi removido." aviso; return }
   }
-  $sel = @($sel | Select-Object -Unique)
 
   Write-TT 'Vai desinstalar' titulo
   foreach ($a in $sel) { Write-TTValor $a.Tipo $a.Nome; Show-TTComandoRemocao $a }
@@ -1288,11 +1286,10 @@ function Invoke-TTPrivacidade {
   $sel = @()
   if (-not $esc) { $sel = $itens }
   else {
-    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
       if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $itens.Count) { $sel += $itens[[int]$p - 1] }
       else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
     }
-    $sel = @($sel | Select-Object -Unique)
   }
   if (-not (Read-TTSimNao ("Aplicar {0} item(ns)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   New-TTPontoRestauracao
@@ -1470,11 +1467,11 @@ function Read-TTEscolha([array]$Itens) {
   if ($esc -eq '0') { return }
   if (-not $esc) { return @($Itens | Where-Object Padrao) }
   $sel = @()
-  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
     if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $Itens.Count) { $sel += $Itens[[int]$p - 1] }
     else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
   }
-  $sel | Select-Object -Unique
+  $sel
 }
 # Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
 function Invoke-TTItens([array]$Sel, [string]$Area) {
