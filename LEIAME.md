@@ -46,7 +46,7 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 | S | SMB | SMBv1 cliente (com Enter), servidor e remoção automática; SMB v2/v3; acesso convidado e assinatura SMB (o que mais quebra NAS e scanner no Windows 11 24H2). Mostra o estado de cada um, e escolher um item já ativo desfaz. SMBv1 pede reinício |
 | N | Rede | Testa roteador → DNS → internet e diz onde parou. Opções: limpar DNS (com Enter), renovar IP (o acesso remoto pode cair), resetar Winsock/TCP-IP (pede reinício e perde IP fixo), desligar proxy |
 | W | Reparo do Windows | DISM + SFC (com Enter, 10 a 30 min) e reset do Windows Update. As pastas antigas são renomeadas, e a limpeza (9) apaga depois |
-| H | Hora | Mostra hora, fuso e serviço; sincroniza. Fora de domínio, usa time.windows.com se não houver fonte |
+| H | Hora | Mostra hora, fuso e serviço; avisa se o relógio não sincroniza com nenhum servidor; sincroniza. Fora de domínio, usa time.windows.com se não houver fonte |
 | T | Dados para o chamado | Computador, usuário logado, Windows, serial, IP, MAC, disco e memória, copiados para colar no ticket |
 | B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS |
 | R | Restaurar padrões | Planos de energia padrão, hibernação ligada e BIOS nos padrões do fabricante. Pergunta à parte se desfaz Privacidade e IA (o app Copilot só volta pela Microsoft Store) |

@@ -1689,7 +1689,13 @@ function Invoke-TTHora {
   Write-TTValor 'Fuso horario' (Get-TimeZone).DisplayName
   $sv = (Get-Service w32time).Status
   Write-TTValor 'Servico de hora' $sv $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
-  if ($sv -eq 'Running') { Write-TTValor 'Fonte' ((w32tm.exe /query /source 2>$null | Out-String).Trim()) }
+  if ($sv -eq 'Running') {
+    $fonte = (w32tm.exe /query /source 2>$null | Out-String).Trim()
+    # Sem servidor de hora o Windows nunca corrige o relogio (o texto da fonte nao muda com o idioma)
+    $semFonte = $fonte -match 'Local CMOS Clock|Free-running'
+    Write-TTValor 'Fonte' $fonte $(if ($semFonte) { 'aviso' } else { 'texto' })
+    if ($semFonte) { Write-TT 'O relogio nao sincroniza com nenhum servidor e vai se atrasar ou adiantar: sincronize abaixo.' aviso }
+  }
   Write-TT 'Relogio errado causa falha de login no Office/Teams e erro de certificado em sites.' dim
   if (-not (Read-TTSimNao 'Sincronizar o relogio agora?')) { return }
   Set-Service w32time -StartupType Automatic; Start-Service w32time -ErrorAction SilentlyContinue
