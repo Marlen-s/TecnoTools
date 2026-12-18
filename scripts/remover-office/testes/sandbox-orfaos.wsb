@@ -1,0 +1,15 @@
+<Configuration>
+  <!-- Teste do modo "Limpar só registros órfãos" no Windows Sandbox (descartável, some ao fechar).
+       Ajuste HostFolder se o repositório estiver em outra pasta. Instruções em testes/LEIA-ME.md -->
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\Projetos Claude\TecnoTools\scripts\remover-office</HostFolder>
+      <SandboxFolder>C:\office-remover</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <Networking>Disable</Networking>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit -NoProfile -ExecutionPolicy Bypass -File C:\office-remover\testes\teste-sandbox.ps1'"</Command>
+  </LogonCommand>
+</Configuration>

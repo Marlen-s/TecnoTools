@@ -1,0 +1,1898 @@
+# TecnoTools v2 - diagnostico e otimizacao de notebooks (Dell, Lenovo e outros)
+# Uso (PowerShell como administrador):
+#   irm https://tecnotools.temlugar.dev | iex
+#   (redireciona para https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1)
+# ou localmente:
+#   powershell -ExecutionPolicy Bypass -File .\tecnotools.ps1
+# Arquivo 100% ASCII de proposito: funciona igual via irm|iex e via arquivo em qualquer codificacao.
+# Caracteres especiais (linhas, blocos) sao gerados em tempo de execucao com [char].
+# Variaveis de ambiente opcionais:
+#   TECNOTOOLS_SEM_MENU=1  carrega as funcoes sem abrir o menu (testes)
+#   TECNOTOOLS_CORES=16    forca as 16 cores classicas do console
+
+$ErrorActionPreference = 'Continue'
+$TT_Versao  = '2.1.0'
+$TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
+$TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
+$TT_UrlBase = 'https://raw.githubusercontent.com/Marlen-s/TecnoTools/main'   # scripts extras (ex.: remover-office)
+$TT_BiosNs  = 'root\dcim\sysman\biosattributes'
+$TT_Scheme  = 'SCHEME_CURRENT'
+$TT_Modos   = @{
+  'ded574b5-45a0-4f42-8737-46345c09c238' = 'Melhor desempenho'
+  '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Melhor eficiencia'
+  '00000000-0000-0000-0000-000000000000' = 'Equilibrado'
+}
+
+# ---------- tela ----------
+$E = [char]27
+$TT_Paleta = @{
+  fundo    = '8;15;26'      # #080F1A
+  texto    = '201;209;217'
+  dim      = '110;118;129'
+  ok       = '63;185;80'
+  aviso    = '227;179;65'
+  erro     = '248;81;73'
+  azul     = '61;107;192'   # #3D6BC0
+  ciano    = '154;210;236'  # #9AD2EC
+  destaque = '79;117;254'   # #4F75FE
+}
+$TT_Cor16 = @{ texto='Gray'; dim='DarkGray'; ok='Green'; aviso='Yellow'; erro='Red'; azul='Blue'; ciano='Cyan'; destaque='Cyan' }
+
+if (-not ('TT.Con' -as [type])) {
+  Add-Type -Namespace TT -Name Con -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+'@
+}
+if (-not ('TT.Power' -as [type])) {
+  Add-Type -Namespace TT -Name Power -MemberDefinition @'
+[DllImport("powrprof.dll")] public static extern uint PowerSetUserConfiguredACPowerMode(ref Guid g);
+[DllImport("powrprof.dll")] public static extern uint PowerSetUserConfiguredDCPowerMode(ref Guid g);
+[DllImport("powrprof.dll")] public static extern uint PowerGetUserConfiguredACPowerMode(out Guid g);
+[DllImport("powrprof.dll")] public static extern uint PowerGetUserConfiguredDCPowerMode(out Guid g);
+'@
+}
+
+function Enable-TTAnsi {
+  if ($env:TECNOTOOLS_CORES -eq '16') { return $false }
+  try {
+    $h = [TT.Con]::GetStdHandle(-11); $m = [uint32]0
+    if (-not [TT.Con]::GetConsoleMode($h, [ref]$m)) { return [bool]$Host.UI.SupportsVirtualTerminal }
+    if ($m -band 4) { return $true }
+    return [TT.Con]::SetConsoleMode($h, ($m -bor 4))
+  } catch { return $false }
+}
+$script:TT_Ansi = Enable-TTAnsi
+$TT_Linha = if ($script:TT_Ansi) { [string][char]0x2500 } else { '-' }
+
+# Escreve um trecho colorido. Cores: texto, dim, ok, aviso, erro, azul, ciano, destaque.
+function Write-TTSeg([string]$Texto, [string]$Cor = 'texto', [switch]$SemQuebra) {
+  if ($script:TT_Ansi) {
+    Write-Host ("{0}[48;2;{1}m{0}[38;2;{2}m{3}" -f $E, $TT_Paleta.fundo, $TT_Paleta[$Cor], $Texto) -NoNewline:$SemQuebra
+  } else {
+    Write-Host $Texto -ForegroundColor $TT_Cor16[$Cor] -NoNewline:$SemQuebra
+  }
+}
+function Clear-TTTela {
+  if ($script:TT_Ansi) { Write-Host ("{0}[48;2;{1}m{0}[2J{0}[3J{0}[H" -f $E, $TT_Paleta.fundo) -NoNewline }
+  else { Clear-Host }
+}
+function Reset-TTTela {
+  if ($script:TT_Ansi) { Write-Host "$E[0m" -NoNewline; Clear-Host }
+}
+
+# Linha com tipo (ok/aviso/erro/titulo/texto/dim) e registro no log.
+function Write-TT([string]$Msg, [string]$Tipo = 'texto') {
+  $Tipo = switch ($Tipo) { 'Green' {'ok'} 'Yellow' {'aviso'} 'Red' {'erro'} 'Cyan' {'titulo'} 'Gray' {'texto'} default {$Tipo} }
+  switch ($Tipo) {
+    'ok'     { Write-TTSeg '  [ OK ] ' ok -SemQuebra;    Write-TTSeg $Msg texto }
+    'aviso'  { Write-TTSeg '  [ !! ] ' aviso -SemQuebra; Write-TTSeg $Msg aviso }
+    'erro'   { Write-TTSeg '  [ XX ] ' erro -SemQuebra;  Write-TTSeg $Msg erro }
+    'titulo' { Write-TTSeg ''; Write-TTSeg '  :: ' azul -SemQuebra; Write-TTSeg $Msg destaque }
+    default  { Write-TTSeg "  $Msg" $Tipo }
+  }
+  # So grava depois que Initialize-TTPasta conferiu a pasta (ver abaixo)
+  if ($script:TT_PastaSegura) { try { Add-Content -Path $TT_Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $Msg) -ErrorAction Stop } catch {} }
+}
+
+# ProgramData deixa qualquer usuario criar pastas. Se alguem sem administrador criou C:\ProgramData\TecnoTools
+# antes (ou colocou um atalho/juncao dentro dela), o log e os relatorios poderiam ser gravados em outro lugar.
+# Por isso: dono tem de ser Administradores ou SYSTEM, nada dentro pode ser juncao/link, e so administradores gravam.
+# Percorre na mao (sem -Recurse) para nunca entrar numa juncao.
+function Test-TTPastaConfiavel([string]$Caminho) {
+  $i = Get-Item -LiteralPath $Caminho -Force -ErrorAction SilentlyContinue
+  if (-not $i -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+  try { $dono = (Get-Acl -LiteralPath $i.FullName -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return $false }
+  if ($dono -notin 'S-1-5-32-544', 'S-1-5-18') { return $false }
+  if ($i.PSIsContainer) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $i.FullName -Force -ErrorAction SilentlyContinue)) { if (-not (Test-TTPastaConfiavel $f.FullName)) { return $false } }
+  }
+  $true
+}
+function Add-TTLog([string]$Linha) {
+  if ($script:TT_PastaSegura) { Add-Content -Path $TT_Log -Value $Linha -ErrorAction SilentlyContinue }
+}
+function Initialize-TTPasta {
+  $script:TT_PastaSegura = $false
+  if (Test-Path -LiteralPath $TT_Dir) {
+    if (-not (Test-TTPastaConfiavel $TT_Dir)) {
+      # Renomear e seguro mesmo com juncoes dentro (apagar poderia seguir a juncao)
+      $novo = '{0}.suspeita-{1:yyyyMMdd-HHmmss}' -f $TT_Dir, (Get-Date)
+      try { Rename-Item -LiteralPath $TT_Dir -NewName (Split-Path $novo -Leaf) -ErrorAction Stop }
+      catch { Write-TT "A pasta $TT_Dir nao e confiavel e nao foi possivel move-la. Log e relatorios desativados nesta sessao." erro; return }
+      Write-TT "A pasta $TT_Dir tinha dono ou atalho estranho e foi movida para $novo (confira o conteudo)." aviso
+    }
+  }
+  try {
+    New-Item -ItemType Directory -Path $TT_Dir -Force -ErrorAction Stop | Out-Null
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    $heranca = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    foreach ($r in @(@('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
+      $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (New-Object Security.Principal.SecurityIdentifier $r[0]), $r[1], $heranca, 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $TT_Dir -AclObject $acl -ErrorAction Stop
+    $script:TT_PastaSegura = $true
+  } catch { Write-TT "Nao foi possivel proteger $TT_Dir ($($_.Exception.Message)). Log e relatorios desativados nesta sessao." aviso }
+}
+# Linha "rotulo ..... valor" com o valor colorido.
+function Write-TTValor([string]$Rotulo, $Valor, [string]$Cor = 'texto') {
+  Write-TTSeg ("     {0,-26}" -f $Rotulo) dim -SemQuebra
+  Write-TTSeg "$Valor" $Cor
+}
+
+function Test-TTAdmin {
+  ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+function Read-TT([string]$Pergunta) {
+  Write-TTSeg "  $Pergunta " ciano -SemQuebra
+  Write-TTSeg '> ' destaque -SemQuebra
+  Read-Host
+}
+function Read-TTSimNao([string]$Pergunta) {
+  Write-TTSeg "  $Pergunta " aviso -SemQuebra
+  Write-TTSeg '(s/n) > ' destaque -SemQuebra
+  return ((Read-Host) -match '^(s|sim|y|yes)$')
+}
+function Wait-TT { Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-Host | Out-Null }
+function Invoke-PowerCfg { param([Parameter(ValueFromRemainingArguments)]$a) & powercfg.exe @a 2>$null | Out-Null }
+
+# ---------- maquina ----------
+function Get-TTMaquina {
+  $cs  = Get-CimInstance Win32_ComputerSystem
+  $csp = Get-CimInstance Win32_ComputerSystemProduct -ErrorAction SilentlyContinue
+  $enc = Get-CimInstance Win32_SystemEnclosure -ErrorAction SilentlyContinue
+  $fab = "$($cs.Manufacturer)".Trim()
+  $marca = if ($fab -match 'Dell') { 'Dell' } elseif ($fab -match 'Lenovo') { 'Lenovo' } elseif ($fab -match '^(HP|Hewlett)') { 'HP' } else { 'Outra' }
+  # Na Lenovo, Model e o codigo do tipo (ex.: 20XW); o nome comercial fica em Version
+  $modelo = if ($marca -eq 'Lenovo' -and $csp.Version) { "$($csp.Version) ($($cs.Model))" } else { "$($cs.Model)".Trim() }
+  $portatil = ($enc.ChassisTypes | Where-Object { $_ -in 8,9,10,11,14,30,31,32 }) -or [bool](Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
+  $bios = switch ($marca) { 'Dell' { Test-TTDellBios } 'Lenovo' { Test-TTLenovoBios } default { $false } }
+  [pscustomobject]@{
+    Marca = $marca; Fabricante = $fab; Modelo = $modelo; Equipamento = "$fab $modelo"
+    Serie = "$($enc.SerialNumber)".Trim(); Portatil = [bool]$portatil; BiosWmi = [bool]$bios
+  }
+}
+
+# ---------- BIOS Dell ----------
+function Test-TTDellBios {
+  try { $null = Get-CimInstance -Namespace $TT_BiosNs -ClassName EnumerationAttribute -ErrorAction Stop | Select-Object -First 1; $true } catch { $false }
+}
+function Get-TTDellAtributo([string]$Nome) {
+  foreach ($c in 'EnumerationAttribute','IntegerAttribute') {
+    try { $a = Get-CimInstance -Namespace $TT_BiosNs -ClassName $c -ErrorAction Stop | Where-Object AttributeName -eq $Nome; if ($a) { return $a } } catch {}
+  }
+  $null
+}
+# Atributo da BIOS em formato unico (CurrentValue / PossibleValue) para Dell e Lenovo.
+function Get-TTAtributoBios([string]$Nome) {
+  if ($script:TT_Maq.Marca -ne 'Lenovo') { return Get-TTDellAtributo $Nome }
+  $c = Get-TTLenovoConfig | Where-Object Nome -eq $Nome | Select-Object -First 1
+  if ($c) { [pscustomobject]@{ CurrentValue = $c.Valor; PossibleValue = @(Get-TTLenovoOpcoes $c) } }
+}
+function Get-TTBiosValor([string]$Nome) {
+  if ($script:TT_Maq.Marca -eq 'Lenovo') { return (Get-TTLenovoConfig | Where-Object Nome -eq $Nome | Select-Object -First 1).Valor }
+  (Get-TTDellAtributo $Nome).CurrentValue
+}
+# Opcoes mostradas no resumo e no relatorio (so as que existem no modelo). Turbo/HT desligados = aviso.
+function Get-TTBiosResumo {
+  $nomes = if ($script:TT_Maq.Marca -eq 'Lenovo') {
+    $cfg = @(Get-TTLenovoConfig)
+    'AdaptiveThermalManagementAC', 'AdaptiveThermalManagementBattery', 'IntelTurboBoostTechnology', 'HyperThreadingTechnology', 'SecureBoot' |
+      ForEach-Object { $n = $_; $c = $cfg | Where-Object Nome -eq $n | Select-Object -First 1; if ($c) { [pscustomobject]@{ Nome = $n; Valor = $c.Valor } } }
+    [pscustomobject]@{ Nome = 'Opcoes disponiveis via WMI'; Valor = $cfg.Count }
+  } else {
+    'ThermalManagement', 'PowerOnLidOpen', 'TurboMode', 'SpeedShift', 'PeakShift', 'AdvBatteryChargeCfg', 'PrimaryBattChargeCfg' |
+      ForEach-Object { $v = Get-TTBiosValor $_; if ($null -ne $v) { [pscustomobject]@{ Nome = $_; Valor = $v } } }
+  }
+  foreach ($x in $nomes) {
+    $st = if ($x.Nome -in 'TurboMode', 'SpeedShift', 'IntelTurboBoostTechnology', 'HyperThreadingTechnology' -and $x.Valor -notin 'Enabled', 'Enable') { 'aviso' } else { 'texto' }
+    [pscustomobject]@{ Nome = $x.Nome; Valor = "$($x.Valor)"; Status = $st }
+  }
+}
+# Perfil termico por marca: nome da opcao e valor padrao (recomendado).
+$TT_Termico = @{ Dell = @('ThermalManagement', 'Optimized'); Lenovo = @('AdaptiveThermalManagementAC', 'Balanced') }
+
+# Senha da BIOS: pedida uma vez e mantida so na memoria desta sessao (SecureString).
+function Read-TTSenhaBios {
+  if ($script:TT_SenhaBios) { return $true }
+  Write-TT 'BIOS: recusado. A BIOS deste equipamento tem senha de administrador.' aviso
+  Write-TTSeg '  Senha da BIOS (Enter para pular) ' ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra
+  $s = Read-Host -AsSecureString
+  if ($s.Length -eq 0) { return $false }
+  $script:TT_SenhaBios = $s; $true
+}
+function ConvertFrom-TTSenhaBios {
+  $ptr = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($script:TT_SenhaBios)
+  try { [Runtime.InteropServices.Marshal]::PtrToStringUni($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($ptr) }
+}
+
+function Set-TTBios([string]$Nome, [string]$Valor) {
+  if ($script:TT_Maq.Marca -eq 'Lenovo') { return Set-TTLenovoBios $Nome $Valor }
+  if (-not (Test-TTDellBios)) { Write-TT "BIOS: interface WMI da Dell nao encontrada neste equipamento." aviso; return $false }
+  $atual = Get-TTBiosValor $Nome
+  if ($null -eq $atual) { Write-TT "BIOS: opcao '$Nome' nao existe neste modelo." aviso; return $false }
+  if ($atual -eq $Valor) { Write-TT "BIOS: $Nome ja esta em $Valor" ok; return $true }
+  $i = Get-CimInstance -Namespace $TT_BiosNs -ClassName BIOSAttributeInterface
+  $arg = @{ AttributeName = $Nome; AttributeValue = $Valor; SecType = [uint32]0; SecHndCount = [uint32]0; SecHandle = [byte[]]@() }
+  $r = Invoke-CimMethod -InputObject $i -MethodName SetAttribute -Arguments $arg
+  if ($r.Status -eq 2 -or $r.Status -eq 1) {
+    if (-not (Read-TTSenhaBios)) { return $false }
+    $b = [Text.Encoding]::ASCII.GetBytes((ConvertFrom-TTSenhaBios))
+    $arg.SecType = [uint32]1; $arg.SecHndCount = [uint32]$b.Length; $arg.SecHandle = $b
+    $r = Invoke-CimMethod -InputObject $i -MethodName SetAttribute -Arguments $arg
+    [Array]::Clear($b, 0, $b.Length)
+    if ($r.Status -ne 0) { $script:TT_SenhaBios = $null }
+  }
+  if ($r.Status -eq 0) { Write-TT "BIOS: $Nome -> $Valor (vale apos reiniciar)" ok; $script:TT_PrecisaReiniciar = $true; return $true }
+  Write-TT "BIOS: $Nome falhou (status $($r.Status))" erro; return $false
+}
+
+$TT_DescTermico = @{
+  Optimized        = 'padrao da Dell, equilibrado (recomendado)'
+  UltraPerformance = 'maximo desempenho; esquenta e faz mais barulho'
+  Cool             = 'carcaca mais fria (uso no colo); perde desempenho'
+  Quiet            = 'ventoinha baixa; perde mais desempenho'
+  Balanced            = 'padrao da Lenovo, equilibrado (recomendado)'
+  MaximizePerformance = 'maximo desempenho; esquenta e faz mais barulho'
+}
+$TT_DescCarga = @{
+  Adaptive      = 'a BIOS aprende o uso e ajusta a carga (recomendado)'
+  Standard      = 'carga normal ate 100%'
+  Express       = 'carga rapida; desgasta mais a bateria'
+  ExpressCharge = 'carga rapida; desgasta mais a bateria'
+  PrimAcUse     = 'vive na tomada: carrega menos para preservar'
+  Custom        = 'voce define inicio e fim (ex.: 50% a 80%)'
+}
+# Lista as opcoes que a BIOS aceita e devolve a escolhida ($null se invalida). Enter = $Padrao.
+function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao) {
+  $a = Get-TTAtributoBios $Nome
+  if (-not $a) { return $null }
+  $vals = @($a.PossibleValue | Where-Object { $_ })
+  if ($vals.Count -eq 0) { Write-TT "A BIOS nao informou os valores aceitos para $Nome." aviso; return $null }
+  for ($i = 0; $i -lt $vals.Count; $i++) {
+    $atual = if ($vals[$i] -eq $a.CurrentValue) { '  <- atual' } else { '' }
+    Write-TTSeg ("     {0}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg ("{0,-18}" -f $vals[$i]) texto -SemQuebra
+    Write-TTSeg ("{0}{1}" -f $Desc[$vals[$i]], $atual) dim
+  }
+  $n = Read-TT "Numero (Enter = $Padrao)"
+  if (-not $n) { return $Padrao }
+  if ($n -match '^\d+$' -and [int]$n -ge 1 -and [int]$n -le $vals.Count) { return $vals[[int]$n - 1] }
+  return $null
+}
+function Read-TTPerfilTermico {
+  $t = $TT_Termico[$script:TT_Maq.Marca]
+  Write-TT 'Perfil termico da BIOS:' dim
+  Read-TTOpcaoBios $t[0] $TT_DescTermico $t[1]
+}
+
+# Modo de carga da bateria; no Custom pede inicio e fim dentro dos limites da BIOS.
+function Set-TTCargaBateria {
+  Write-TT 'Modo de carga da bateria:' dim
+  $modo = Read-TTOpcaoBios 'PrimaryBattChargeCfg' $TT_DescCarga 'Adaptive'
+  if (-not $modo) { Write-TT 'Opcao invalida ou indisponivel, nada alterado.' aviso; return }
+  if ($modo -eq 'Custom') {
+    $ini = Get-TTDellAtributo 'CustomChargeStart'; $fim = Get-TTDellAtributo 'CustomChargeStop'
+    if (-not $ini -or -not $fim) { Write-TT 'Este modelo nao aceita inicio/fim personalizados.' aviso; return }
+    $a = Read-TT "Comecar a carregar abaixo de quantos % ($($ini.LowerBound)-$($ini.UpperBound))"
+    $b = Read-TT "Parar de carregar em quantos % ($($fim.LowerBound)-$($fim.UpperBound))"
+    if ($a -notmatch '^\d+$' -or $b -notmatch '^\d+$' -or [int]$a -lt $ini.LowerBound -or [int]$a -gt $ini.UpperBound -or
+        [int]$b -lt $fim.LowerBound -or [int]$b -gt $fim.UpperBound -or ([int]$b - [int]$a) -lt 5) {
+      Write-TT 'Valores invalidos (o fim precisa ser pelo menos 5 pontos acima do inicio). Nada alterado.' aviso; return
+    }
+    # Ordem importa: a BIOS recusa inicio >= fim atual
+    if ([int]$a -ge [int]$fim.CurrentValue) { $ok = (Set-TTBios 'CustomChargeStop' $b) -and (Set-TTBios 'CustomChargeStart' $a) }
+    else { $ok = (Set-TTBios 'CustomChargeStart' $a) -and (Set-TTBios 'CustomChargeStop' $b) }
+    if (-not $ok) { return }
+  }
+  [void](Set-TTBios 'PrimaryBattChargeCfg' $modo)
+}
+
+# ---------- BIOS Lenovo (ThinkPad / ThinkCentre / ThinkStation) ----------
+# shortcut: testado so com BIOS simulada; conferir nomes e senha num ThinkPad real antes de usar em cliente.
+function Test-TTLenovoBios {
+  try { $null = Get-CimInstance -Namespace 'root\wmi' -ClassName Lenovo_BiosSetting -ErrorAction Stop | Select-Object -First 1; $true } catch { $false }
+}
+# CurrentSetting vem como "Nome,Valor" ou, nos modelos novos, "Nome,Valor;[Optional:a,b,c]".
+function Get-TTLenovoConfig {
+  try { $lista = @(Get-CimInstance -Namespace 'root\wmi' -ClassName Lenovo_BiosSetting -ErrorAction Stop) } catch { return }
+  foreach ($x in $lista) {
+    if (-not $x.CurrentSetting) { continue }
+    $p = $x.CurrentSetting -split ';', 2
+    $nv = $p[0] -split ',', 2
+    $ops = if ($p.Count -gt 1 -and $p[1] -match '\[Optional:([^\]]*)\]') { @($Matches[1] -split ',') } else { @() }
+    [pscustomobject]@{ Nome = $nv[0]; Valor = $nv[1]; Opcoes = $ops }
+  }
+}
+function Invoke-TTLenovoMetodo([string]$Classe, [string]$Metodo, [hashtable]$Arg) {
+  $i = Get-CimInstance -Namespace 'root\wmi' -ClassName $Classe -ErrorAction Stop | Select-Object -First 1
+  Invoke-CimMethod -InputObject $i -MethodName $Metodo -Arguments $Arg -ErrorAction Stop
+}
+# Modelos antigos nao trazem [Optional:...]; a lista vem de Lenovo_GetBiosSelections.
+function Get-TTLenovoOpcoes($Config) {
+  if ($Config.Opcoes.Count) { return $Config.Opcoes }
+  try { @("$((Invoke-TTLenovoMetodo 'Lenovo_GetBiosSelections' 'GetBiosSelections' @{ Item = $Config.Nome }).Selections)" -split ',' | Where-Object { $_ }) } catch { @() }
+}
+# Grava (SetBiosSetting) e confirma (SaveBiosSettings). Com senha: "Nome,Valor,senha,ascii,us".
+function Set-TTLenovoBios([string]$Nome, [string]$Valor) {
+  $atual = Get-TTBiosValor $Nome
+  if ($null -eq $atual) { Write-TT "BIOS: opcao '$Nome' nao existe neste modelo." aviso; return $false }
+  if ($atual -eq $Valor) { Write-TT "BIOS: $Nome ja esta em $Valor" ok; return $true }
+  $senha = $null
+  try {
+    $r = "$((Invoke-TTLenovoMetodo 'Lenovo_SetBiosSetting' 'SetBiosSetting' @{ parameter = "$Nome,$Valor" }).return)"
+    if ($r -eq 'Access Denied') {
+      if (-not (Read-TTSenhaBios)) { return $false }
+      $senha = ConvertFrom-TTSenhaBios
+      $r = "$((Invoke-TTLenovoMetodo 'Lenovo_SetBiosSetting' 'SetBiosSetting' @{ parameter = "$Nome,$Valor,$senha,ascii,us" }).return)"
+    }
+    if ($r -eq 'Success') {
+      $sv = if ($senha) { "$senha,ascii,us" } else { '' }
+      $r = "$((Invoke-TTLenovoMetodo 'Lenovo_SaveBiosSettings' 'SaveBiosSettings' @{ parameter = $sv }).return)"
+    }
+  } catch { $r = ($_.Exception.Message -replace '\s+', ' ').Trim() }
+  finally { $senha = $null }
+  if ($r -eq 'Success') { Write-TT "BIOS: $Nome -> $Valor (vale apos reiniciar)" ok; $script:TT_PrecisaReiniciar = $true; return $true }
+  if ($r -eq 'Access Denied') { $script:TT_SenhaBios = $null }
+  Write-TT "BIOS: $Nome falhou ($r)" erro; $false
+}
+
+# ---------- seguranca ----------
+function New-TTPontoRestauracao {
+  try {
+    Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
+    Checkpoint-Computer -Description "TecnoTools $TT_Versao" -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction SilentlyContinue
+    Write-TT 'Ponto de restauracao criado.' ok
+  } catch { Write-TT "Ponto de restauracao nao criado ($($_.Exception.Message.Trim())). Seguindo." aviso }
+}
+
+# ---------- diagnostico ----------
+function Show-TTEstado {
+  $m = $script:TT_Maq
+  $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+  $os = Get-CimInstance Win32_OperatingSystem
+  $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+  $disco = Get-PSDrive ($env:SystemDrive.TrimEnd(':'))
+  $livre = $disco.Free / 1GB; $total = ($disco.Used + $disco.Free) / 1GB
+
+  Write-TT 'Equipamento' titulo
+  Write-TTValor 'Fabricante / modelo' $m.Equipamento
+  if ($m.Serie) { Write-TTValor 'Numero de serie' $m.Serie }
+  Write-TTValor 'Nome' $env:COMPUTERNAME
+  Write-TTValor 'Processador' $cpu
+  Write-TTValor 'Memoria' "$ram GB"
+  Write-TTValor 'Windows' "$($os.Caption) (build $($os.BuildNumber))"
+  Write-TTValor "Disco $env:SystemDrive" ("{0:N0} GB livres de {1:N0} GB" -f $livre, $total) $(if ($livre / $total -lt 0.15) {'aviso'} else {'ok'})
+  $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
+  if ($bat) { Write-TTValor 'Bateria' ("{0}%  ({1})" -f $bat.EstimatedChargeRemaining, $(if ($bat.BatteryStatus -eq 2) {'na tomada'} else {'na bateria'})) }
+
+  Write-TT "BIOS ($($m.Marca))" titulo
+  if ($m.BiosWmi) {
+    foreach ($l in Get-TTBiosResumo) { Write-TTValor $l.Nome $l.Valor $l.Status }
+  } elseif ($m.Marca -in 'Dell','Lenovo') {
+    Write-TT 'Interface WMI da BIOS indisponivel (linha de consumo, BIOS antiga ou sem admin).' aviso
+  } else {
+    Write-TT "Ajustes de BIOS ainda nao suportados para $($m.Fabricante)." dim
+  }
+
+  Write-TT 'Energia (Windows)' titulo
+  $ac = [Guid]::Empty; $dc = [Guid]::Empty
+  [void][TT.Power]::PowerGetUserConfiguredACPowerMode([ref]$ac); [void][TT.Power]::PowerGetUserConfiguredDCPowerMode([ref]$dc)
+  Write-TTValor 'Modo de energia' "tomada = $($TT_Modos["$ac"])  |  bateria = $($TT_Modos["$dc"])"
+  $act = (powercfg /getactivescheme) -replace '.*:\s*([0-9a-f-]{36}).*','$1'
+  $k = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$act\54533251-82be-4824-96c1-47b60b740d00\75b0ae3f-bce0-45a7-8c89-c9611c25e100"
+  $f = Get-ItemProperty $k -ErrorAction SilentlyContinue
+  if ($f) {
+    $fmt = { param($v) if ($v -eq 0) { 'sem limite' } else { "$v MHz" } }
+    Write-TTValor 'Freq. maxima da CPU' "tomada = $(& $fmt $f.ACSettingIndex)  |  bateria = $(& $fmt $f.DCSettingIndex)"
+  }
+  if ($m.Portatil) {
+    $lk = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$act\4f971e89-eebd-4455-a8de-9e59040e7347\5ca83367-6e45-459f-a27b-476b1d01c936"
+    $l = Get-ItemProperty $lk -ErrorAction SilentlyContinue
+    $acoes = @('Nada','Suspender','Hibernar','Desligar')
+    if ($l) { Write-TTValor 'Ao fechar a tampa' "tomada = $($acoes[$l.ACSettingIndex])  |  bateria = $($acoes[$l.DCSettingIndex])" }
+    else { Write-TTValor 'Ao fechar a tampa' 'padrao do Windows (Suspender)' }
+  }
+  $hib = Get-Item "$env:SystemDrive\hiberfil.sys" -Force -ErrorAction SilentlyContinue
+  if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) aviso }
+  else { Write-TTValor 'Hibernacao' 'desligada' ok }
+}
+
+# ---------- diagnostico completo ----------
+# Os dados ficam em secoes (titulo + linhas rotulo/valor/status), usadas pela tela e pelo HTML.
+function New-TTSecao([string]$Titulo) { [pscustomobject]@{ Titulo = $Titulo; Linhas = New-Object Collections.Generic.List[object] } }
+function Add-TTLinha($Secao, [string]$Rotulo, $Valor, [string]$Status = 'texto') {
+  $Secao.Linhas.Add([pscustomobject]@{ Rotulo = $Rotulo; Valor = "$Valor"; Status = $Status })
+}
+function Format-TTBytes([double]$b) {
+  if ($b -ge 1GB) { '{0:N1} GB' -f ($b / 1GB) } elseif ($b -ge 1MB) { '{0:N0} MB' -f ($b / 1MB) } else { '{0:N0} KB' -f ($b / 1KB) }
+}
+
+function Get-TTTemperaturaAcpi {
+  # Sensor ACPI: aproximado e ausente em muitos modelos (ex.: Dell Latitude). Valores absurdos sao descartados.
+  try {
+    $z = Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop
+    $c = [math]::Round((($z | Measure-Object CurrentTemperature -Maximum).Maximum / 10) - 273.15)
+    if ($c -gt 5 -and $c -lt 120) { return $c }
+  } catch {}
+  $null
+}
+
+# Locais de lixo: usados no diagnostico e na limpeza. Nunca inclui pastas pessoais.
+function Get-TTAlvosLixo {
+  $u = "$env:SystemDrive\Users\*\AppData\Local"
+  # Padrao = entra quando o tecnico so aperta Enter. Aviso = aparece ao lado do item.
+  $a = { param($Id, $Nome, $Caminhos, $Padrao, $Aviso) [pscustomobject]@{ Id = $Id; Nome = $Nome; Caminhos = @($Caminhos); Padrao = $Padrao; Aviso = $Aviso } }
+  @(
+    & $a 'temp-usuarios' 'Temporarios dos usuarios'            @("$u\Temp") $true ''
+    & $a 'temp-windows'  'Temporarios do Windows'              @("$env:SystemRoot\Temp") $true ''
+    & $a 'wu-cache'      'Downloads do Windows Update'         @("$env:SystemRoot\SoftwareDistribution\Download") $true 'o Windows baixa de novo se precisar'
+    & $a 'wu-antigo'     'Windows Update antigo (apos reset)'  @("$env:SystemRoot\SoftwareDistribution.old-*", "$env:SystemRoot\System32\catroot2.old-*") $true 'copia guardada pela opcao W'
+    & $a 'delivery'      'Otimizacao de entrega (cache)'       @("$env:SystemRoot\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache") $true ''
+    & $a 'dumps'         'Despejos de memoria (travamentos)'   @("$env:SystemRoot\Minidump", "$env:SystemRoot\MEMORY.DMP", "$u\CrashDumps") $true 'so servem para investigar tela azul'
+    & $a 'wer'           'Relatorios de erro do Windows'       @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue") $true ''
+    & $a 'navegadores'   'Cache dos navegadores (Edge/Chrome)' @("$u\Microsoft\Edge\User Data\*\Cache", "$u\Google\Chrome\User Data\*\Cache") $true 'logins, senhas e historico ficam'
+    & $a 'miniaturas'    'Cache de miniaturas'                 @("$u\Microsoft\Windows\Explorer\thumbcache_*.db") $true 'o Windows recria'
+    & $a 'lixeira'       'Lixeira (todos os usuarios)'         @("$env:SystemDrive\`$Recycle.Bin\*") $false 'arquivos que o usuario apagou: confirme com ele'
+    & $a 'windows-old'   'Windows anterior (Windows.old)'      @("$env:SystemDrive\Windows.old") $false 'impede voltar para a versao anterior do Windows'
+  )
+}
+# Percorre na mao: no Windows PowerShell 5.1, o Get-ChildItem -Recurse as vezes lanca erro terminal
+# ("The system cannot find the file specified") quando algo some no meio (cache em uso, link quebrado),
+# e o -ErrorAction nao segura. Aqui cada pasta tem seu try, e links/juncoes nao sao seguidos.
+function Get-TTTamanhoPasta([string]$Pasta) {
+  $total = [int64]0
+  $pilha = New-Object Collections.Generic.Stack[string]
+  $pilha.Push($Pasta)
+  while ($pilha.Count) {
+    $d = $pilha.Pop()
+    try {
+      foreach ($f in (New-Object IO.DirectoryInfo $d).EnumerateFileSystemInfos()) {
+        if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($f -is [IO.DirectoryInfo]) { $pilha.Push($f.FullName) } else { $total += $f.Length }
+      }
+    } catch {}
+  }
+  $total
+}
+function Get-TTTamanhoCaminhos([string[]]$Caminhos) {
+  $total = [int64]0
+  foreach ($c in $Caminhos) {
+    foreach ($item in @(Get-Item -Path $c -Force -ErrorAction SilentlyContinue)) {
+      try {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ($item.PSIsContainer) { $total += Get-TTTamanhoPasta $item.FullName } else { $total += [int64]$item.Length }
+      } catch {}
+    }
+  }
+  $total
+}
+
+# Velocidade do disco do sistema com o WinSAT (leitura aleatoria, leitura e escrita sequencial).
+function Invoke-TTWinSat {
+  $out = & "$env:SystemRoot\System32\winsat.exe" disk -drive ($env:SystemDrive.TrimEnd(':')) 2>&1 | Out-String
+  $r = [ordered]@{}
+  foreach ($l in $out -split "`r?`n") {
+    if ($l -match 'Disk\s+(Random 16\.0 Read|Sequential 64\.0 Read|Sequential 64\.0 Write)\s+([\d\.]+)\s+MB/s') {
+      $tipo = $Matches[1]; $valor = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+      $nome = if ($tipo -like 'Random*') { 'Leitura aleatoria (4K)' } elseif ($tipo -like '*Read') { 'Leitura sequencial' } else { 'Escrita sequencial' }
+      $r[$nome] = $valor
+    }
+  }
+  $r
+}
+
+function Get-TTDiagnostico([switch]$ComWinSat) {
+  $m = $script:TT_Maq
+  $secoes = New-Object Collections.Generic.List[object]
+  $cs  = Get-CimInstance Win32_ComputerSystem
+  $os  = Get-CimInstance Win32_OperatingSystem
+  $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+  $bios = Get-CimInstance Win32_BIOS
+
+  Write-TT 'Equipamento e Windows...' dim
+  $s = New-TTSecao 'Equipamento'
+  Add-TTLinha $s 'Fabricante / modelo' $m.Equipamento
+  if ($m.Serie) { Add-TTLinha $s 'Numero de serie' $m.Serie }
+  Add-TTLinha $s 'Nome do computador' $env:COMPUTERNAME
+  $idadeBios = ((Get-Date) - $bios.ReleaseDate).Days
+  Add-TTLinha $s 'BIOS' ("{0} de {1:dd/MM/yyyy}" -f $bios.SMBIOSBIOSVersion, $bios.ReleaseDate) $(if ($idadeBios -gt 730) { 'aviso' } else { 'ok' })
+  if ($idadeBios -gt 730) { Add-TTLinha $s '' 'BIOS com mais de 2 anos: verificar atualizacao do fabricante' aviso }
+  $secoes.Add($s)
+
+  $s = New-TTSecao 'Windows'
+  $dv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion
+  Add-TTLinha $s 'Edicao' "$($os.Caption) $dv (build $($os.BuildNumber))"
+  Add-TTLinha $s 'Instalado em' ('{0:dd/MM/yyyy}' -f $os.InstallDate)
+  $lig = (Get-Date) - $os.LastBootUpTime
+  Add-TTLinha $s 'Ligado ha' ('{0} dias e {1} h' -f $lig.Days, $lig.Hours) $(if ($lig.Days -ge 14) { 'aviso' } else { 'ok' })
+  if ($lig.Days -ge 14) { Add-TTLinha $s '' 'Muito tempo sem reiniciar: atualizacoes podem estar pendentes' aviso }
+  $lic = Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($lic) { Add-TTLinha $s 'Ativacao' $(if ($lic.LicenseStatus -eq 1) { 'ativado' } else { 'NAO ativado' }) $(if ($lic.LicenseStatus -eq 1) { 'ok' } else { 'erro' }) }
+  $secoes.Add($s)
+
+  Write-TT 'Processador, memoria e video...' dim
+  $s = New-TTSecao 'Processador e memoria'
+  Add-TTLinha $s 'Processador' $cpu.Name.Trim()
+  Add-TTLinha $s 'Nucleos / threads' ("{0} / {1}  (base {2:N0} MHz)" -f $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors, (Get-TTFreqBase $cpu))
+  $tipos = @{ 24 = 'DDR3'; 26 = 'DDR4'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }
+  $mods = @(Get-CimInstance Win32_PhysicalMemory)
+  $slots = (Get-CimInstance Win32_PhysicalMemoryArray | Measure-Object MemoryDevices -Sum).Sum
+  $ramGB = [math]::Round($cs.TotalPhysicalMemory / 1GB)
+  Add-TTLinha $s 'Memoria' ("{0} GB  ({1} de {2} slots usados)" -f $ramGB, $mods.Count, $slots) $(if ($ramGB -lt 8) { 'aviso' } else { 'ok' })
+  foreach ($md in $mods) {
+    $tipo = $tipos[[int]$md.SMBIOSMemoryType]
+    Add-TTLinha $s "  $($md.DeviceLocator)" ("{0} GB {1} {2} MHz" -f ($md.Capacity / 1GB), $tipo, $md.ConfiguredClockSpeed)
+  }
+  if ($ramGB -lt 8) { Add-TTLinha $s '' 'Menos de 8 GB: pouco para Windows 11 + Office + navegador' aviso }
+  foreach ($v in @(Get-CimInstance Win32_VideoController)) { Add-TTLinha $s 'Video' $v.Name }
+  $t = Get-TTTemperaturaAcpi
+  if ($null -ne $t) { Add-TTLinha $s 'Temperatura (aproximada, ACPI)' "$t C" $(if ($t -ge 90) { 'erro' } elseif ($t -ge 80) { 'aviso' } else { 'ok' }) }
+  $secoes.Add($s)
+
+  Write-TT 'Armazenamento...' dim
+  $s = New-TTSecao 'Armazenamento'
+  foreach ($pd in @(Get-PhysicalDisk -ErrorAction SilentlyContinue)) {
+    $rc = $pd | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+    $saude = "$($pd.HealthStatus)"
+    Add-TTLinha $s 'Disco' ("{0}  ({1} {2}, {3:N0} GB)" -f $pd.FriendlyName, $pd.MediaType, $pd.BusType, ($pd.Size / 1GB))
+    Add-TTLinha $s '  Saude (SMART)' $(if ($saude -eq 'Healthy') { 'saudavel' } else { $saude }) $(if ($saude -eq 'Healthy') { 'ok' } else { 'erro' })
+    if ($null -ne $rc.Wear) {
+      $vida = 100 - [int]$rc.Wear
+      Add-TTLinha $s '  Vida util restante' "$vida%" $(if ($vida -le 10) { 'erro' } elseif ($vida -le 20) { 'aviso' } else { 'ok' })
+    }
+    if ($rc.Temperature) { Add-TTLinha $s '  Temperatura' "$($rc.Temperature) C" $(if ($rc.Temperature -ge 70) { 'aviso' } else { 'ok' }) }
+    if ($rc.PowerOnHours) { Add-TTLinha $s '  Horas ligado' ('{0:N0} h' -f $rc.PowerOnHours) }
+    if ($rc.ReadErrorsUncorrected) { Add-TTLinha $s '  Erros de leitura' $rc.ReadErrorsUncorrected 'erro' }
+  }
+  $vol = Get-PSDrive ($env:SystemDrive.TrimEnd(':'))
+  $tot = $vol.Used + $vol.Free; $pct = [math]::Round($vol.Free / $tot * 100)
+  Add-TTLinha $s "Espaco livre em $env:SystemDrive" ("{0} de {1} ({2}%)" -f (Format-TTBytes $vol.Free), (Format-TTBytes $tot), $pct) $(if ($pct -lt 5) { 'erro' } elseif ($pct -lt 15) { 'aviso' } else { 'ok' })
+  if ($ComWinSat) {
+    Write-TT 'Velocidade do disco (WinSAT)...' dim
+    $w = Invoke-TTWinSat
+    if ($w.Count -eq 0) { Add-TTLinha $s 'Velocidade (WinSAT)' 'nao foi possivel medir' aviso }
+    foreach ($k in $w.Keys) {
+      $mb = $w[$k]
+      # Referencia: SATA ~500 MB/s sequencial; NVMe >= 1000. Aleatoria 4K abaixo de 20 MB/s indica HD ou SSD com problema.
+      $st = if ($k -like 'Leitura aleatoria*') { if ($mb -lt 20) { 'erro' } elseif ($mb -lt 100) { 'aviso' } else { 'ok' } } else { if ($mb -lt 150) { 'erro' } elseif ($mb -lt 400) { 'aviso' } else { 'ok' } }
+      Add-TTLinha $s "  $k" ('{0:N0} MB/s' -f $mb) $st
+    }
+  }
+  $secoes.Add($s)
+
+  if ($m.Portatil) {
+    Write-TT 'Bateria...' dim
+    $s = New-TTSecao 'Bateria'
+    $xml = Join-Path $env:TEMP ("tt-bateria-{0}.xml" -f $PID)
+    powercfg /batteryreport /xml /output "$xml" 2>$null | Out-Null
+    $b = $null
+    try { $b = ([xml](Get-Content $xml -Raw -ErrorAction Stop)).BatteryReport.Batteries.Battery | Select-Object -First 1 } catch {}
+    Remove-Item $xml -Force -ErrorAction SilentlyContinue
+    if ($b -and [int64]$b.DesignCapacity -gt 0) {
+      $saudeB = [math]::Round([int64]$b.FullChargeCapacity / [int64]$b.DesignCapacity * 100)
+      Add-TTLinha $s 'Bateria' ("{0} {1}" -f $b.Manufacturer, $b.Id).Trim()
+      Add-TTLinha $s 'Capacidade de fabrica' ('{0:N0} mWh' -f [int64]$b.DesignCapacity)
+      Add-TTLinha $s 'Capacidade atual (carga cheia)' ('{0:N0} mWh' -f [int64]$b.FullChargeCapacity)
+      Add-TTLinha $s 'Saude' "$saudeB%" $(if ($saudeB -lt 60) { 'erro' } elseif ($saudeB -lt 80) { 'aviso' } else { 'ok' })
+      if ($saudeB -lt 60) { Add-TTLinha $s '' 'Bateria desgastada: considerar troca' erro }
+      if ([int]$b.CycleCount -gt 0) { Add-TTLinha $s 'Ciclos de carga' $b.CycleCount }
+    } else { Add-TTLinha $s 'Bateria' 'sem dados (bateria ausente ou nao informada)' aviso }
+    if ($m.Marca -eq 'Dell' -and $m.BiosWmi) {
+      $cfg = Get-TTBiosValor 'PrimaryBattChargeCfg'
+      if ($cfg) { Add-TTLinha $s 'Modo de carga (BIOS)' $cfg }
+    }
+    $secoes.Add($s)
+  }
+
+  if ($m.BiosWmi) {
+    $s = New-TTSecao "BIOS $($m.Marca)"
+    foreach ($l in Get-TTBiosResumo) { Add-TTLinha $s $l.Nome $l.Valor $l.Status }
+    $secoes.Add($s)
+  }
+
+  Write-TT 'Levantando o lixo (pode levar um minuto)...' dim
+  $s = New-TTSecao 'Lixo que pode ser apagado (nada foi apagado)'
+  $totalLixo = [int64]0
+  foreach ($a in Get-TTAlvosLixo) {
+    $tam = Get-TTTamanhoCaminhos $a.Caminhos
+    if ($tam -lt 1MB) { continue }
+    $totalLixo += $tam
+    Add-TTLinha $s $a.Nome (Format-TTBytes $tam) $(if ($tam -ge 5GB) { 'aviso' } else { 'texto' })
+  }
+  Add-TTLinha $s 'Total' (Format-TTBytes $totalLixo) $(if ($totalLixo -ge 5GB) { 'aviso' } else { 'ok' })
+  $secoes.Add($s)
+
+  if ($script:TT_UltimoEstresse) { $secoes.Add($script:TT_UltimoEstresse) }
+  $secoes
+}
+
+function Show-TTSecoes($Secoes) {
+  foreach ($s in $Secoes) {
+    Write-TT $s.Titulo titulo
+    foreach ($l in $s.Linhas) {
+      $cor = if ($l.Status -in 'ok','aviso','erro') { $l.Status } else { 'texto' }
+      Write-TTValor $l.Rotulo $l.Valor $cor
+    }
+  }
+  $pend = @($Secoes | ForEach-Object { $_.Linhas } | Where-Object { $_.Status -in 'aviso','erro' })
+  Write-TT 'Resumo' titulo
+  if ($pend.Count -eq 0) { Write-TT 'Nenhum ponto de atencao.' ok }
+  else {
+    $err = @($pend | Where-Object Status -eq 'erro').Count
+    Write-TT ("{0} ponto(s) de atencao, {1} critico(s)." -f $pend.Count, $err) $(if ($err) { 'erro' } else { 'aviso' })
+  }
+}
+
+function ConvertTo-TTHtml($Secoes) {
+  $enc = { param($t) [System.Net.WebUtility]::HtmlEncode("$t") }
+  $m = $script:TT_Maq
+  $pend = @($Secoes | ForEach-Object { $_.Linhas } | Where-Object { $_.Status -in 'aviso','erro' -and $_.Rotulo })
+  $sb = New-Object Text.StringBuilder
+  [void]$sb.Append(@"
+<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<title>Diagn&oacute;stico - $(& $enc $env:COMPUTERNAME)</title>
+<style>
+ body{background:#080F1A;color:#C9D1D9;font:14px/1.5 Consolas,'Cascadia Mono','Courier New',monospace;margin:0;padding:32px}
+ .wrap{max-width:900px;margin:0 auto}
+ h1{font-size:22px;margin:0;color:#4F75FE;letter-spacing:2px} h1 span{color:#9AD2EC}
+ .sub{color:#6E7681;margin:4px 0 24px}
+ h2{font-size:15px;color:#4F75FE;border-bottom:1px solid #3D6BC0;padding-bottom:4px;margin:28px 0 8px}
+ h2:before{content:':: ';color:#3D6BC0}
+ table{width:100%;border-collapse:collapse} td{padding:3px 8px;vertical-align:top} td.r{color:#6E7681;width:38%}
+ tr:hover td{background:#0E1A2B}
+ .ok{color:#3FB950} .aviso{color:#E3B341} .erro{color:#F85149}
+ .resumo{border:1px solid #3D6BC0;padding:12px 16px;margin-top:8px}
+ .rodape{color:#6E7681;margin-top:40px;font-size:12px;border-top:1px solid #1C2A3F;padding-top:8px}
+ @media print{body{background:#fff;color:#000}.r{color:#555}tr:hover td{background:none}}
+</style></head><body><div class="wrap">
+<h1>TECNO<span>TOOLS</span></h1>
+<div class="sub">Diagn&oacute;stico de $(& $enc $m.Equipamento) &middot; $(& $enc $env:COMPUTERNAME) &middot; $(Get-Date -Format 'dd/MM/yyyy HH:mm')</div>
+<h2>Resumo</h2><div class="resumo">
+"@)
+  if ($pend.Count -eq 0) { [void]$sb.Append('<div class="ok">[ OK ] Nenhum ponto de aten&ccedil;&atilde;o.</div>') }
+  foreach ($p in $pend) {
+    $pref = if ($p.Status -eq 'erro') { '[ XX ]' } else { '[ !! ]' }
+    [void]$sb.Append(("<div class=""{0}"">{1} {2}: {3}</div>" -f $p.Status, $pref, (& $enc $p.Rotulo.Trim()), (& $enc $p.Valor)))
+  }
+  [void]$sb.Append('</div>')
+  foreach ($s in $Secoes) {
+    [void]$sb.Append("<h2>$(& $enc $s.Titulo)</h2><table>")
+    foreach ($l in $s.Linhas) {
+      $cls = if ($l.Status -in 'ok','aviso','erro') { " class=""$($l.Status)""" } else { '' }
+      [void]$sb.Append(("<tr><td class=""r"">{0}</td><td{1}>{2}</td></tr>" -f (& $enc $l.Rotulo), $cls, (& $enc $l.Valor)))
+    }
+    [void]$sb.Append('</table>')
+  }
+  [void]$sb.Append("<div class=""rodape"">Gerado pelo TecnoTools $TT_Versao. Somente leitura: nada foi alterado no equipamento.</div></div></body></html>")
+  $sb.ToString()
+}
+
+function Invoke-TTDiagnostico {
+  $winsat = Read-TTSimNao 'Medir tambem a velocidade do disco com o WinSAT (alguns segundos)?'
+  $secoes = Get-TTDiagnostico -ComWinSat:$winsat
+  Show-TTSecoes $secoes
+  if (-not $script:TT_PastaSegura) { Write-TT "Relatorio HTML nao gravado: a pasta $TT_Dir nao pode ser protegida." aviso; return }
+  $dir = Join-Path $TT_Dir 'relatorios'
+  New-Item -ItemType Directory -Path $dir -Force | Out-Null
+  $arq = Join-Path $dir ("diagnostico-{0}-{1:yyyyMMdd-HHmm}.html" -f $env:COMPUTERNAME, (Get-Date))
+  [IO.File]::WriteAllText($arq, (ConvertTo-TTHtml $secoes), (New-Object Text.UTF8Encoding $false))
+  Write-TTSeg ''
+  Write-TT "Relatorio HTML: $arq" ok
+  if (Read-TTSimNao 'Abrir o relatorio agora?') { Start-Process $arq }
+}
+
+# ---------- teste de estresse ----------
+function Get-TTFreqBase($Cpu) {
+  # MaxClockSpeed nem sempre e a base (ex.: 1382 num i5-1135G7 de 2,4 GHz); o nome Intel traz "@ 2.40GHz".
+  if ($Cpu.Name -match '@\s*([\d\.]+)\s*GHz') { return [int]([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) * 1000) }
+  [int]$Cpu.MaxClockSpeed
+}
+function Get-TTFreqAtual {
+  # Contadores via CIM (nomes nao traduzidos). MHz efetivo = frequencia nominal x % de desempenho.
+  $p = Get-CimInstance Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+  if ($p) { [pscustomobject]@{ MHz = [math]::Round($p.ProcessorFrequency * $p.PercentProcessorPerformance / 100); Uso = [int]$p.PercentProcessorTime } }
+}
+
+function Invoke-TTEstresse {
+  $min = Read-TT 'Duracao em minutos (Enter = 2, maximo 10)'
+  if (-not $min) { $min = '2' }
+  if ($min -notmatch '^\d+$' -or [int]$min -lt 1 -or [int]$min -gt 10) { Write-TT 'Duracao invalida.' aviso; return }
+  $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
+  if ($bat -and $bat.BatteryStatus -ne 2) {
+    Write-TT 'Na bateria o resultado fica limitado pelo plano de energia. Ligue na tomada para um teste real.' aviso
+    if (-not (Read-TTSimNao 'Continuar mesmo assim?')) { return }
+  }
+  Write-TT "Todos os nucleos em 100% por $min min. O equipamento vai esquentar e a ventoinha vai acelerar." aviso
+  Write-TT 'Para interromper: Ctrl+C (a carga para sozinha no fim do tempo).' dim
+  if (-not (Read-TTSimNao 'Iniciar?')) { return }
+
+  $seg = [int]$min * 60
+  $n = [Environment]::ProcessorCount
+  $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+  $base = Get-TTFreqBase $cpu
+  $carga = { param($s) $fim = [DateTime]::UtcNow.AddSeconds($s); $x = 0.0; while ([DateTime]::UtcNow -lt $fim) { for ($i = 0; $i -lt 200000; $i++) { $x = [Math]::Sqrt($x + $i) } } }
+  $pool = [runspacefactory]::CreateRunspacePool(1, $n); $pool.Open()
+  $trab = for ($i = 0; $i -lt $n; $i++) { $p = [powershell]::Create(); $p.RunspacePool = $pool; [void]$p.AddScript($carga).AddArgument($seg); [pscustomobject]@{ P = $p; H = $p.BeginInvoke() } }
+  $amostras = New-Object Collections.Generic.List[object]
+  $cheio = if ($script:TT_Ansi) { [string][char]0x2588 } else { '#' }
+  $vazio = if ($script:TT_Ansi) { [string][char]0x2591 } else { '.' }
+  $escala = [math]::Max($base * 2, 1)
+  $t0 = Get-Date
+  Write-TT "Estresse iniciado: $n threads, $min min, base $base MHz" dim
+  try {
+    while (((Get-Date) - $t0).TotalSeconds -lt $seg) {
+      Start-Sleep -Seconds 2
+      $f = Get-TTFreqAtual; if (-not $f) { continue }
+      $temp = Get-TTTemperaturaAcpi
+      $dec = [int]((Get-Date) - $t0).TotalSeconds
+      $amostras.Add([pscustomobject]@{ Seg = $dec; MHz = $f.MHz; Uso = $f.Uso; Temp = $temp })
+      $q = [math]::Min(20, [math]::Round($f.MHz / $escala * 20))
+      $cor = if ($f.MHz -lt $base * 0.9) { 'erro' } elseif ($f.MHz -lt $base * 1.2) { 'aviso' } else { 'ok' }
+      Write-Host "`r" -NoNewline
+      Write-TTSeg ("  {0,4}s/{1}s  " -f $dec, $seg) dim -SemQuebra
+      Write-TTSeg ("{0,5:N0} MHz " -f $f.MHz) $cor -SemQuebra
+      Write-TTSeg (($cheio * $q) + ($vazio * (20 - $q))) $cor -SemQuebra
+      Write-TTSeg ("  uso {0,3}%" -f [math]::Min($f.Uso, 100)) texto -SemQuebra
+      Write-TTSeg $(if ($null -ne $temp) { "  ~$temp C  " } else { '      ' }) texto -SemQuebra
+    }
+  } finally {
+    foreach ($w in $trab) { try { $w.P.Stop(); $w.P.Dispose() } catch {} }
+    $pool.Close(); $pool.Dispose()
+    Write-TTSeg ''
+  }
+  if ($amostras.Count -lt 5) { Write-TT 'Poucas amostras para avaliar.' aviso; return }
+
+  $ini = ($amostras | Where-Object Seg -le 20 | Measure-Object MHz -Average).Average
+  $ult = $amostras | Where-Object { $_.Seg -ge ($seg - 30) }
+  $fim = ($ult | Measure-Object MHz -Average).Average
+  $est = $amostras | Measure-Object MHz -Average -Minimum -Maximum
+  $queda = if ($ini) { [math]::Round(($ini - $fim) / $ini * 100) } else { 0 }
+  $tmax = ($amostras | Where-Object { $null -ne $_.Temp } | Measure-Object Temp -Maximum).Maximum
+
+  $s = New-TTSecao ("Teste de estresse da CPU ({0} min, {1:dd/MM HH:mm})" -f $min, $t0)
+  Add-TTLinha $s 'Frequencia base' ('{0:N0} MHz' -f $base)
+  Add-TTLinha $s 'Inicio (primeiros 20 s)' ('{0:N0} MHz' -f $ini)
+  Add-TTLinha $s 'Final (ultimos 30 s)' ('{0:N0} MHz' -f $fim) $(if ($fim -lt $base * 0.9) { 'erro' } elseif ($queda -gt 25) { 'aviso' } else { 'ok' })
+  Add-TTLinha $s 'Minima / media / maxima' ('{0:N0} / {1:N0} / {2:N0} MHz' -f $est.Minimum, $est.Average, $est.Maximum)
+  if ($tmax) { Add-TTLinha $s 'Temperatura maxima (aprox.)' "$tmax C" $(if ($tmax -ge 95) { 'erro' } elseif ($tmax -ge 85) { 'aviso' } else { 'ok' }) }
+  if ($fim -lt $base * 0.9) {
+    Add-TTLinha $s 'Veredito' 'CPU abaixo da frequencia base sob carga: provavel superaquecimento (limpeza, pasta termica) ou limite de energia' erro
+  } elseif ($queda -gt 25) {
+    Add-TTLinha $s 'Veredito' "Frequencia caiu $queda% durante o teste: limite termico ou de energia" aviso
+  } else {
+    Add-TTLinha $s 'Veredito' 'Desempenho estavel sob carga' ok
+  }
+  $script:TT_UltimoEstresse = $s
+  Show-TTSecoes @($s)
+  Write-TT 'O resultado entra no proximo relatorio HTML desta sessao (opcao 2).' dim
+  # Bug do Windows confirmado pela Microsoft (atualizacoes de nov/dez 2026): o Gerenciador de Tarefas mostra a velocidade parada na base.
+  Write-TT 'O Gerenciador de Tarefas pode mostrar a velocidade parada (bug do Windows desde nov/2026). A medicao acima e a real.' dim
+}
+
+# ---------- acoes ----------
+function Set-TTPerfilDesempenho {
+  $termico = $null
+  $t = $TT_Termico[$script:TT_Maq.Marca]
+  if ($t -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $t[0])) {
+    $termico = Read-TTPerfilTermico
+    if (-not $termico) { Write-TT 'Opcao invalida, nada alterado.' aviso; return }
+  }
+  $lim = Read-TT 'Limite de frequencia na bateria em MHz (Enter = 2000, 0 = sem limite)'
+  if (-not $lim) { $lim = 2000 }
+  if ($lim -notmatch '^\d+$') { Write-TT 'Valor invalido, nada alterado.' aviso; return }
+  New-TTPontoRestauracao
+  if ($termico) { [void](Set-TTBios $t[0] $termico) }
+  $g = [Guid]'ded574b5-45a0-4f42-8737-46345c09c238'
+  [void][TT.Power]::PowerSetUserConfiguredACPowerMode([ref]$g)
+  # Minimo 5% (padrao do Windows): com 100% a CPU fica perto do maximo ate parada, esquenta e nao ganha desempenho real.
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_PROCESSOR PROCTHROTTLEMIN 5
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_PROCESSOR PROCTHROTTLEMAX 100
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_PROCESSOR PERFBOOSTMODE 2
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_PROCESSOR PROCFREQMAX 0
+  Invoke-PowerCfg /setdcvalueindex $TT_Scheme SUB_PROCESSOR PROCFREQMAX $lim
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_PCIEXPRESS ASPM 0
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_DISK DISKIDLE 0
+  Invoke-PowerCfg /setactive $TT_Scheme
+  Write-TT "Windows: tomada em desempenho maximo; bateria limitada a $lim MHz." ok
+}
+
+function Set-TTHibernacao {
+  if (Test-Path "$env:SystemDrive\hiberfil.sys") {
+    if (Read-TTSimNao 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?') { powercfg /h off; Write-TT 'Hibernacao desligada.' ok }
+  } else {
+    if (Read-TTSimNao 'Hibernacao esta desligada. Religar?') { powercfg /h on; Write-TT 'Hibernacao ligada.' ok }
+  }
+}
+
+function Set-TTAcaoTampa {
+  Write-TT '0 = Nada   1 = Suspender   2 = Hibernar   3 = Desligar' dim
+  $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
+  $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
+  if ($ac -notmatch '^[0-3]$' -or $dc -notmatch '^[0-3]$') { Write-TT 'Valores invalidos, nada alterado.' aviso; return }
+  if (($ac -eq '2' -or $dc -eq '2') -and -not (Test-Path "$env:SystemDrive\hiberfil.sys")) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
+  Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $ac
+  Invoke-PowerCfg /setdcvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $dc
+  Invoke-PowerCfg /setactive $TT_Scheme
+  Write-TT 'Acao da tampa configurada.' ok
+}
+
+# Apaga o CONTEUDO dos caminhos (a pasta fica). Trava de seguranca: nunca entra em pastas pessoais.
+function Remove-TTConteudo([string[]]$Caminhos) {
+  foreach ($c in $Caminhos) {
+    foreach ($item in @(Get-Item -Path $c -Force -ErrorAction SilentlyContinue)) {
+      if ($item.FullName -match '\\(Desktop|Documents|Documentos|Downloads|Pictures|Imagens|Videos|Music|Musicas|OneDrive[^\\]*)(\\|$)') {
+        Write-TT "Protegido, ignorado: $($item.FullName)" aviso; continue
+      }
+      # try: arquivo em uso ou que some no meio nao pode derrubar a limpeza inteira
+      if ($item.PSIsContainer) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue)) {
+          try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+        }
+      }
+      else { try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue } catch {} }
+    }
+  }
+}
+
+function Clear-TTAlvo($Alvo) {
+  switch ($Alvo.Id) {
+    'wu-cache' {
+      Stop-Service wuauserv, bits -Force -ErrorAction SilentlyContinue
+      Remove-TTConteudo $Alvo.Caminhos
+      Start-Service bits, wuauserv -ErrorAction SilentlyContinue
+    }
+    'delivery' {
+      if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
+      else { Stop-Service DoSvc -Force -ErrorAction SilentlyContinue; Remove-TTConteudo $Alvo.Caminhos; Start-Service DoSvc -ErrorAction SilentlyContinue }
+    }
+    'windows-old' {
+      # Jeito oficial: Limpeza de Disco com o item "Instalacoes anteriores" (as permissoes do Windows.old impedem apagar direto)
+      $k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\Previous Installations'
+      if (Test-Path $k) {
+        Set-ItemProperty $k -Name StateFlags0777 -Value 2 -Type DWord
+        Start-Process cleanmgr.exe -ArgumentList '/sagerun:777' -Wait
+        Remove-ItemProperty $k -Name StateFlags0777 -ErrorAction SilentlyContinue
+      } else { Write-TT 'Limpeza de Disco do Windows indisponivel; Windows.old mantido.' aviso }
+    }
+    default { Remove-TTConteudo $Alvo.Caminhos }
+  }
+}
+
+function Invoke-TTLimpeza {
+  Write-TT 'Levantando o que pode ser apagado. Nada sera apagado sem confirmar.' dim
+  $alvos = @(foreach ($a in Get-TTAlvosLixo) {
+    $t = Get-TTTamanhoCaminhos $a.Caminhos
+    if ($t -ge 1MB) { $a | Add-Member -NotePropertyName Tamanho -NotePropertyValue $t -PassThru -Force }
+  })
+  if ($alvos.Count -eq 0) { Write-TT 'Nada relevante para limpar.' ok }
+
+  Write-TT 'Encontrado' titulo
+  for ($i = 0; $i -lt $alvos.Count; $i++) {
+    $a = $alvos[$i]
+    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
+    Write-TTSeg ("{0,-38}" -f $a.Nome) texto -SemQuebra
+    Write-TTSeg ("{0,10}" -f (Format-TTBytes $a.Tamanho)) $(if ($a.Tamanho -ge 1GB) { 'ciano' } else { 'texto' }) -SemQuebra
+    Write-TTSeg $(if ($a.Aviso) { "   $($a.Aviso)" } else { '' }) $(if ($a.Padrao) { 'dim' } else { 'aviso' })
+  }
+  Write-TTSeg '    D    ' destaque -SemQuebra
+  Write-TTSeg ("{0,-38}" -f 'Componentes antigos do Windows (DISM)') texto -SemQuebra
+  Write-TTSeg '   tamanho so na execucao; pode levar varios minutos' dim
+  Write-TTSeg ''
+  Write-TTSeg '  * = recomendado (entra com Enter)' dim
+  $esc = Read-TT 'Numeros separados por virgula (ex.: 1,3,D), Enter = recomendados, 0 = cancelar'
+  if ($esc -eq '0') { return }
+
+  $sel = @(); $dism = $false
+  if (-not $esc) { $sel = @($alvos | Where-Object Padrao) }
+  else {
+    foreach ($p in ($esc.ToUpper() -split '[,;\s]+' | Where-Object { $_ })) {
+      if ($p -eq 'D') { $dism = $true }
+      elseif ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $alvos.Count) { $sel += $alvos[[int]$p - 1] }
+      else { Write-TT "Opcao '$p' invalida. Nada foi apagado." aviso; return }
+    }
+    $sel = @($sel | Select-Object -Unique)
+  }
+  if ($sel.Count -eq 0 -and -not $dism) { Write-TT 'Nada selecionado.' dim; return }
+
+  $total = ($sel | Measure-Object Tamanho -Sum).Sum
+  Write-TT 'Vai apagar' titulo
+  foreach ($a in $sel) { Write-TTValor $a.Nome (Format-TTBytes $a.Tamanho) $(if ($a.Padrao) { 'texto' } else { 'aviso' }) }
+  if ($dism) { Write-TTValor 'Componentes antigos (DISM)' 'tamanho na execucao' }
+  if ($sel | Where-Object Id -eq 'navegadores') {
+    $abertos = @(Get-Process msedge, chrome -ErrorAction SilentlyContinue)
+    if ($abertos) { Write-TT 'Edge ou Chrome aberto: feche para limpar o cache inteiro (o que estiver em uso fica).' aviso }
+  }
+  if (-not (Read-TTSimNao ("Apagar {0} item(ns), cerca de {1}?" -f ($sel.Count + [int]$dism), (Format-TTBytes $total)))) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
+
+  $soma = [int64]0
+  Write-TT 'Limpando' titulo
+  foreach ($a in $sel) {
+    Write-TTSeg ("     {0,-38}" -f $a.Nome) dim -SemQuebra
+    Clear-TTAlvo $a
+    $resto = Get-TTTamanhoCaminhos $a.Caminhos
+    $lib = [math]::Max([int64]$a.Tamanho - $resto, 0); $soma += $lib
+    Write-TTSeg ("{0,10} liberados" -f (Format-TTBytes $lib)) ok -SemQuebra
+    Write-TTSeg $(if ($resto -ge 1MB) { "   ($(Format-TTBytes $resto) em uso, ficou)" } else { '' }) dim
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Limpeza: {1} -> {2} liberados" -f (Get-Date), $a.Nome, (Format-TTBytes $lib))
+  }
+  if ($dism) {
+    Write-TT 'DISM: limpando componentes antigos (nao feche a janela)...' dim
+    $livreAntes = (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free
+    Dism.exe /Online /Cleanup-Image /StartComponentCleanup
+    $soma += [math]::Max((Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free - $livreAntes, 0)
+  }
+  Write-TTSeg ''
+  Write-TT ("Limpeza concluida: {0} liberados." -f (Format-TTBytes $soma)) ok
+}
+
+# ---------- apps de fabrica ----------
+# Ordem importa: a primeira regra que casar decide. 'nunca' vem primeiro e protege drivers e ferramentas uteis.
+# C = nunca | remover (recomendado) | opcional (sem marcar) | atualizador (pode remover, com aviso). P = regex sobre o nome do programa ou do pacote.
+function Get-TTCatalogoApps {
+  @(
+    @{ C = 'nunca'; P = 'Dell Command \| (Configure|Monitor|PowerShell)'; M = 'ferramenta de TI da Dell' }
+    @{ C = 'nunca'; P = 'Dell Peripheral Manager|Dell Display Manager|Dell Pair'; M = 'usado por teclado, mouse ou monitor Dell' }
+    @{ C = 'nunca'; P = 'Dell Trusted Device|Dell Encryption|Dell Data Guardian|Dell Security'; M = 'seguranca, pode ser exigido pela empresa' }
+    @{ C = 'nunca'; P = 'Waves|MaxxAudio|Dolby|Realtek|Dell Audio|SmartByte'; M = 'audio ou rede' }
+    @{ C = 'nunca'; P = 'Lenovo ?(Hotkeys|Pen|Power Management|PM Device|Intelligent Thermal|Utility|Fn)|LenovoUtility|LenovoHotkeys|ThinkPad'; M = 'teclas, caneta ou energia da Lenovo' }
+    @{ C = 'nunca'; P = 'Driver|Firmware|BIOS|Chipset|Thunderbolt|Synaptics|ELAN|Intel'; M = 'driver ou firmware' }
+    @{ C = 'remover'; P = 'SupportAssist'; M = 'suporte Dell para consumidor; pesado, roda em segundo plano' }
+    @{ C = 'remover'; P = 'Dell ?Optimizer|Dell Core Services|Dell ?TechHub'; M = 'otimizador Dell; o TecnoTools faz os ajustes' }
+    @{ C = 'remover'; P = 'Dell ?Digital ?Delivery|Dell ?Customer ?Connect|PartnerPromo|My ?Dell|Dell ?Mobile ?Connect'; M = 'propaganda e cadastro da Dell' }
+    @{ C = 'remover'; P = 'Dell ?Power ?Manager'; M = 'as opcoes de bateria ficam no menu de BIOS (B)' }
+    @{ C = 'remover'; P = 'Lenovo ?Now|Lenovo ?Welcome|Lenovo Service Bridge|Lenovo ?Companion ?Lite|LenovoWelcome'; M = 'propaganda e cadastro da Lenovo' }
+    @{ C = 'remover'; P = 'McAfee'; M = 'antivirus de teste; o Microsoft Defender assume' }
+    @{ C = 'remover'; P = 'Norton|ExpressVPN|WildTangent|Booking\.com|Amazon\.com\.Amazon|Dropbox.*(Promo|Offer|Oferta)'; M = 'propaganda ou versao de teste' }
+    # Apps de consumo do Windows (nomes exatos dos pacotes da Store); todos voltam pela Microsoft Store
+    @{ C = 'remover'; P = '^Microsoft\.(MicrosoftSolitaireCollection|BingNews|BingWeather|GamingApp|XboxGamingOverlay|XboxSpeechToTextOverlay|Xbox\.TCUI|WindowsFeedbackHub|Windows\.DevHome)$|^Clipchamp\.Clipchamp$'; M = 'app de consumo do Windows (jogos, noticias, Xbox, Clipchamp)' }
+    @{ C = 'opcional'; P = '^Microsoft\.OutlookForWindows$'; M = 'Outlook novo; o classico do Office continua' }
+    @{ C = 'opcional'; P = '^Microsoft\.(Todos|PowerAutomateDesktop)$'; M = 'To Do / Power Automate: remova se o cliente nao usa' }
+    @{ C = 'opcional'; P = '^Microsoft\.MicrosoftOfficeHub$|^aimgr$'; M = 'app "Copilot" do M365 e gerenciador de IA local do M365' }
+    @{ C = 'atualizador'; P = 'Dell Command \| Update|Dell ?Update|DellCommandUpdate'; M = 'atualiza drivers e BIOS da Dell' }
+    @{ C = 'atualizador'; P = 'Lenovo System Update|Commercial Vantage|LenovoSettingsforEnterprise|Lenovo ?Vantage|LenovoCompanion'; M = 'atualiza drivers e BIOS da Lenovo' }
+  )
+}
+function Get-TTRegraApp([string]$Nome) {
+  foreach ($r in Get-TTCatalogoApps) { if ($Nome -match $r.P) { return $r } }
+  $null
+}
+
+# Sem -Todos: so o que casa com o catalogo (apps de fabrica). Com -Todos: tudo o que pode ser desinstalado (opcao D).
+function Get-TTAppsFabrica([switch]$Todos) {
+  $achados = New-Object Collections.Generic.List[object]
+  # Programas (Win32) dos 3 lugares do registro; SystemComponent = escondidos do Painel de Controle
+  $chaves = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  $vistos = @{}
+  foreach ($p in @(Get-ItemProperty $chaves -ErrorAction SilentlyContinue)) {
+    if (-not $p.DisplayName -or $p.SystemComponent -eq 1 -or $p.ParentKeyName -or $vistos[$p.DisplayName]) { continue }
+    $r = Get-TTRegraApp $p.DisplayName
+    if (-not $r -and -not ($Todos -and $p.UninstallString)) { continue }
+    $vistos[$p.DisplayName] = $true
+    # Entradas do HKCU podem ser escritas por qualquer programa sem administrador: nunca vem marcadas
+    $usuario = "$($p.PSPath)" -match 'HKEY_CURRENT_USER'
+    $motivo = if ($usuario -and $r) { "$($r.M) [instalado so para o usuario: confira o desinstalador]" } else { $r.M }
+    $achados.Add([pscustomobject]@{
+      Nome = $p.DisplayName; Versao = "$($p.DisplayVersion)"; Tipo = 'Programa'; Categoria = $r.C; Motivo = $motivo; Padrao = ($r.C -eq 'remover' -and -not $usuario); Usuario = $usuario
+      Desinstalar = $(if ($p.QuietUninstallString) { $p.QuietUninstallString } else { $p.UninstallString }); Silencioso = [bool]$p.QuietUninstallString
+      Chave = $p.PSPath; Pacotes = @(); Provisionado = $null
+    })
+  }
+  # Apps da Store: instalados para algum usuario e/ou provisionados (instalam sozinhos em usuario novo)
+  $appx = @(); $prov = @()
+  try { $appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop) } catch {
+    try { Import-Module Appx -UseWindowsPowerShell -ErrorAction Stop -WarningAction SilentlyContinue; $appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop) } catch {
+      Write-TT "Nao foi possivel ler os apps da Store ($(($_.Exception.Message -replace '\s+', ' ').Trim())). So os programas foram verificados." aviso
+    }
+  }
+  try { $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) } catch {
+    try { Import-Module Dism -UseWindowsPowerShell -ErrorAction Stop -WarningAction SilentlyContinue; $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) } catch {}
+  }
+  # Componentes do sistema, frameworks e pacotes de idioma nunca entram na lista geral
+  $sistema = @($appx | Where-Object { $_.IsFramework -or $_.IsResourcePackage -or $_.NonRemovable -or "$($_.SignatureKind)" -eq 'System' } | ForEach-Object Name)
+  $nomes = @($appx.Name) + @($prov.DisplayName) | Where-Object { $_ } | Select-Object -Unique
+  foreach ($n in $nomes) {
+    $r = Get-TTRegraApp $n
+    if (-not $r -and -not ($Todos -and $n -notin $sistema)) { continue }
+    $pk = @($appx | Where-Object Name -eq $n)
+    $pv = $prov | Where-Object DisplayName -eq $n | Select-Object -First 1
+    $achados.Add([pscustomobject]@{
+      Nome = $n; Versao = "$(($pk | Select-Object -First 1).Version)"; Tipo = 'App da Store'; Categoria = $r.C; Motivo = $r.M; Padrao = ($r.C -eq 'remover')
+      Desinstalar = $null; Silencioso = $true; Chave = $null
+      Pacotes = @($pk.PackageFullName | Select-Object -Unique); Provisionado = $(if ($pv) { $pv.PackageName })
+    })
+  }
+  $achados
+}
+
+# Separa "programa.exe argumentos" (com ou sem aspas) para o Start-Process.
+function Split-TTComando([string]$Linha) {
+  $Linha = $Linha.Trim()
+  if ($Linha -match '^"([^"]+)"\s*(.*)$') { return @($Matches[1], $Matches[2]) }
+  if ($Linha -match '^(.+?\.exe)\s*(.*)$') { return @($Matches[1], $Matches[2]) }
+  @($Linha, '')
+}
+# Devolve exe + argumentos para desinstalar. MSI vira msiexec /x silencioso.
+function Get-TTComandoRemocao($App) {
+  $u = "$($App.Desinstalar)"
+  if (-not $u) { return $null }
+  if ($u -match 'msiexec' -and $u -match '(\{[0-9A-Fa-f\-]{36}\})') { return @('msiexec.exe', "/x $($Matches[1]) /qn /norestart") }
+  Split-TTComando $u
+}
+# Mostra o que vai rodar como administrador, para o tecnico conferir antes de confirmar.
+function Show-TTComandoRemocao($App) {
+  if ($App.Tipo -ne 'Programa') { return }
+  $cmd = Get-TTComandoRemocao $App
+  if ($cmd) { Write-TTSeg ("       executa: {0} {1}" -f $cmd[0], $cmd[1]) $(if ($App.Usuario) { 'aviso' } else { 'dim' }) }
+}
+
+function Remove-TTApp($App) {
+  if ($App.Tipo -eq 'App da Store') {
+    foreach ($p in $App.Pacotes) { Remove-AppxPackage -Package $p -AllUsers -ErrorAction SilentlyContinue }
+    if ($App.Provisionado) { Remove-AppxProvisionedPackage -Online -PackageName $App.Provisionado -ErrorAction SilentlyContinue | Out-Null }
+    $resta = @(Get-AppxPackage -AllUsers -Name $App.Nome -ErrorAction SilentlyContinue).Count
+    return ($resta -eq 0)
+  }
+  $cmd = Get-TTComandoRemocao $App
+  if (-not $cmd) { Write-TT "Sem desinstalador registrado: $($App.Nome)" aviso; return $false }
+  if ($cmd[0] -ne 'msiexec.exe' -and -not $App.Silencioso) { Write-TT 'O desinstalador do fabricante vai abrir: siga as telas dele.' dim }
+  try {
+    $pr = if ($cmd[1]) { Start-Process -FilePath $cmd[0] -ArgumentList $cmd[1] -Wait -PassThru -ErrorAction Stop } else { Start-Process -FilePath $cmd[0] -Wait -PassThru -ErrorAction Stop }
+    if ($pr.ExitCode -eq 3010) { $script:TT_PrecisaReiniciar = $true }
+  } catch { Write-TT "Falha ao executar o desinstalador: $($_.Exception.Message)" erro; return $false }
+  -not (Test-Path $App.Chave)
+}
+
+function Invoke-TTAppsFabrica {
+  Write-TT 'Procurando apps de fabrica e de consumo (programas e apps da Store)...' dim
+  $todos = @(Get-TTAppsFabrica)
+  $alvos = @($todos | Where-Object Categoria -ne 'nunca' | Sort-Object @{ e = { $_.Categoria -ne 'remover' } }, Nome)
+  $prot = @($todos | Where-Object Categoria -eq 'nunca')
+
+  if ($prot.Count) {
+    Write-TT 'Protegidos (nunca sao removidos)' titulo
+    foreach ($a in $prot) { Write-TTSeg ("     {0,-44}" -f $a.Nome) ok -SemQuebra; Write-TTSeg $a.Motivo dim }
+  }
+  Write-TT 'Podem ser removidos' titulo
+  if ($alvos.Count -eq 0) { Write-TT 'Nenhum app de fabrica dispensavel encontrado.' ok; return }
+  for ($i = 0; $i -lt $alvos.Count; $i++) {
+    $a = $alvos[$i]
+    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
+    Write-TTSeg ("{0,-44}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
+    Write-TTSeg ("{0}{1}" -f $a.Motivo, $(if ($a.Categoria -eq 'atualizador') { ' (atualizador: so remova se tiver outro jeito de atualizar)' } else { '' })) dim
+  }
+  Write-TTSeg ''
+  Write-TTSeg '  * = recomendado (entra com Enter). Sem *: so se voce escolher. Em amarelo: atualizadores do fabricante.' dim
+  $esc = Read-TT 'Numeros separados por virgula, Enter = recomendados, 0 = cancelar'
+  if ($esc -eq '0') { return }
+  $sel = @()
+  if (-not $esc) { $sel = @($alvos | Where-Object Padrao) }
+  else {
+    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+      if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $alvos.Count) { $sel += $alvos[[int]$p - 1] }
+      else { Write-TT "Opcao '$p' invalida. Nada foi removido." aviso; return }
+    }
+    $sel = @($sel | Select-Object -Unique)
+  }
+  if ($sel.Count -eq 0) { Write-TT 'Nada selecionado.' dim; return }
+
+  Write-TT 'Vai remover' titulo
+  foreach ($a in $sel) { Write-TTValor $a.Tipo $a.Nome $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }); Show-TTComandoRemocao $a }
+  if ($sel | Where-Object Categoria -eq 'atualizador') { Write-TT 'Atualizador selecionado: depois, drivers e BIOS terao de ser atualizados por outro meio.' aviso }
+  if (-not (Read-TTSimNao ("Remover {0} app(s)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
+
+  New-TTPontoRestauracao
+  Write-TT 'Removendo' titulo
+  foreach ($a in $sel) {
+    Write-TTSeg ("     {0,-44}" -f $a.Nome) dim -SemQuebra
+    $ok = Remove-TTApp $a
+    Write-TTSeg $(if ($ok) { 'removido' } else { 'continua instalado' }) $(if ($ok) { 'ok' } else { 'aviso' })
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Apps: {1} ({2}) -> {3}" -f (Get-Date), $a.Nome, $a.Tipo, $(if ($ok) { 'removido' } else { 'falhou' }))
+  }
+  if ($script:TT_PrecisaReiniciar) { Write-TT 'Algum desinstalador pediu para reiniciar.' aviso }
+}
+
+# ---------- desinstalar aplicativos (qualquer um) ----------
+function Invoke-TTDesinstalar {
+  Write-TT 'Lendo os aplicativos instalados...' dim
+  $todos = @(Get-TTAppsFabrica -Todos | Where-Object Categoria -ne 'nunca' | Sort-Object Nome)
+  do {
+    $filtro = Read-TT 'Parte do nome (ex.: Zoom, Xbox; Enter = todos, 0 = voltar)'
+    if ($filtro -eq '0') { return }
+    $lista = @($todos | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" })
+    if ($lista.Count -eq 0) { Write-TT 'Nenhum aplicativo encontrado com esse nome.' aviso }
+  } while ($lista.Count -eq 0)
+
+  for ($i = 0; $i -lt $lista.Count; $i++) {
+    $a = $lista[$i]
+    Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg ("{0,-50}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
+    Write-TTSeg ("{0,-13}{1}" -f $a.Tipo, $a.Versao) dim
+  }
+  Write-TT 'Drivers, audio, seguranca e componentes do Windows nao aparecem aqui (protegidos).' dim
+  $esc = Read-TT 'Numeros separados por virgula (Enter ou 0 = cancelar)'
+  if (-not $esc -or $esc -eq '0') { return }
+  $sel = @()
+  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+    if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $lista.Count) { $sel += $lista[[int]$p - 1] }
+    else { Write-TT "Opcao '$p' invalida. Nada foi removido." aviso; return }
+  }
+  $sel = @($sel | Select-Object -Unique)
+
+  Write-TT 'Vai desinstalar' titulo
+  foreach ($a in $sel) { Write-TTValor $a.Tipo $a.Nome; Show-TTComandoRemocao $a }
+  if (-not (Read-TTSimNao ("Desinstalar {0} aplicativo(s)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
+  New-TTPontoRestauracao
+  foreach ($a in $sel) {
+    Write-TTSeg ("     {0,-50}" -f $a.Nome) dim -SemQuebra
+    $ok = Remove-TTApp $a
+    Write-TTSeg $(if ($ok) { 'removido' } else { 'continua instalado' }) $(if ($ok) { 'ok' } else { 'aviso' })
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Desinstalar: {1} ({2}) -> {3}" -f (Get-Date), $a.Nome, $a.Tipo, $(if ($ok) { 'removido' } else { 'falhou' }))
+  }
+}
+
+# ---------- remover Office (script a parte: scripts/remover-office/remover-office.ps1) ----------
+# Fica num arquivo proprio (tem acentos, menu e testes dele). Rodando o TecnoTools pelo arquivo, usa a copia
+# ao lado; pelo irm|iex, baixa do mesmo repositorio para a pasta protegida do TecnoTools e roda de la.
+function Get-TTScriptOffice {
+  if ($PSScriptRoot) {
+    $local = Join-Path $PSScriptRoot 'scripts\remover-office\remover-office.ps1'
+    if (Test-Path -LiteralPath $local) { return $local }
+  }
+  if (-not $script:TT_PastaSegura) { Write-TT "A pasta $TT_Dir nao pode ser protegida: o removedor de Office nao sera baixado." erro; return $null }
+  $dest = Join-Path $TT_Dir 'remover-office.ps1'
+  Write-TT 'Baixando o removedor de Office do GitHub...' dim
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $txt = Invoke-RestMethod -Uri "$TT_UrlBase/scripts/remover-office/remover-office.ps1" -UseBasicParsing -ErrorAction Stop
+  } catch { Write-TT "Nao foi possivel baixar: $($_.Exception.Message)" erro; return $null }
+  $txt = "$txt".TrimStart([char]0xFEFF)   # o arquivo no GitHub ja tem BOM; sem isso ficariam dois
+  if ($txt -notmatch 'SomenteOrfaos') { Write-TT 'O arquivo baixado nao parece o removedor de Office. Nada foi executado.' erro; return $null }
+  # Com BOM: o Windows PowerShell 5.1 so le os acentos certo assim
+  [IO.File]::WriteAllText($dest, "$txt", (New-Object Text.UTF8Encoding $true))
+  $dest
+}
+function Invoke-TTRemoverOffice {
+  Write-TT 'Remover Office por completo (beta)' titulo
+  Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover tudo, [3] So registros orfaos.' dim
+  Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
+  Write-TT 'Beta: passou nos testes automaticos, ainda sem teste em maquina real. Comece sempre pelo [1] Verificar.' aviso
+  if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
+  $arq = Get-TTScriptOffice
+  if (-not $arq) { return }
+  $base = if ($script:TT_PastaSegura) { Join-Path $TT_Dir 'office' } else { 'C:\Temp' }
+  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Office: removedor aberto ({1})" -f (Get-Date), $arq)
+  Reset-TTTela
+  # Sempre o Windows PowerShell 64 bits: o script do Office foi feito e testado nele
+  $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+  & $ps -NoProfile -ExecutionPolicy Bypass -File $arq -Menu -PastaBase $base
+  Write-TT "Log e backup do removedor: $base" dim
+}
+
+# ---------- privacidade e IA ----------
+# Cada item = valores de registro (caminho, nome, valor) + apps da Store a remover.
+# Desfazer apaga os valores (volta ao "nao configurado" do Windows). Apps removidos so voltam pela Microsoft Store.
+# shortcut: as chaves HKCU valem so para o usuario que roda o TecnoTools; se outro usuario usa a maquina, rodar logado nele.
+function Get-TTItensPrivacidade {
+  $P = 'HKLM:\SOFTWARE\Policies\Microsoft'; $PU = 'HKCU:\Software\Policies\Microsoft'; $U = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+  # Telemetria: 0 (desligada) so e respeitado no Enterprise/Education; no Pro o minimo e 1 (obrigatoria)
+  $ed = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).EditionID)"
+  $tel = if ($ed -match 'Enterprise|Education') { 0 } else { 1 }
+  $i = { param($Id, $Nome, $Detalhe, $Reg, $Appx, $Win32) [pscustomobject]@{ Id = $Id; Nome = $Nome; Detalhe = $Detalhe; Reg = $Reg; Appx = @($Appx); Win32 = @($Win32) } }
+  @(
+    # O app Copilot pode vir como app da Store (Microsoft.Copilot) ou como programa para a maquina toda ("Microsoft Copilot")
+    & $i 'copilot' 'Copilot do Windows' 'remove o app e bloqueia por politica' @(
+      @("$P\Windows\WindowsCopilot", 'TurnOffWindowsCopilot', 1), @("$PU\Windows\WindowsCopilot", 'TurnOffWindowsCopilot', 1),
+      @("$U\Explorer\Advanced", 'ShowCopilotButton', 0)) @('Microsoft.Copilot') @('Microsoft Copilot')
+    & $i 'recall' 'Recall, Click to Do e IA das Config.' 'so existem em PCs Copilot+' @(
+      @("$P\Windows\WindowsAI", 'DisableAIDataAnalysis', 1), @("$P\Windows\WindowsAI", 'AllowRecallEnablement', 0),
+      @("$P\Windows\WindowsAI", 'DisableClickToDo', 1), @("$P\Windows\WindowsAI", 'DisableSettingsAgent', 1),
+      @("$PU\Windows\WindowsAI", 'DisableAIDataAnalysis', 1), @("$PU\Windows\WindowsAI", 'DisableClickToDo', 1)) @()
+    & $i 'apps-ia' 'IA no Paint e no Bloco de Notas' 'Cocreator, preenchimento generativo, criador de imagens, IA do Bloco de Notas' @(
+      @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableCocreator', 1),
+      @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableGenerativeFill', 1),
+      @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint', 'DisableImageCreator', 1),
+      @('HKLM:\SOFTWARE\Policies\WindowsNotepad', 'DisableAIFeatures', 1)) @()
+    & $i 'edge' 'Copilot e barra lateral do Edge' 'politica do Edge; vale ao reabrir o navegador' @(
+      @("$P\Edge", 'HubsSidebarEnabled', 0), @("$P\Edge", 'Microsoft365CopilotChatIconEnabled', 0),
+      @("$P\Edge", 'CopilotPageContext', 0), @("$P\Edge", 'CopilotCDPPageContext', 0),
+      @("$P\Edge", 'EdgeEntraCopilotPageContext', 0), @("$P\Edge", 'DiscoverPageContextEnabled', 0), @("$P\Edge", 'ComposeInlineEnabled', 0),
+      @("$P\Edge", 'EdgeHistoryAISearchEnabled', 0), @("$P\Edge", 'GenAILocalFoundationalModelSettings', 1)) @()
+    & $i 'sugestoes' 'Sugestoes e propaganda' 'apps patrocinados, dicas, recomendacoes do Iniciar, ID de anuncio, Bing no Iniciar' @(
+      @("$P\Windows\CloudContent", 'DisableWindowsConsumerFeatures', 1),
+      @("$U\ContentDeliveryManager", 'SilentInstalledAppsEnabled', 0), @("$U\ContentDeliveryManager", 'SystemPaneSuggestionsEnabled', 0),
+      @("$U\ContentDeliveryManager", 'SoftLandingEnabled', 0), @("$U\ContentDeliveryManager", 'SubscribedContent-338388Enabled', 0),
+      @("$U\ContentDeliveryManager", 'SubscribedContent-338389Enabled', 0), @("$U\ContentDeliveryManager", 'SubscribedContent-353694Enabled', 0),
+      @("$U\ContentDeliveryManager", 'SubscribedContent-353696Enabled', 0), @("$U\Explorer\Advanced", 'Start_IrisRecommendations', 0),
+      @("$U\AdvertisingInfo", 'Enabled', 0), @("$P\Windows\AdvertisingInfo", 'DisabledByGroupPolicy', 1),
+      @("$PU\Windows\Explorer", 'DisableSearchBoxSuggestions', 1)) @()
+    & $i 'telemetria' 'Telemetria no minimo' $(if ($tel -eq 0) { 'desligada (edicao Enterprise/Education)' } else { 'so a obrigatoria (minimo do Windows Pro)' }) @(
+      @("$P\Windows\DataCollection", 'AllowTelemetry', $tel), @("$U\Privacy", 'TailoredExperiencesWithDiagnosticDataEnabled', 0),
+      @('HKCU:\Software\Microsoft\Siuf\Rules', 'NumberOfSIUFInPeriod', 0)) @()
+  )
+}
+# Programa (Win32) pelo nome exato no registro de desinstalacao
+function Get-TTProgramaWin32([string]$Nome) {
+  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -eq $Nome -and $_.UninstallString }
+}
+function Test-TTItemPrivacidade($Item) {
+  foreach ($r in $Item.Reg) { if ((Get-ItemProperty -Path $r[0] -Name $r[1] -ErrorAction SilentlyContinue).($r[1]) -ne $r[2]) { return $false } }
+  foreach ($n in $Item.Appx) { if (Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue) { return $false } }
+  foreach ($n in ($Item.Win32 | Where-Object { $_ })) { if (Get-TTProgramaWin32 $n) { return $false } }
+  $true
+}
+function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
+  foreach ($r in $Item.Reg) {
+    if ($Desfazer) { Remove-ItemProperty -Path $r[0] -Name $r[1] -ErrorAction SilentlyContinue; continue }
+    if (-not (Test-Path $r[0])) { New-Item -Path $r[0] -Force | Out-Null }
+    Set-ItemProperty -Path $r[0] -Name $r[1] -Value $r[2] -Type DWord
+  }
+  if ($Desfazer) { return }
+  foreach ($n in $Item.Appx) {
+    Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue }
+    Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $n | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
+  }
+  # Instaladores no estilo do Edge (setup.exe --uninstall ...) pedem confirmacao sem --force-uninstall
+  foreach ($n in ($Item.Win32 | Where-Object { $_ })) {
+    foreach ($p in @(Get-TTProgramaWin32 $n)) {
+      $cmd = Split-TTComando $p.UninstallString
+      $arg = "$($cmd[1])"
+      if ($arg -match '--uninstall' -and $arg -notmatch '--force-uninstall') { $arg = "$arg --force-uninstall".Trim() }
+      try { if ($arg) { Start-Process -FilePath $cmd[0] -ArgumentList $arg -Wait -ErrorAction Stop } else { Start-Process -FilePath $cmd[0] -Wait -ErrorAction Stop } }
+      catch { Write-TT "Falha ao desinstalar ${n}: $($_.Exception.Message)" aviso }
+    }
+  }
+}
+
+function Invoke-TTPrivacidade {
+  $itens = @(Get-TTItensPrivacidade)
+  Write-TT 'Privacidade e IA' titulo
+  for ($i = 0; $i -lt $itens.Count; $i++) {
+    $it = $itens[$i]; $ap = Test-TTItemPrivacidade $it
+    Write-TTSeg ("   {0}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg ("{0,-34}" -f $it.Nome) texto -SemQuebra
+    Write-TTSeg ("{0,-12}" -f $(if ($ap) { 'aplicado' } else { 'padrao' })) $(if ($ap) { 'ok' } else { 'aviso' }) -SemQuebra
+    Write-TTSeg $it.Detalhe dim
+  }
+  Write-TT 'Microsoft 365 Copilot (Word, Excel, Outlook) nao e alterado: desligar no Centro de administracao do M365 > Configuracoes > Copilot (vale para o tenant).' dim
+  Write-TT 'Tudo aqui pode ser desfeito pela opcao R (o app Copilot volta so pela Microsoft Store).' dim
+  $esc = Read-TT 'Numeros separados por virgula, Enter = todos, 0 = cancelar'
+  if ($esc -eq '0') { return }
+  $sel = @()
+  if (-not $esc) { $sel = $itens }
+  else {
+    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+      if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $itens.Count) { $sel += $itens[[int]$p - 1] }
+      else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
+    }
+    $sel = @($sel | Select-Object -Unique)
+  }
+  if (-not (Read-TTSimNao ("Aplicar {0} item(ns)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
+  New-TTPontoRestauracao
+  foreach ($it in $sel) {
+    Set-TTItemPrivacidade $it
+    $ok = Test-TTItemPrivacidade $it
+    Write-TT ("{0}: {1}" -f $it.Nome, $(if ($ok) { 'aplicado' } else { 'aplicado em parte (confira a politica da empresa/Intune)' })) $(if ($ok) { 'ok' } else { 'aviso' })
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Privacidade: {1} -> {2}" -f (Get-Date), $it.Nome, $(if ($ok) { 'aplicado' } else { 'parcial' }))
+  }
+  Write-TT 'Algumas mudancas so aparecem depois de sair e entrar no Windows (ou reiniciar).' aviso
+}
+
+function New-TTRelatorioBateria {
+  $dest = Join-Path ([Environment]::GetFolderPath('Desktop')) ("bateria-{0}.html" -f $env:COMPUTERNAME)
+  powercfg /batteryreport /output "$dest" | Out-Null
+  if (Test-Path $dest) { Write-TT "Relatorio de bateria salvo em: $dest" ok; Start-Process $dest } else { Write-TT 'Nao foi possivel gerar o relatorio (equipamento sem bateria?).' aviso }
+}
+
+function Invoke-TTRecomendado {
+  $dell = $script:TT_Maq.Marca -eq 'Dell' -and $script:TT_Maq.BiosWmi
+  $lista = 'perfil de desempenho, desligar hibernacao'
+  if ($dell) { $lista += ', BIOS: nao ligar ao abrir a tampa, carga da bateria Adaptive' }
+  Write-TT "Vai aplicar: $lista." dim
+  if (-not (Read-TTSimNao 'Aplicar?')) { return }
+  Set-TTPerfilDesempenho
+  if ($dell) {
+    [void](Set-TTBios 'PowerOnLidOpen' 'Disabled')
+    if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
+  }
+  powercfg /h off; Write-TT 'Hibernacao desligada.' ok
+  Show-TTEstado
+}
+
+function Restore-TTPadroes {
+  Write-TT 'Restaura: planos de energia padrao e hibernacao ligada.' aviso
+  $dell = $script:TT_Maq.Marca -eq 'Dell' -and $script:TT_Maq.BiosWmi
+  if ($dell) { Write-TT 'BIOS Dell: perfil termico Optimized, ligar ao abrir a tampa Enabled, carga da bateria Adaptive.' aviso }
+  $lenovo = $script:TT_Maq.Marca -eq 'Lenovo' -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $TT_Termico.Lenovo[0])
+  if ($lenovo) { Write-TT 'BIOS Lenovo: perfil termico na tomada Balanced.' aviso }
+  if (-not (Read-TTSimNao 'Confirmar?')) { return }
+  if ($dell) {
+    [void](Set-TTBios 'ThermalManagement' 'Optimized'); [void](Set-TTBios 'PowerOnLidOpen' 'Enabled')
+    if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
+  }
+  if ($lenovo) { [void](Set-TTBios $TT_Termico.Lenovo[0] $TT_Termico.Lenovo[1]) }
+  $z = [Guid]::Empty
+  [void][TT.Power]::PowerSetUserConfiguredACPowerMode([ref]$z)
+  [void][TT.Power]::PowerSetUserConfiguredDCPowerMode([ref]$z)
+  powercfg /restoredefaultschemes
+  powercfg /h on
+  # Privacidade e IA: pergunta separada, porque quem restaura energia nem sempre quer a propaganda de volta
+  $priv = @(Get-TTItensPrivacidade | Where-Object { Test-TTItemPrivacidade $_ })
+  if ($priv.Count -and (Read-TTSimNao ("Desfazer tambem Privacidade e IA ({0})?" -f (($priv.Nome) -join ', ')))) {
+    foreach ($it in $priv) { Set-TTItemPrivacidade $it -Desfazer }
+    Write-TT 'Privacidade e IA de volta ao padrao do Windows (o app Copilot volta so pela Microsoft Store).' ok
+  }
+  Write-TT 'Padroes restaurados.' ok
+}
+
+# ---------- BIOS: submenus ----------
+# Lenovo: perfil termico + qualquer opcao que a BIOS exponha (os nomes variam por modelo).
+function Show-TTMenuBiosLenovo {
+  do {
+    Clear-TTTela; Show-TTCabecalho
+    Write-TT 'BIOS Lenovo' titulo
+    $tn = $TT_Termico.Lenovo[0]; $tv = Get-TTBiosValor $tn
+    Write-TTSeg '   1  ' $(if ($null -eq $tv) { 'dim' } else { 'destaque' }) -SemQuebra; Write-TTSeg ('Perfil termico na tomada'.PadRight(30)) texto -SemQuebra
+    Write-TTSeg $(if ($null -eq $tv) { 'nao existe neste modelo' } else { $tv }) $(if ($null -eq $tv) { 'dim' } else { 'ciano' })
+    Write-TTSeg '   2  ' destaque -SemQuebra; Write-TTSeg 'Ver ou alterar outra opcao' texto
+    Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
+    if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+    Write-TTSeg ''
+    $op = Read-TT 'Opcao'
+    switch ($op) {
+      '1' {
+        if ($null -eq $tv) { break }
+        $v = Read-TTPerfilTermico
+        if ($v) { [void](Set-TTBios $tn $v) } else { Write-TT 'Nada alterado.' dim }
+        Wait-TT
+      }
+      '2' { Edit-TTLenovoOpcao; Wait-TT }
+    }
+  } while ($op -ne '0')
+}
+function Edit-TTLenovoOpcao {
+  $filtro = Read-TT 'Parte do nome (ex.: Thermal, Wake, Boot; Enter = todas)'
+  $lista = @(Get-TTLenovoConfig | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" } | Sort-Object Nome)
+  if ($lista.Count -eq 0) { Write-TT 'Nenhuma opcao encontrada.' aviso; return }
+  for ($i = 0; $i -lt $lista.Count; $i++) {
+    Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra; Write-TTSeg ("{0,-40}" -f $lista[$i].Nome) texto -SemQuebra; Write-TTSeg $lista[$i].Valor ciano
+  }
+  $n = Read-TT 'Numero da opcao para alterar (Enter = so ver)'
+  if (-not $n) { return }
+  if ($n -notmatch '^\d+$' -or [int]$n -lt 1 -or [int]$n -gt $lista.Count) { Write-TT 'Numero invalido.' aviso; return }
+  $c = $lista[[int]$n - 1]
+  $v = Read-TTOpcaoBios $c.Nome @{} $c.Valor
+  if (-not $v -or $v -eq $c.Valor) { Write-TT 'Nada alterado.' dim; return }
+  if (Read-TTSimNao "Mudar $($c.Nome) de $($c.Valor) para $($v)?") { [void](Set-TTBios $c.Nome $v) }
+}
+
+# Dell
+function Show-TTMenuBios {
+  $m = $script:TT_Maq
+  if (-not $m.BiosWmi) {
+    if ($m.Marca -in 'Dell','Lenovo') { Write-TT 'Interface WMI da BIOS indisponivel neste equipamento.' aviso }
+    else { Write-TT "Ajustes de BIOS ainda nao suportados para $($m.Fabricante)." aviso }
+    return
+  }
+  if ($m.Marca -eq 'Lenovo') { Show-TTMenuBiosLenovo; return }
+  do {
+    Clear-TTTela; Show-TTCabecalho
+    Write-TT 'BIOS Dell' titulo
+    $termico = Get-TTBiosValor 'ThermalManagement'
+    $tampa   = Get-TTBiosValor 'PowerOnLidOpen'
+    $carga   = Get-TTBiosValor 'PrimaryBattChargeCfg'
+    if ($carga -eq 'Custom') { $carga = "Custom ($(Get-TTBiosValor 'CustomChargeStart')% a $(Get-TTBiosValor 'CustomChargeStop')%)" }
+    $turbo   = Get-TTBiosValor 'TurboMode'
+    $shift   = Get-TTBiosValor 'SpeedShift'
+    $religar = ($turbo -eq 'Disabled') -or ($shift -eq 'Disabled')
+    $linha = {
+      param($t, $txt, $v, $cor = 'ciano')
+      Write-TTSeg ("   {0}  " -f $t) $(if ($t -eq ' ') { 'dim' } else { 'destaque' }) -SemQuebra
+      Write-TTSeg $txt.PadRight(30) texto -SemQuebra
+      Write-TTSeg $(if ($null -eq $v) { 'nao existe neste modelo' } else { "$v" }) $(if ($null -eq $v) { 'dim' } else { $cor })
+    }
+    & $linha '1' 'Perfil termico' $termico
+    & $linha '2' 'Ligar ao abrir a tampa' $tampa
+    & $linha '3' 'Modo de carga da bateria' $carga
+    & $linha ' ' 'Turbo Boost' $turbo $(if ($turbo -eq 'Disabled') { 'aviso' } else { 'ok' })
+    & $linha ' ' 'Speed Shift' $shift $(if ($shift -eq 'Disabled') { 'aviso' } else { 'ok' })
+    if ($religar) { & $linha '4' 'Religar Turbo e Speed Shift' 'recomendado' aviso }
+    Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
+    if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+    Write-TTSeg ''
+    $op = Read-TT 'Opcao'
+    switch ($op) {
+      '1' {
+        $v = Read-TTPerfilTermico
+        if ($v) { [void](Set-TTBios 'ThermalManagement' $v) } else { Write-TT 'Nada alterado.' dim }
+        Wait-TT
+      }
+      '2' {
+        if ($null -eq $tampa) { break }
+        $novo = if ($tampa -eq 'Enabled') { 'Disabled' } else { 'Enabled' }
+        if (Read-TTSimNao "Mudar de $tampa para $novo?") { [void](Set-TTBios 'PowerOnLidOpen' $novo) }
+        Wait-TT
+      }
+      '3' { Set-TTCargaBateria; Wait-TT }
+      '4' {
+        if (-not $religar) { break }
+        if ($turbo -eq 'Disabled') { [void](Set-TTBios 'TurboMode' 'Enabled') }
+        if ($shift -eq 'Disabled') { [void](Set-TTBios 'SpeedShift' 'Enabled') }
+        Wait-TT
+      }
+    }
+  } while ($op -ne '0')
+}
+
+# ---------- menu ----------
+
+# ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
+# Item: Nome, Detalhe, Padrao (entra com Enter), Risco (amarelo), Estado (texto), Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
+function Read-TTEscolha([array]$Itens) {
+  for ($i = 0; $i -lt $Itens.Count; $i++) {
+    $a = $Itens[$i]
+    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
+    Write-TTSeg ("{0,-40}" -f $a.Nome) $(if ($a.Risco) { 'aviso' } else { 'texto' }) -SemQuebra
+    if ($a.Estado) { Write-TTSeg ("{0,-13}" -f $a.Estado) $(if ($a.Ativo) { 'ok' } else { 'dim' }) -SemQuebra }
+    Write-TTSeg $a.Detalhe dim
+  }
+  Write-TTSeg ''
+  Write-TTSeg '  * = recomendado (entra com Enter). Em amarelo: so quando precisar. Escolher um item ja ligado desliga.' dim
+  $esc = Read-TT 'Numeros separados por virgula, Enter = recomendados, 0 = cancelar'
+  if ($esc -eq '0') { return }
+  if (-not $esc) { return @($Itens | Where-Object Padrao) }
+  $sel = @()
+  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ })) {
+    if ($p -match '^\d+$' -and [int]$p -ge 1 -and [int]$p -le $Itens.Count) { $sel += $Itens[[int]$p - 1] }
+    else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
+  }
+  $sel | Select-Object -Unique
+}
+# Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
+function Invoke-TTItens([array]$Sel, [string]$Area) {
+  if (-not $Sel) { Write-TT 'Nada selecionado. Nada foi alterado.' dim; return $false }
+  Write-TT 'Vai fazer' titulo
+  foreach ($a in $Sel) { Write-TTValor $(if ($null -eq $a.Ativo) { 'executar' } elseif ($a.Ativo) { 'desligar' } else { 'ligar' }) $a.Nome $(if ($a.Risco) { 'aviso' } else { 'texto' }) }
+  if (-not (Read-TTSimNao ("Confirmar {0} item(ns)?" -f $Sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  foreach ($a in $Sel) {
+    Write-TT $a.Nome titulo
+    try { & $a.Acao $a; $r = 'feito'; Write-TT 'Feito.' ok }
+    catch { $r = "falhou: $($_.Exception.Message.Trim())"; Write-TT $r erro }
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  {1}: {2} -> {3}" -f (Get-Date), $Area, $a.Nome, $r)
+  }
+  $true
+}
+# Item de registro que liga/desliga (reaproveita Test/Set-TTItemPrivacidade); desfazer apaga os valores = padrao do Windows.
+function New-TTItemReg([string]$Nome, [string]$Detalhe, [array]$Reg) {
+  $it = [pscustomobject]@{ Nome = $Nome; Detalhe = $Detalhe; Reg = $Reg; Appx = @(); Win32 = @(); Padrao = $false; Risco = $true; Ativo = $false; Estado = 'padrao'
+    Acao = { param($a) Set-TTItemPrivacidade $a -Desfazer:$a.Ativo } }
+  if (Test-TTItemPrivacidade $it) { $it.Ativo = $true; $it.Estado = 'liberado' }
+  $it
+}
+
+function Invoke-TTImpressao {
+  Write-TT 'Impressao' titulo
+  $sp = Get-Service Spooler
+  $pasta = "$env:SystemRoot\System32\spool\PRINTERS"
+  Write-TTValor 'Spooler (servico)' $sp.Status $(if ($sp.Status -eq 'Running') { 'ok' } else { 'erro' })
+  Write-TTValor 'Arquivos presos na fila' @(Get-ChildItem -LiteralPath $pasta -File -Force -ErrorAction SilentlyContinue).Count
+  $imp = @(Get-Printer -ErrorAction SilentlyContinue | Sort-Object Name)
+  for ($i = 0; $i -lt $imp.Count; $i++) {
+    $p = $imp[$i]; $jobs = @(Get-PrintJob -PrinterName $p.Name -ErrorAction SilentlyContinue).Count
+    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+    Write-TTSeg ("{0,-40}" -f $p.Name) texto -SemQuebra
+    Write-TTSeg ("{0,-10}" -f $p.PrinterStatus) $(if ("$($p.PrinterStatus)" -eq 'Normal') { 'ok' } else { 'aviso' }) -SemQuebra
+    Write-TTSeg ("{0} trabalho(s)  porta {1}" -f $jobs, $p.PortName) dim
+  }
+  if (-not $imp) { Write-TT 'Nenhuma impressora listada (spooler parado?).' aviso }
+  $leImp = {
+    $n = Read-TT 'Numero da impressora (lista acima)'
+    if ($n -match '^\d+$' -and [int]$n -ge 1 -and [int]$n -le $imp.Count) { $imp[[int]$n - 1] } else { throw 'numero de impressora invalido' }
+  }
+  Write-TT 'O que fazer' titulo
+  $sel = Read-TTEscolha @(
+    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true
+      Acao = { param($a)
+        Stop-Service Spooler -Force -ErrorAction Stop
+        $f = @(Get-ChildItem -LiteralPath $pasta -File -Force -ErrorAction SilentlyContinue)
+        $f | Remove-Item -Force -ErrorAction SilentlyContinue
+        Start-Service Spooler -ErrorAction Stop
+        Write-TT ("{0} arquivo(s) da fila apagado(s); spooler {1}." -f $f.Count, (Get-Service Spooler).Status) ok } }
+    [pscustomobject]@{ Nome = 'Imprimir pagina de teste'; Detalhe = 'pergunta qual impressora'
+      Acao = { param($a)
+        $p = & $leImp
+        $w = Get-CimInstance Win32_Printer | Where-Object Name -eq $p.Name
+        $r = Invoke-CimMethod -InputObject $w -MethodName PrintTestPage
+        if ($r.ReturnValue) { throw "o Windows recusou (codigo $($r.ReturnValue))" } } }
+    [pscustomobject]@{ Nome = 'Remover impressora'; Detalhe = 'pergunta qual; tira tambem a porta se nenhuma outra usar'; Risco = $true
+      Acao = { param($a)
+        $p = & $leImp
+        if (-not (Read-TTSimNao "Remover '$($p.Name)'?")) { throw 'cancelado pelo tecnico' }
+        Remove-Printer -Name $p.Name -ErrorAction Stop
+        if (-not (Get-Printer -ErrorAction SilentlyContinue | Where-Object PortName -eq $p.PortName)) { Remove-PrinterPort -Name $p.PortName -ErrorAction SilentlyContinue } } }
+    # 0x0000011b / 0x00000709: protecoes de RPC de impressao (2021+). Afrouxa seguranca: so quando o erro aparecer.
+    (New-TTItemReg 'Erro 0x0000011b / 0x00000709' 'impressora compartilhada; aplicar no PC que compartilha e no que imprime' @(
+      @('HKLM:\SYSTEM\CurrentControlSet\Control\Print', 'RpcAuthnLevelPrivacyEnabled', 0),
+      @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcUseNamedPipeProtocol', 1),
+      @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcProtocols', 7)))
+  )
+  if (-not (Invoke-TTItens $sel 'Impressao')) { return }
+  if ($sel | Where-Object Reg) { Restart-Service Spooler -Force -ErrorAction SilentlyContinue; Write-TT 'Spooler reiniciado para valer a correcao.' dim }
+}
+
+function Invoke-TTSmb {
+  Write-TT 'Compartilhamento de arquivos (SMB)' titulo
+  $rec = { param($Feat, $Nome, $Detalhe, $Padrao)
+    # CIM e dism.exe em vez do modulo Dism: no PowerShell 7 ele da "Classe nao registrada". InstallState 1 = ativo, 2 = desativado.
+    $st = switch ((Get-CimInstance Win32_OptionalFeature -Filter "Name='$Feat'" -ErrorAction SilentlyContinue).InstallState) { 1 { 'Enabled' } 2 { 'Disabled' } default { '' } }
+    [pscustomobject]@{ Nome = $Nome; Detalhe = $Detalhe; Feat = $Feat; Risco = $true; Ativo = ($st -like 'Enable*')
+      Padrao = ($Padrao -and $st -and $st -notlike 'Enable*')
+      Estado = switch ($st) { 'Enabled' { 'ativo' } 'EnablePending' { 'ativo*' } 'DisablePending' { 'desativado*' } '' { 'indisponivel' } default { 'desativado' } }
+      Acao = { param($a)
+        if ($a.Estado -eq 'indisponivel') { throw 'esta versao do Windows nao tem o SMBv1' }
+        $op = if ($a.Ativo) { '/Disable-Feature' } else { '/Enable-Feature', '/All' }
+        Dism.exe /Online @op "/FeatureName:$($a.Feat)" /NoRestart /Quiet
+        if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" } } }
+  }
+  Write-TT 'Lendo os recursos do Windows (pode levar alguns segundos)...' dim
+  $srv = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
+  $cli = Get-SmbClientConfiguration -ErrorAction SilentlyContinue
+  $sel = Read-TTEscolha @(
+    (& $rec 'SMB1Protocol-Client' 'SMBv1 cliente' 'acessar pasta/NAS antigo (o caso mais comum)' $true)
+    (& $rec 'SMB1Protocol-Server' 'SMBv1 servidor' 'impressora/scanner antigo que envia para este PC' $false)
+    (& $rec 'SMB1Protocol-Deprecation' 'SMBv1 remocao automatica' 'o Windows tira o SMBv1 se ficar 15 dias sem uso' $false)
+    [pscustomobject]@{ Nome = 'SMB v2/v3'; Detalhe = 'padrao do Windows; so liga se alguem desligou'; Padrao = ($srv -and -not $srv.EnableSMB2Protocol)
+      Estado = $(if ($srv.EnableSMB2Protocol) { 'ativo' } else { 'desativado' }); Ativo = $null
+      Acao = { param($a) Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force -ErrorAction Stop } }
+    (New-TTItemReg 'Acesso convidado (sem senha)' 'NAS/pasta sem senha bloqueado no Windows 11 24H2' @(
+      @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation', 'AllowInsecureGuestAuth', 1),
+      @('HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters', 'AllowInsecureGuestAuth', 1)))
+    [pscustomobject]@{ Nome = 'Nao exigir assinatura SMB'; Detalhe = 'NAS/scanner antigo que falha no Windows 11 24H2'; Risco = $true
+      Ativo = [bool]($cli -and -not $cli.RequireSecuritySignature -and -not $srv.RequireSecuritySignature)
+      Estado = $(if ($cli -and -not $cli.RequireSecuritySignature -and -not $srv.RequireSecuritySignature) { 'liberado' } else { 'exigida' })
+      Acao = { param($a)
+        Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop
+        Set-SmbServerConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop } }
+  )
+  Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso
+  if (-not (Invoke-TTItens $sel 'SMB')) { return }
+  if ($sel | Where-Object Feat) { Write-TT 'Reinicie o computador para o SMBv1 valer.' aviso }
+}
+
+# Mudanca de rede com prazo, como a troca de resolucao do Windows: se ela derrubou o acesso remoto,
+# ninguem consegue responder e quem chamou desfaz. Retorna $true so se o tecnico apertar S a tempo.
+function Confirm-TTMudanca([int]$Segundos = 90) {
+  Write-TT "Se o acesso remoto e a internet continuam funcionando, aperte S em ate $Segundos s. Sem resposta, volta ao que era." aviso
+  $fim = (Get-Date).AddSeconds($Segundos); $ult = -1; $ok = $false
+  while (($r = [int][math]::Ceiling(($fim - (Get-Date)).TotalSeconds)) -gt 0) {
+    if ($r -ne $ult) { Write-TTSeg ("`r  Manter? S = manter, N = voltar agora ... {0,3} s " -f $r) destaque -SemQuebra; $ult = $r }
+    $k = try { if ([Console]::KeyAvailable) { [Console]::ReadKey($true).KeyChar } } catch { $null }  # sem teclado (entrada redirecionada): so espera
+    if ("$k" -match '^[sS]$') { $ok = $true; break }
+    if ("$k" -match '^[nN]$') { break }
+    Start-Sleep -Milliseconds 200
+  }
+  Write-TTSeg ''
+  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Mudanca de rede {1}" -f (Get-Date), $(if ($ok) { 'confirmada' } else { 'sem confirmacao: desfeita' }))
+  $ok
+}
+function Test-TTRede {
+  Write-TT 'Teste de rede' titulo
+  $cfg = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' })
+  if (-not $cfg) { Write-TTValor 'Conexao' 'nenhuma placa com gateway: confira cabo/Wi-Fi' erro; return }
+  foreach ($c in $cfg) {
+    $ip = @($c.IPv4Address.IPAddress) -join ', '
+    Write-TTValor 'Placa' "$($c.InterfaceAlias) ($($c.NetAdapter.InterfaceDescription))"
+    Write-TTValor 'IP' $ip $(if ($ip -match '^169\.254\.') { 'erro' } else { 'texto' })
+    Write-TTValor 'Gateway' (@($c.IPv4DefaultGateway.NextHop) -join ', ')
+    Write-TTValor 'DNS' (@(($c.DNSServer | Where-Object AddressFamily -eq 2).ServerAddresses) -join ', ')
+  }
+  if ($ip -match '^169\.254\.') { Write-TT 'IP 169.254: o PC nao recebeu IP do roteador (DHCP). Tente "Renovar IP".' aviso }
+  $gw = @($cfg[0].IPv4DefaultGateway.NextHop)[0]
+  $passos = @(
+    ,@('Roteador (gateway)', { Test-Connection -ComputerName $gw -Count 2 -Quiet }, 'roteador nao responde: cabo, Wi-Fi ou o proprio roteador')
+    ,@('DNS (nomes de sites)', { [bool](Resolve-DnsName www.microsoft.com -DnsOnly -ErrorAction Stop) }, 'DNS nao responde: limpe o cache ou confira o DNS acima')
+    ,@('Internet', { (Invoke-WebRequest http://www.msftconnecttest.com/connecttest.txt -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop).Content -match 'Microsoft' }, 'sem internet: proxy, firewall ou provedor'))
+  foreach ($p in $passos) {
+    $ok = try { [bool](& $p[1]) } catch { $false }
+    Write-TTValor $p[0] $(if ($ok) { 'ok' } else { 'falhou' }) $(if ($ok) { 'ok' } else { 'erro' })
+    if (-not $ok) { Write-TT "Parou aqui: $($p[2])." aviso; Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Rede: falhou em {1}" -f (Get-Date), $p[0]); return }
+  }
+  Write-TT 'Rede e internet funcionando.' ok
+}
+function Invoke-TTRede {
+  Test-TTRede
+  $px = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue).ProxyEnable -eq 1
+  Write-TT 'O que fazer' titulo
+  $sel = Read-TTEscolha @(
+    [pscustomobject]@{ Nome = 'Limpar cache DNS'; Detalhe = 'site que nao abre ou abre o endereco antigo'; Padrao = $true
+      Acao = { param($a) Clear-DnsClientCache; ipconfig.exe /flushdns | Out-Null } }
+    [pscustomobject]@{ Nome = 'Renovar IP'; Detalhe = 'a rede cai por alguns segundos (o acesso remoto pode cair)'; Risco = $true
+      Acao = { param($a) ipconfig.exe /renew | Out-Null } }
+    [pscustomobject]@{ Nome = 'Resetar Winsock e TCP/IP'; Detalhe = 'pede reinicio; IP fixo configurado na placa se perde'; Risco = $true
+      Acao = { param($a) netsh.exe winsock reset | Out-Null; netsh.exe int ip reset | Out-Null; Write-TT 'Reinicie o computador para concluir.' aviso } }
+    [pscustomobject]@{ Nome = 'Desligar proxy'; Detalhe = 'do usuario e do sistema; volta sozinho em 90 s se ninguem confirmar'; Risco = $true
+      Estado = $(if ($px) { 'ligado' } else { 'desligado' })
+      Acao = { param($a)
+        $ie = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+        $wk = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections'
+        $antes = (Get-ItemProperty $ie -Name ProxyEnable -ErrorAction SilentlyContinue).ProxyEnable
+        $wh = (Get-ItemProperty $wk -Name WinHttpSettings -ErrorAction SilentlyContinue).WinHttpSettings
+        Set-ItemProperty $ie -Name ProxyEnable -Value 0 -Type DWord
+        netsh.exe winhttp reset proxy | Out-Null
+        Test-TTRede
+        if (-not (Confirm-TTMudanca)) {
+          if ($null -ne $antes) { Set-ItemProperty $ie -Name ProxyEnable -Value $antes -Type DWord }
+          if ($wh) { Set-ItemProperty $wk -Name WinHttpSettings -Value ([byte[]]$wh) -Type Binary }
+          throw 'sem confirmacao: proxy voltou ao que era'
+        } } }
+  )
+  if (Invoke-TTItens $sel 'Rede') { Test-TTRede }
+}
+
+function Invoke-TTReparo {
+  Write-TT 'Reparo do Windows' titulo
+  $sel = Read-TTEscolha @(
+    [pscustomobject]@{ Nome = 'Reparar arquivos do sistema'; Detalhe = 'DISM + SFC; leva de 10 a 30 min, nao feche a janela'; Padrao = $true
+      Acao = { param($a)
+        Dism.exe /Online /Cleanup-Image /RestoreHealth
+        if ($LASTEXITCODE) { Write-TT "DISM terminou com codigo $LASTEXITCODE (sem internet o reparo pode falhar). Seguindo com o SFC." aviso }
+        sfc.exe /scannow
+        Write-TT 'Detalhes do SFC: C:\Windows\Logs\CBS\CBS.log. Reinicie se ele corrigiu algo.' dim } }
+    [pscustomobject]@{ Nome = 'Resetar o Windows Update'; Detalhe = 'Update travado ou com erro; ele baixa tudo de novo'
+      Acao = { param($a)
+        $sv = 'wuauserv', 'bits', 'cryptsvc', 'msiserver'
+        Stop-Service $sv -Force -ErrorAction SilentlyContinue
+        # Renomeia em vez de apagar: da para voltar. A limpeza de disco (opcao 9) apaga as copias .old depois.
+        $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
+        try {
+          foreach ($d in "$env:SystemRoot\SoftwareDistribution", "$env:SystemRoot\System32\catroot2") {
+            if (Test-Path -LiteralPath $d) { Rename-Item -LiteralPath $d -NewName "$(Split-Path $d -Leaf).old-$ts" -ErrorAction Stop }
+          }
+        } finally { Start-Service $sv -ErrorAction SilentlyContinue }
+        Write-TT 'Pronto. Abra o Windows Update e procure atualizacoes de novo.' dim } }
+  )
+  [void](Invoke-TTItens $sel 'Reparo')
+}
+
+function Invoke-TTHora {
+  Write-TT 'Data e hora' titulo
+  $dom = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
+  Write-TTValor 'Agora' (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')
+  Write-TTValor 'Fuso horario' (Get-TimeZone).DisplayName
+  $sv = (Get-Service w32time).Status
+  Write-TTValor 'Servico de hora' $sv $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
+  if ($sv -eq 'Running') { Write-TTValor 'Fonte' ((w32tm.exe /query /source 2>$null | Out-String).Trim()) }
+  Write-TT 'Relogio errado causa falha de login no Office/Teams e erro de certificado em sites.' dim
+  if (-not (Read-TTSimNao 'Sincronizar o relogio agora?')) { return }
+  Set-Service w32time -StartupType Automatic; Start-Service w32time -ErrorAction SilentlyContinue
+  w32tm.exe /resync /force | Out-Null
+  # Fora de dominio, sem fonte valida: usa o servidor da Microsoft. Em dominio, a hora vem do servidor da empresa: nao mexe.
+  if ($LASTEXITCODE -and -not $dom) {
+    w32tm.exe /config /manualpeerlist:time.windows.com,0x9 /syncfromflags:manual /update | Out-Null
+    Restart-Service w32time -Force; Start-Sleep 2
+    w32tm.exe /resync /force | Out-Null
+  }
+  $ok = -not $LASTEXITCODE
+  Write-TT ("Sincronizacao {0}. Hora agora: {1:dd/MM/yyyy HH:mm:ss}" -f $(if ($ok) { 'feita' } else { 'falhou (sem internet ou porta 123 bloqueada?)' }), (Get-Date)) $(if ($ok) { 'ok' } else { 'erro' })
+  if (-not $ok -and $dom) { Write-TT 'PC em dominio: a hora vem do servidor da empresa; confira a conexao com ele.' aviso }
+  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Hora: sincronizacao {1}" -f (Get-Date), $(if ($ok) { 'ok' } else { 'falhou' }))
+}
+
+# ---------- programas que iniciam com o Windows ----------
+# Liga/desliga do mesmo jeito que o Gerenciador de Tarefas (chaves StartupApproved / State dos apps da Store): nada e apagado.
+# shortcut: tarefas agendadas no logon e servicos nao entram; incluir se aparecer caso real.
+$TT_InicioDispensavel = 'Teams|Spotify|Discord|Steam|Epic ?Games|EdgeAutoLaunch|Skype|Zoom|Torrent|Opera|Messenger|WhatsApp|CCleaner|iTunes|Xbox'
+$TT_InicioImportante  = 'Security|Defender|Kaspersky|ESET|egui|Avast|AVG|Norton|McAfee|Sophos|Bitdefender|Trend ?Micro|Symantec|Sentinel|CrowdStrike|Malwarebytes|OneDrive|Realtek|Rtk|Intel|igfx|Synaptics|ELAN|Waves|Dolby|Nahimic|VPN|Forti|GlobalProtect|AnyDesk|TeamViewer|Splashtop|RustDesk|ScreenConnect|Bomgar|Ninja|Datto|Kaseya|Atera'
+function Get-TTInicializacao {
+  # Usuarios logados (o PowerShell pode estar aberto com outra conta de administrador)
+  $sids = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+    (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid } | Where-Object { $_ } | Select-Object -Unique)
+  if (-not $sids) { $sids = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) }
+  $sa = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved'
+  $reg = @(,@('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', "HKLM:\$sa\Run", 'todos os usuarios')
+           ,@('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', "HKLM:\$sa\Run32", 'todos os usuarios'))
+  $pastas = @(,@("$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Startup", "HKLM:\$sa\StartupFolder", 'pasta Inicializar (todos)'))
+  $novo = { param($Nome, $Detalhe, $Ligado, $Tipo, $Chave, $Valor)
+    $imp = $Nome -match $TT_InicioImportante
+    [pscustomobject]@{ Nome = $Nome; Detalhe = $(if ($imp) { "$Detalhe; importante, deixe ligado" } else { $Detalhe }); Ativo = $Ligado
+      Estado = $(if ($Ligado) { 'liga' } else { 'desligado' }); Risco = $imp; Padrao = ($Ligado -and -not $imp -and $Nome -match $TT_InicioDispensavel)
+      Tipo = $Tipo; Chave = $Chave; Valor = $Valor
+      Acao = { param($a)
+        if ($a.Tipo -eq 'appx') { Set-ItemProperty -LiteralPath $a.Chave -Name State -Value $(if ($a.Ativo) { 1 } else { 2 }) -Type DWord -ErrorAction Stop; return }
+        if (-not (Test-Path -LiteralPath $a.Chave)) { New-Item -Path $a.Chave -Force -ErrorAction Stop | Out-Null }
+        # 1o byte: 2 = ligado, 3 = desligado (+ data em FILETIME), igual ao Gerenciador de Tarefas
+        $b = if ($a.Ativo) { [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes((Get-Date).ToFileTime())) } else { [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
+        Set-ItemProperty -LiteralPath $a.Chave -Name $a.Valor -Value $b -Type Binary -ErrorAction Stop } }
+  }
+  $ligado = { param($Chave, $Valor) $b = (Get-ItemProperty -LiteralPath $Chave -Name $Valor -ErrorAction SilentlyContinue).$Valor; -not ($b -and ($b[0] -band 1)) }
+  foreach ($sid in $sids) {
+    $h = "Registry::HKEY_USERS\$sid"
+    $reg += ,@("$h\Software\Microsoft\Windows\CurrentVersion\Run", "$h\$sa\Run", 'usuario')
+    $perfil = (Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" -ErrorAction SilentlyContinue).LocalPath
+    if ($perfil) { $pastas += ,@("$perfil\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup", "$h\$sa\StartupFolder", 'pasta Inicializar') }
+    # Apps da Store (ex.: Teams novo). State: 2 = ligado, 0/1 = desligado
+    foreach ($k in @(Get-ChildItem "$h\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\*\*" -ErrorAction SilentlyContinue)) {
+      $st = (Get-ItemProperty -LiteralPath $k.PSPath -Name State -ErrorAction SilentlyContinue).State
+      if ($null -ne $st) { & $novo (Split-Path $k.PSParentPath -Leaf).Split('_')[0] 'app da Store' ($st -eq 2) 'appx' $k.PSPath $null }
+    }
+  }
+  foreach ($r in $reg) {
+    $p = Get-ItemProperty -Path $r[0] -ErrorAction SilentlyContinue
+    if (-not $p) { continue }
+    foreach ($n in ($p.PSObject.Properties.Name | Where-Object { $_ -notin 'PSPath', 'PSParentPath', 'PSChildName', 'PSDrive', 'PSProvider' })) {
+      & $novo $n $r[2] (& $ligado $r[1] $n) 'reg' $r[1] $n
+    }
+  }
+  foreach ($f in $pastas) {
+    foreach ($a in @(Get-ChildItem -LiteralPath $f[0] -File -Force -ErrorAction SilentlyContinue | Where-Object Name -ne 'desktop.ini')) {
+      & $novo $a.BaseName $f[2] (& $ligado $f[1] $a.Name) 'pasta' $f[1] $a.Name
+    }
+  }
+}
+function Invoke-TTInicializacao {
+  Write-TT 'Programas que iniciam com o Windows' titulo
+  $itens = @(Get-TTInicializacao | Sort-Object @{ e = { -not $_.Padrao } }, @{ e = { -not $_.Ativo } }, Nome)
+  if (-not $itens) { Write-TT 'Nada inicia com o Windows (alem do proprio sistema).' ok; return }
+  Write-TT 'Desligar nao desinstala: o programa continua abrindo normalmente pelo menu Iniciar.' dim
+  $sel = Read-TTEscolha $itens
+  if (Invoke-TTItens $sel 'Inicializacao') { Write-TT 'Vale a partir do proximo login.' dim }
+}
+
+function Show-TTDadosChamado {
+  $cs = Get-CimInstance Win32_ComputerSystem; $os = Get-CimInstance Win32_OperatingSystem
+  $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+  # Quem esta logado (o PowerShell pode estar aberto com outra conta de administrador)
+  $usu = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object {
+    $o = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction SilentlyContinue; if ($o.User) { "$($o.Domain)\$($o.User)" } } | Select-Object -Unique)
+  $rede = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' })
+  $c = Get-PSDrive ($env:SystemDrive.TrimEnd(':'))
+  $up = (Get-Date) - $os.LastBootUpTime
+  $d = [ordered]@{
+    'Computador'     = $env:COMPUTERNAME
+    'Usuario logado' = $(if ($usu) { $usu -join ', ' } else { "$($cs.UserName)" })
+    'Dominio/grupo'  = "$($cs.Domain)"
+    'Equipamento'    = $script:TT_Maq.Equipamento
+    'Serie'          = $script:TT_Maq.Serie
+    'Windows'        = "$($os.Caption) $($cv.DisplayVersion) (build $($os.BuildNumber).$($cv.UBR))"
+    'IP'             = (@($rede | ForEach-Object { "$(@($_.IPv4Address.IPAddress) -join ', ') ($($_.InterfaceAlias))" }) -join '; ')
+    'MAC'            = (@($rede | ForEach-Object { $_.NetAdapter.MacAddress }) -join '; ')
+    'Ligado ha'      = '{0} dia(s) {1} h' -f $up.Days, $up.Hours
+    'Disco livre'    = '{0} de {1}' -f (Format-TTBytes $c.Free), (Format-TTBytes ($c.Free + $c.Used))
+    'Memoria'        = Format-TTBytes $cs.TotalPhysicalMemory
+  }
+  Write-TT 'Dados para o chamado' titulo
+  foreach ($k in $d.Keys) { Write-TTValor $k $d[$k] }
+  try { (($d.Keys | ForEach-Object { "${_}: $($d[$_])" }) -join "`r`n") | Set-Clipboard; Write-TT 'Copiado. E so colar (Ctrl+V) no chamado.' ok }
+  catch { Write-TT 'Nao foi possivel copiar; selecione o texto acima.' aviso }
+}
+
+function Get-TTItensMenu {
+  $m = $script:TT_Maq
+  $biosNota = if (-not $m.BiosWmi) { 'indisponivel' } else { '' }
+  @(
+    @{ Secao = 'DIAGNOSTICO' }
+    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Acao = { Show-TTEstado } }
+    @{ Tecla = '2'; Texto = 'Diagnostico completo + relatorio HTML'; Acao = { Invoke-TTDiagnostico } }
+    @{ Tecla = '3'; Texto = 'Teste de estresse da CPU'; Acao = { Invoke-TTEstresse } }
+    @{ Tecla = '4'; Texto = 'Relatorio de bateria do Windows'; Nota = $(if (-not $m.Portatil) { 'sem bateria' }); Acao = { New-TTRelatorioBateria } }
+    @{ Secao = 'OTIMIZACAO' }
+    @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { Set-TTPerfilDesempenho } }
+    @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
+    @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
+    @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
+    @{ Secao = 'LIMPEZA E APPS' }
+    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Acao = { Invoke-TTLimpeza } }
+    @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
+    @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
+    @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
+    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
+    @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
+    @{ Secao = 'CHAMADOS DO DIA A DIA' }
+    @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
+    @{ Tecla = 'S'; Texto = 'SMB: v1 (cliente/servidor), v2/v3, convidado, assinatura'; Acao = { Invoke-TTSmb } }
+    @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
+    @{ Tecla = 'W'; Texto = 'Reparo do Windows (DISM/SFC) e Windows Update travado'; Acao = { Invoke-TTReparo } }
+    @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
+    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Acao = { Show-TTDadosChamado } }
+    @{ Secao = "BIOS ($($m.Marca))" }
+    @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
+    @{ Secao = '' }
+    @{ Tecla = 'R'; Texto = 'Restaurar padroes'; Acao = { Restore-TTPadroes } }
+    @{ Tecla = '0'; Texto = 'Sair' }
+  )
+}
+
+function Show-TTCabecalho {
+  $m = $script:TT_Maq
+  Write-TTSeg ''
+  Write-TTSeg '  TECNO' destaque -SemQuebra; Write-TTSeg 'TOOLS' ciano -SemQuebra; Write-TTSeg "  v$TT_Versao" dim
+  Write-TTSeg ("  {0}  |  {1}" -f $m.Equipamento, $env:COMPUTERNAME) texto
+  $biosTxt = if ($m.BiosWmi) { "BIOS $($m.Marca) via WMI: disponivel" } elseif ($m.Marca -in 'Dell','Lenovo') { "BIOS $($m.Marca) via WMI: indisponivel" } else { 'BIOS: sem suporte para esta marca' }
+  Write-TTSeg "  $biosTxt" $(if ($m.BiosWmi) { 'ok' } else { 'dim' })
+  Write-TTSeg ("  " + ($TT_Linha * 60)) azul
+}
+
+function Show-TTMenu([array]$Itens) {
+  Clear-TTTela
+  Show-TTCabecalho
+  foreach ($it in $Itens) {
+    if ($it.ContainsKey('Secao')) {
+      if ($it.Secao) { Write-TTSeg ''; Write-TTSeg "  $($it.Secao)" azul } else { Write-TTSeg '' }
+      continue
+    }
+    Write-TTSeg ("   {0}  " -f $it.Tecla) $(if ($it.Nota) { 'dim' } else { 'destaque' }) -SemQuebra
+    if ($it.Nota) { Write-TTSeg $it.Texto dim -SemQuebra; Write-TTSeg "  ($($it.Nota))" dim }
+    else { Write-TTSeg $it.Texto texto }
+  }
+  if ($script:TT_PrecisaReiniciar) { Write-TTSeg ''; Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+  Write-TTSeg ''
+}
+
+function Start-TecnoTools {
+  if (-not (Test-TTAdmin)) {
+    Write-Host 'Abra o PowerShell como ADMINISTRADOR e rode o comando de novo.' -ForegroundColor Red
+    return
+  }
+  Initialize-TTPasta
+  $script:TT_PrecisaReiniciar = $false
+  try { $Host.UI.RawUI.WindowTitle = "TecnoTools $TT_Versao" } catch {}
+  Clear-TTTela
+  Write-TTSeg ''; Write-TTSeg '  Lendo o equipamento...' dim
+  $script:TT_Maq = Get-TTMaquina
+  Write-TT "=== Sessao iniciada ($env:USERNAME) em $($script:TT_Maq.Equipamento)" dim
+  try {
+    do {
+      $itens = Get-TTItensMenu
+      Show-TTMenu $itens
+      $op = (Read-TT 'Opcao').Trim().ToUpper()
+      $it = $itens | Where-Object { $_.Tecla -eq $op } | Select-Object -First 1
+      if ($it -and $it.Acao) {
+        Write-TTSeg ''
+        # Rede de seguranca: um erro inesperado numa opcao volta ao menu em vez de fechar o TecnoTools
+        try { & $it.Acao }
+        catch {
+          Write-TT ("Erro inesperado em '{0}': {1}" -f $it.Texto, ($_.Exception.Message -replace '\s+', ' ').Trim()) erro
+          Write-TT ("Local: {0}" -f ($_.InvocationInfo.PositionMessage -split "`n")[0]) dim
+          Write-TT 'O que ja tinha sido feito foi mantido. Volte ao menu e tente de novo; se repetir, mande o log.' aviso
+          if ($it.Volta) { Wait-TT }
+        }
+        if (-not $it.Volta) { Wait-TT }
+      }
+    } while ($op -ne '0')
+    Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
+    if ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
+  } finally {
+    Reset-TTTela
+    Write-Host "TecnoTools encerrado. Log: $TT_Log"
+  }
+}
+
+if (-not $env:TECNOTOOLS_SEM_MENU) { Start-TecnoTools }

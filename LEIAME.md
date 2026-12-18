@@ -1,0 +1,105 @@
+# TecnoTools
+
+Menu em PowerShell para diagnosticar e otimizar notebooks: Dell e Lenovo corporativos, e o básico do Windows em qualquer marca.
+
+## Como rodar na máquina do cliente
+
+Abra o **PowerShell como administrador** e cole:
+
+```powershell
+irm https://tecnotools.temlugar.dev | iex
+```
+
+O endereço curto é uma regra de redirecionamento 302 na Cloudflare (domínio `temlugar.dev`) que aponta para o arquivo no GitHub. Se o link curto não responder, use o endereço completo:
+
+```powershell
+irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | iex
+```
+
+Para rodar localmente:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tecnotools.ps1
+```
+
+Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta própria de cores. Em terminais antigos, cai para as 16 cores do console.
+
+## Opções do menu
+
+| Tecla | Opção | Observação |
+|---|---|---|
+| 1 | Resumo da máquina | Só leitura |
+| 2 | Diagnóstico completo + relatório HTML | Só leitura. Hardware, Windows e ativação, memória por slot, SSD (saúde, vida útil, temperatura e, opcionalmente, velocidade pelo WinSAT), bateria, BIOS e lixo. O relatório fica em `C:\ProgramData\TecnoTools\relatorios` |
+| 3 | Teste de estresse da CPU | De 1 a 10 min com todos os núcleos em 100%. Mostra a frequência ao vivo e dá um veredito (estável, queda térmica ou abaixo da base). O resultado entra no próximo relatório. O Gerenciador de Tarefas pode mostrar a velocidade parada (bug do Windows desde nov/2026): vale a medição do TecnoTools |
+| 4 | Relatório de bateria do Windows | HTML na Área de Trabalho |
+| 5 | Perfil de desempenho | BIOS: escolhe o perfil térmico (padrão Optimized na Dell, Balanced na Lenovo). Windows: desempenho máximo na tomada (o processador ainda desce quando está parado, estado mínimo 5%) e limite de frequência na bateria (padrão 2000 MHz) |
+| 6 | Hibernação | Desligar apaga o `hiberfil.sys` (10 a 30+ GB) |
+| 7 | Ação ao fechar a tampa | Separada para tomada e bateria |
+| 8 | Aplicar recomendado | Perfil de desempenho + hibernação desligada. Na Dell também: não ligar ao abrir a tampa e carga da bateria Adaptive |
+| 9 | Limpeza de disco | Mostra cada item com o tamanho, você escolhe e só então ele apaga |
+| A | Apps de fábrica e de consumo | Mostra o que encontrou, você escolhe e só então ele remove. Também lista Paciência, Notícias, Clima, Xbox, Clipchamp, Hub de Comentários e Dev Home (recomendados), além de Outlook novo, To Do, Power Automate e o app Copilot do M365 (só se você escolher). Remove para todos os usuários, e o Windows não reinstala esses apps quando alguém novo entra |
+| D | Desinstalar aplicativos | Qualquer programa ou app da Store, com busca pelo nome. Drivers, áudio, segurança e componentes do Windows não aparecem |
+| P | Programas que iniciam com o Windows | Registro (Run), pasta Inicializar e apps da Store (Teams novo), do usuário logado e de todos. Desliga como o Gerenciador de Tarefas, sem desinstalar, e escolher de novo religa. Já vem marcado o que costuma sobrar (Teams, Spotify, Discord, Steam, Edge...); antivírus, drivers, OneDrive, VPN e acesso remoto aparecem em amarelo |
+| C | Privacidade e IA | Copilot do Windows (app da Store ou programa), Recall, Click to Do e IA das Configurações, IA do Paint e do Bloco de Notas, Copilot do Edge, sugestões e propaganda, telemetria no mínimo da edição (obrigatória no Pro, desligada no Enterprise). Mostra o estado de cada item. Não mexe no Copilot dentro do Word, Excel e Outlook (isso se desliga no Centro de administração do M365) |
+| O | Office: remover por completo ou limpar sobras (beta) | Abre o removedor de Office: verificar (só leitura), remover qualquer Office (2007 a 365, de fábrica, da Store) ou só limpar registros órfãos quando o instalador diz que "já tem Office". Teams e OneDrive ficam, a não ser que sejam marcados. Detalhes em [`scripts/remover-office/LEIA-ME.md`](scripts/remover-office/LEIA-ME.md) |
+| I | Impressão | Mostra o spooler e as impressoras. Opções: limpar a fila e reiniciar o spooler (com Enter), página de teste, remover impressora (e a porta) e correção do erro 0x0000011b / 0x00000709, que afrouxa uma proteção e pode ser desfeita ali mesmo |
+| S | SMB | SMBv1 cliente (com Enter), servidor e remoção automática; SMB v2/v3; acesso convidado e assinatura SMB (o que mais quebra NAS e scanner no Windows 11 24H2). Mostra o estado de cada um, e escolher um item já ativo desfaz. SMBv1 pede reinício |
+| N | Rede | Testa roteador → DNS → internet e diz onde parou. Opções: limpar DNS (com Enter), renovar IP (o acesso remoto pode cair), resetar Winsock/TCP-IP (pede reinício e perde IP fixo), desligar proxy |
+| W | Reparo do Windows | DISM + SFC (com Enter, 10 a 30 min) e reset do Windows Update. As pastas antigas são renomeadas, e a limpeza (9) apaga depois |
+| H | Hora | Mostra hora, fuso e serviço; sincroniza. Fora de domínio, usa time.windows.com se não houver fonte |
+| T | Dados para o chamado | Computador, usuário logado, Windows, serial, IP, MAC, disco e memória, copiados para colar no ticket |
+| B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS |
+| R | Restaurar padrões | Planos de energia padrão, hibernação ligada e BIOS nos padrões do fabricante. Pergunta à parte se desfaz Privacidade e IA (o app Copilot só volta pela Microsoft Store) |
+
+## Segurança das ações
+
+- **Nada é apagado nem alterado sem mostrar antes e pedir confirmação.**
+- Antes do perfil de desempenho e da remoção de apps, ele cria um ponto de restauração.
+- **Limpeza:** apaga só o conteúdo das pastas, nunca as pastas. Nunca entra em Área de Trabalho, Documentos, Downloads, Imagens, Músicas, Vídeos ou OneDrive. Lixeira e `Windows.old` só saem se forem escolhidos.
+- **Apps de fábrica:** a lista fica em `Get-TTCatalogoApps`, e a primeira regra que bate decide.
+  - **Nunca remove:** drivers, firmware, áudio, teclas e caneta da Lenovo, Dell Command Configure/Monitor, gerenciadores de periféricos Dell e ferramentas de segurança.
+  - **Recomenda remover:** SupportAssist, Dell Optimizer, Digital Delivery, My Dell, Lenovo Now/Welcome, McAfee, Norton e outras propagandas, além dos apps de consumo do Windows (jogos, notícias, Xbox, Clipchamp).
+  - **Remove só se você escolher:** Outlook novo, To Do, Power Automate e o app Copilot do Microsoft 365.
+  - **Remove só se você escolher, com aviso:** os atualizadores do fabricante (Dell Command Update, Lenovo System Update/Vantage).
+- **BIOS:** as mudanças só valem depois de reiniciar. Se a BIOS tiver senha, ele pede uma vez por sessão e não grava em lugar nenhum.
+- **Privacidade e IA:** só políticas de registro, que podem ser desfeitas pela opção R. As configurações do usuário (sugestões, ID de anúncio) valem para quem roda o TecnoTools. Em máquina com Intune, as políticas da empresa podem sobrescrever.
+- Log de tudo em `C:\ProgramData\TecnoTools\tecnotools.log`. Ao abrir, o TecnoTools confere essa pasta. Se o dono não for o grupo Administradores ou o SYSTEM, ou se houver um atalho (junção) dentro dela, ele a renomeia para `TecnoTools.suspeita-<data>` e cria uma nova. Na pasta nova, só administradores podem gravar. Isso impede que um usuário comum desvie o log ou os relatórios para outro lugar do sistema.
+- **Desinstaladores:** antes de confirmar, aparece o comando que vai rodar como administrador. Programas registrados só para o usuário (HKCU) nunca vêm marcados como recomendados e aparecem com aviso: qualquer programa sem administrador consegue criar essas entradas.
+
+## Suporte por marca
+
+| Marca | BIOS | Observação |
+|---|---|---|
+| Dell comercial (Latitude, Precision, OptiPlex, Vostro) | Interface WMI da Dell, sem instalar nada | Testado no Latitude 3420 |
+| Lenovo Think (ThinkPad, ThinkCentre, ThinkStation) | Interface WMI da Lenovo (`root\wmi`) | Testado só com BIOS simulada: **conferir num ThinkPad antes de usar em cliente** |
+| Outras | Não mexe na BIOS | Diagnóstico, Windows, limpeza e apps funcionam normalmente |
+
+A temperatura da CPU aparece só onde o Windows informa (sensor ACPI, aproximado). Muitos modelos, como os Latitude, não informam.
+
+## Estrutura
+
+| Caminho | O que é |
+|---|---|
+| `tecnotools.ps1` | O menu (o que o comando de uma linha roda). Arquivo 100% ASCII de propósito |
+| `scripts/dell-desempenho.ps1` | Perfil Dell sem menu e com parâmetros: para Intune, RMM ou GPO, roda como SYSTEM |
+| `scripts/desativar-ia.ps1` | Mesmas políticas de IA da opção C, sem menu. Roda como o usuário e pede administrador para a parte da máquina |
+| `scripts/remover-office/` | Removedor de Office (opção O). O TecnoTools baixa o `remover-office.ps1` do GitHub quando é aberto pelo link curto. Também roda sozinho pelos `.bat`, em máquina sem internet. Testes em `testes/` |
+| `docs/limpeza-pos-formatacao-dell.md` | Roteiro de limpeza depois de formatar um Dell: o que manter, apps de consumo a remover e uso do `desativar-ia.ps1` |
+| `assets/` | Logo: só no notebook, fora do GitHub (`.gitignore`) |
+
+Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas.
+
+Uso do script sem menu (como administrador):
+
+```powershell
+.\scripts\dell-desempenho.ps1 -SomenteLer
+.\scripts\dell-desempenho.ps1 -PerfilTermico UltraPerformance -LimiteBateriaMHz 2000
+```
+
+## Segurança da distribuição
+
+Quem roda `irm | iex` executa código remoto como administrador. Para proteger os clientes:
+- O repositório deve ficar sob controle da empresa, com 2FA na conta.
+- A conta da Cloudflare que tem o `temlugar.dev` também precisa de 2FA: quem altera a regra de redirecionamento decide o que o link curto entrega.
+- O link curto entrega sempre o `main`: o que for enviado ao GitHub chega na hora a quem rodar o comando. Teste num notebook próprio antes de enviar.
+- Combine com o cliente antes de alterar a BIOS da máquina dele.
