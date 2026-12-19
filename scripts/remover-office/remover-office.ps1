@@ -951,6 +951,11 @@ function Remove-AppxTodos([object[]]$Pacotes, [object[]]$Provisionados, [string]
             Write-Host "  [FALHA]    $Rotulo (Store): $($s.Name) - $($_.Exception.Message)" -ForegroundColor Red; $script:Pendencias++
         }
     }
+    # Remove-AppxPackage -AllUsers ja tira o provisionado no Windows 11: confere de novo antes
+    if ($Provisionados -and $Pacotes -and -not $SomenteVerificar) {
+        $ainda = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | ForEach-Object { $_.PackageName })
+        $Provisionados = @($Provisionados | Where-Object { $ainda -contains $_.PackageName })
+    }
     foreach ($s in $Provisionados) {
         if ($SomenteVerificar) { Write-Host "  [EXISTE]   $Rotulo (Store, provisionado para usuarios novos): $($s.DisplayName)" -ForegroundColor Yellow; $script:Pendencias++; continue }
         try {
