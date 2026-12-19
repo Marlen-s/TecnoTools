@@ -46,6 +46,10 @@
     Remove também o aplicativo do OneDrive (máquina e todos os perfis) e impede que ele se reinstale para
     usuários novos. Os ARQUIVOS do OneDrive nunca são apagados. Sem esta opção, o OneDrive fica.
 
+.PARAMETER ManterOffice
+    Não mexe no Office: remove só o que foi marcado com -RemoverTeams e/ou -RemoverOneDrive.
+    Para quando o problema é só no Teams ou só no OneDrive.
+
 .PARAMETER Menu
     Abre o menu simples (usado pelo 0-Abrir.bat).
 
@@ -68,6 +72,7 @@ param(
     [switch]$PreservarConfigUsuario,
     [switch]$RemoverTeams,
     [switch]$RemoverOneDrive,
+    [switch]$ManterOffice,
     [switch]$Menu,
     [switch]$ChamadoPeloMenu,
     # Onde ficam log e backup. O TecnoTools passa C:\ProgramData\TecnoTools\office (so administradores gravam).
@@ -235,9 +240,20 @@ function Get-ClasseAppExtra([string]$Nome) {
     return $null
 }
 
-function Get-ArgsRemocao([bool]$Teams, [bool]$OneDrive) {
+function Test-ChaveComValores([string]$Caminho) {
+    # A chave do registro, ou alguma subchave dela, tem pelo menos um valor
+    $raiz = Get-Item -LiteralPath $Caminho -ErrorAction SilentlyContinue
+    if (-not $raiz) { return $false }
+    foreach ($k in @($raiz) + @(Get-ChildItem -LiteralPath $Caminho -Recurse -ErrorAction SilentlyContinue)) {
+        if ($k.ValueCount) { return $true }
+    }
+    return $false
+}
+
+function Get-ArgsRemocao([bool]$Office, [bool]$Teams, [bool]$OneDrive) {
     # Parâmetros que o menu passa para a remoção, conforme o que foi marcado
     $a = @()
+    if (-not $Office) { $a += '-ManterOffice' }
     if ($Teams) { $a += '-RemoverTeams' }
     if ($OneDrive) { $a += '-RemoverOneDrive' }
     return ,$a
@@ -263,6 +279,10 @@ if ($SomenteVerificar -and $SomenteOrfaos) {
 }
 if ($SomenteOrfaos -and ($RemoverTeams -or $RemoverOneDrive)) {
     Write-Host '-RemoverTeams/-RemoverOneDrive valem para a remocao completa (ou -SomenteVerificar), nao para -SomenteOrfaos.' -ForegroundColor Red
+    exit 1
+}
+if ($ManterOffice -and ($SomenteVerificar -or $SomenteOrfaos -or -not ($RemoverTeams -or $RemoverOneDrive))) {
+    Write-Host '-ManterOffice serve para remover so o Teams e/ou o OneDrive: use junto com -RemoverTeams ou -RemoverOneDrive.' -ForegroundColor Red
     exit 1
 }
 
@@ -297,19 +317,19 @@ function Read-Tecla {
 }
 
 function Show-MenuMarcacao {
-    # Marca o que sai junto com o Office. Devolve os parâmetros da remoção, ou $null se a pessoa voltou.
-    $teams = $false; $oneDrive = $false
+    # Marca o que sai: Office, Teams, OneDrive. Devolve os parâmetros da remoção, ou $null se a pessoa voltou.
+    $office = $true; $teams = $false; $oneDrive = $false; $aviso = ''
     while ($true) {
         Clear-Host
         $linha = '      ' + ('_' * 64)
         Write-Host ''
         Write-Host $linha
         Write-Host ''
-        Write-Host '          Remover o Office por completo' -ForegroundColor Cyan
-        Write-Host '          O que mais deve sair junto? (aperte a letra para marcar/desmarcar)'
+        Write-Host '          Remover Office, Teams e OneDrive' -ForegroundColor Cyan
+        Write-Host '          O que deve sair? (aperte a letra para marcar/desmarcar)'
         Write-Host $linha
         Write-Host ''
-        Write-Host '             [X] Office ........ REMOVER (sempre)'
+        Write-Host ('             ' + (Format-LinhaMarcacao 'X' 'Office' $office)) -ForegroundColor $(if ($office) { 'Yellow' } else { 'Gray' })
         Write-Host ('             ' + (Format-LinhaMarcacao 'T' 'Teams' $teams)) -ForegroundColor $(if ($teams) { 'Yellow' } else { 'Gray' })
         Write-Host ('             ' + (Format-LinhaMarcacao 'O' 'OneDrive' $oneDrive)) -ForegroundColor $(if ($oneDrive) { 'Yellow' } else { 'Gray' })
         Write-Host ''
@@ -318,15 +338,21 @@ function Show-MenuMarcacao {
         Write-Host '             Os ARQUIVOS do OneDrive nunca sao apagados.'
         Write-Host '             __________________________________________________'
         Write-Host ''
-        Write-Host '             [C] Continuar      [0] Voltar ao menu'
+        Write-Host '             [C] Ver o plano (nada sai antes de digitar SIM)'
+        Write-Host '             [0] Voltar ao menu'
         Write-Host $linha
         Write-Host ''
-        Write-Host '          Escolha [T,O,C,0]: ' -NoNewline -ForegroundColor Green
+        if ($aviso) { Write-Host "          $aviso" -ForegroundColor Red; $aviso = '' }
+        Write-Host '          Escolha [X,T,O,C,0]: ' -NoNewline -ForegroundColor Green
         $op = Read-Tecla
         Write-Host $op
-        if ($op -match '^[tT]$') { $teams = -not $teams }
+        if ($op -match '^[xX]$') { $office = -not $office }
+        elseif ($op -match '^[tT]$') { $teams = -not $teams }
         elseif ($op -match '^[oO]$') { $oneDrive = -not $oneDrive }
-        elseif ($op -match '^[cC]$') { return ,(Get-ArgsRemocao $teams $oneDrive) }   # vírgula: lista vazia não vira $null
+        elseif ($op -match '^[cC]$') {
+            if (-not ($office -or $teams -or $oneDrive)) { $aviso = 'Nada marcado para remover.'; continue }
+            return ,(Get-ArgsRemocao $office $teams $oneDrive)   # vírgula: lista vazia não vira $null
+        }
         elseif ($op -eq '0') { return $null }
     }
 }
@@ -345,7 +371,7 @@ function Show-MenuPrincipal {
         Write-Host ''
         Write-Host '             [1] Verificar (nao muda nada)'
         Write-Host '             [2] Remover o Office por completo'
-        Write-Host '                 (escolha antes se o Teams e o OneDrive ficam)'
+        Write-Host '                 (ou so o Teams / OneDrive: escolha o que sai)'
         Write-Host '             [3] Limpar so registros orfaos'
         Write-Host '                 (instalador diz que ja tem Office, mas nao tem)'
         Write-Host '             __________________________________________________'
@@ -1314,6 +1340,10 @@ try {
     if ($SomenteOrfaos) {
         if ($qtdOrfaos) { Write-Host "    - Limpar $qtdOrfaos registro(s)/sobra(s) orfao(s). O Office que funciona nao e tocado." }
         else { Write-Host "    - Nenhum registro orfao encontrado." }
+    } elseif ($ManterOffice) {
+        Write-Host "    - Office: fica (nao marcado para remover)"
+        Write-Host "    - Teams: $(if ($infoTeams.Existe) { $acaoTeams } else { 'nao encontrado' })"
+        Write-Host "    - OneDrive: $(if ($infoOneDrive.Existe) { $acaoOneDrive } else { 'nao encontrado' })"
     } else {
         if ($temC2R)    { Write-Host "    - Click-to-Run (2013 a Microsoft 365): desinstalador do proprio Office, modo silencioso" }
         if ($temMSI)    { Write-Host "    - MSI (2007 a 2016, inclusive Mondo): Office Setup Controller com /uninstall silencioso" }
@@ -1352,8 +1382,21 @@ try {
         }
     }
 
+    # ============================================================ SÓ TEAMS / ONEDRIVE (Office fica)
+    if ($ManterOffice) {
+        Write-Etapa "2. Confirmacao"
+        Write-Host "  O Office FICA instalado: nada do Office sera tocado." -ForegroundColor Cyan
+        if ($RemoverTeams) { Write-Host "  O Teams sera removido de todos os usuarios (classico, novo, instalador de maquina e suplemento do Outlook)." -ForegroundColor Yellow }
+        if ($RemoverOneDrive) {
+            Write-Host "  O aplicativo do OneDrive sera removido de todos os usuarios. Os ARQUIVOS ficam na pasta OneDrive" -ForegroundColor Yellow
+            Write-Host "  de cada usuario e na nuvem, mas arquivos 'somente online' deixam de abrir no PC ate instalar o OneDrive de novo." -ForegroundColor Yellow
+        }
+        $resp = Read-Host "  Digite SIM para continuar"
+        if ($resp -ne 'SIM') { Write-Host "  Cancelado. Nada foi removido."; return }
+    }
+
     # ============================================================ 2 a 5. REMOÇÃO
-    if (-not $SomenteVerificar -and -not $SomenteOrfaos) {
+    if (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) {
         Write-Etapa "2. Backup em $PastaTrabalho"
 
         & reg.exe export 'HKLM\SOFTWARE\Microsoft\Office' (Join-Path $PastaTrabalho 'HKLM_Office.reg') /y 2>&1 | Out-Null
@@ -1540,7 +1583,7 @@ try {
     }
 
     # ============================================================ 6. LIMPEZA / VERIFICAÇÃO
-    if (-not $SomenteOrfaos) {
+    if (-not $SomenteOrfaos -and -not $ManterOffice) {
         Write-Etapa "6. $(if ($SomenteVerificar) { 'Sobras encontradas' } else { 'Limpeza de sobras' })"
 
         if ($SomenteVerificar) {
@@ -1680,7 +1723,12 @@ try {
                 }
                 foreach ($nomeRun in 'Lync15', 'Lync16') { Remover-Valor "$($u.Raiz)\Software\Microsoft\Windows\CurrentVersion\Run" $nomeRun }
                 if (-not $PreservarConfigUsuario) {
-                    foreach ($v in $VersoesReg) { Remover-Caminho "$($u.Raiz)\Software\Microsoft\Office\$v" }
+                    foreach ($v in $VersoesReg) {
+                        $k = "$($u.Raiz)\Software\Microsoft\Office\$v"
+                        # O suplemento do Teams recria Office\16.0\WEF vazia a cada logon: chave sem nenhum valor nao e sobra
+                        if ($SomenteVerificar -and -not (Test-ChaveComValores $k)) { continue }
+                        Remover-Caminho $k
+                    }
                 }
             }
         }
@@ -1723,7 +1771,7 @@ try {
 
     Write-Host ""
     if ($script:Pendencias -eq 0) {
-        Write-Host "  RESULTADO: nenhuma sobra do Office encontrada." -ForegroundColor Green
+        Write-Host "  RESULTADO: $(if ($ManterOffice) { 'concluido sem falhas.' } else { 'nenhuma sobra do Office encontrada.' })" -ForegroundColor Green
     } else {
         Write-Host "  RESULTADO: $($script:Pendencias) item(ns) ainda presentes ou com falha (ver acima)." -ForegroundColor Yellow
         if (-not $SomenteVerificar) {
@@ -1754,8 +1802,8 @@ finally {
 }
 
 if ($ChamadoPeloMenu) {
-    if (-not $SomenteVerificar -and -not $SomenteOrfaos) { Write-Host ""; Write-Host "Reinicie antes de instalar o Office novo (opcao 5 do menu)." -ForegroundColor Yellow }
-} elseif (-not $SomenteVerificar -and -not $SomenteOrfaos) {
+    if (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) { Write-Host ""; Write-Host "Reinicie antes de instalar o Office novo (opcao 5 do menu)." -ForegroundColor Yellow }
+} elseif (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) {
     Write-Host ""
     $r = Read-Host "Reiniciar o computador agora? (S/N)"
     if ($r -match '^[sS]') { Restart-Computer -Force }

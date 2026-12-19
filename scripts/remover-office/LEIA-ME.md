@@ -6,7 +6,7 @@ Tira da máquina qualquer versão do Office, junto com as sobras de registro, pa
 - quando o instalador diz que **já existe outro Office**, mas nada aparece em Aplicativos para desinstalar;
 - licença antiga presa ("Professional Plus" continua aparecendo depois de instalar o 365).
 
-> **Beta:** passou em 41 testes automáticos e na verificação de uma máquina real, mas a **remoção** ainda não foi feita numa máquina real. Comece sempre pelo **[1] Verificar**.
+> **Beta:** passou em 43 testes automáticos e numa remoção real do Microsoft 365 (Click-to-Run), com o Office reinstalado e ativado depois. Ainda falta testar numa máquina real o Office MSI (2016/Mondo), o LTSC de volume e o Office da Store. Comece sempre pelo **[1] Verificar**.
 
 Não baixa nada da internet: usa o desinstalador que o próprio Office deixou na máquina. **Nunca** remove o Access Database Engine nem o Access Runtime, porque sistemas (ERP, relatórios) usam. Teams e OneDrive ficam, a não ser que sejam marcados.
 
@@ -30,7 +30,7 @@ A pasta `testes` não vai para a máquina do cliente.
 ```
              [1] Verificar (nao muda nada)
              [2] Remover o Office por completo
-                 (escolha antes se o Teams e o OneDrive ficam)
+                 (ou so o Teams / OneDrive: escolha o que sai)
              [3] Limpar so registros orfaos
                  (instalador diz que ja tem Office, mas nao tem)
              __________________________________________________
@@ -44,18 +44,20 @@ Aperte só o número (sem Enter). Ao terminar cada opção, ele volta para o men
 
 ### Teams e OneDrive
 
-Na opção **2** aparece antes uma tela para marcar o que mais sai junto com o Office:
+Na opção **2** aparece antes uma tela para marcar o que sai:
 
 ```
-             [X] Office ........ REMOVER (sempre)
+             [X] Office ........ REMOVER
              [T] Teams ......... MANTER
              [O] OneDrive ...... MANTER
 
-             [C] Continuar      [0] Voltar ao menu
+             [C] Ver o plano (nada sai antes de digitar SIM)
+             [0] Voltar ao menu
 ```
 
-- Por padrão, o **Teams e o OneDrive ficam** instalados e funcionando.
-- Aperte **T** ou **O** para trocar entre MANTER e REMOVER. Depois, **C** para continuar.
+- Por padrão, **o Office sai** e o **Teams e o OneDrive ficam** instalados e funcionando.
+- Desmarque o Office (**X**) para tirar **só o Teams e/ou o OneDrive**, quando o problema é só neles: o Office não é tocado.
+- Aperte **X**, **T** ou **O** para trocar entre MANTER e REMOVER. Depois, **C** mostra o plano; nada sai antes de digitar `SIM`.
 - O que for marcado sai **por completo e de todos os usuários** da máquina. O Teams sai de um jeito que ele **não volta sozinho** no próximo logon.
 - Os **arquivos** do OneDrive nunca são apagados: continuam na pasta OneDrive de cada usuário e na nuvem. Os que estavam "somente online" (ícone de nuvem) deixam de abrir no PC até instalar o OneDrive de novo. Se a Área de Trabalho ou os Documentos estão dentro do OneDrive, o script avisa (`[P34]`) antes de pedir o SIM.
 
@@ -245,6 +247,9 @@ powershell -ExecutionPolicy Bypass -File .\remover-office.ps1
 
 # remover tirando também o Teams e/ou o OneDrive
 powershell -ExecutionPolicy Bypass -File .\remover-office.ps1 -RemoverTeams -RemoverOneDrive
+
+# remover SÓ o Teams (o Office e o OneDrive ficam)
+powershell -ExecutionPolicy Bypass -File .\remover-office.ps1 -ManterOffice -RemoverTeams
 
 # remover mantendo as configurações de cada usuário (perfil do Outlook etc.)
 powershell -ExecutionPolicy Bypass -File .\remover-office.ps1 -PreservarConfigUsuario

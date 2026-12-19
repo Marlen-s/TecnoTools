@@ -184,14 +184,28 @@ Describe 'Teams e OneDrive (opcionais)' {
         Get-ClasseAppExtra 'Microsoft Teams Rooms Pro' | Should BeNullOrEmpty
         Get-ClasseAppExtra '' | Should BeNullOrEmpty
     }
-    It 'por padrão o menu não passa nada (Teams e OneDrive ficam)' {
-        $a = Get-ArgsRemocao $false $false
+    It 'por padrão o menu não passa nada (Office sai, Teams e OneDrive ficam)' {
+        $a = Get-ArgsRemocao $true $false $false
         $a.Count | Should Be 0
     }
     It 'passa só o que foi marcado' {
-        (Get-ArgsRemocao $true $false) -join ' ' | Should Be '-RemoverTeams'
-        (Get-ArgsRemocao $false $true) -join ' ' | Should Be '-RemoverOneDrive'
-        (Get-ArgsRemocao $true $true) -join ' ' | Should Be '-RemoverTeams -RemoverOneDrive'
+        (Get-ArgsRemocao $true $true $false) -join ' ' | Should Be '-RemoverTeams'
+        (Get-ArgsRemocao $true $false $true) -join ' ' | Should Be '-RemoverOneDrive'
+        (Get-ArgsRemocao $true $true $true) -join ' ' | Should Be '-RemoverTeams -RemoverOneDrive'
+    }
+    It 'Office desmarcado: remove só o Teams e/ou o OneDrive' {
+        (Get-ArgsRemocao $false $true $false) -join ' ' | Should Be '-ManterOffice -RemoverTeams'
+        (Get-ArgsRemocao $false $false $true) -join ' ' | Should Be '-ManterOffice -RemoverOneDrive'
+    }
+    It 'chave do registro só com subchaves vazias não conta como sobra' {
+        $k = 'HKCU:\Software\TesteRemoverOffice'
+        try {
+            New-Item "$k\WEF\TrustedCatalogs" -Force | Out-Null
+            Test-ChaveComValores $k | Should Be $false
+            New-ItemProperty "$k\WEF" -Name x -Value 1 | Out-Null
+            Test-ChaveComValores $k | Should Be $true
+            Test-ChaveComValores "$k\NaoExiste" | Should Be $false
+        } finally { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue }
     }
     It 'linha do menu mostra MANTER ou REMOVER' {
         Format-LinhaMarcacao 'T' 'Teams' $false | Should Be '[T] Teams ......... MANTER'
