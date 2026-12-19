@@ -1176,11 +1176,101 @@ function Get-TTScriptOffice {
   [IO.File]::WriteAllText($dest, "$txt", (New-Object Text.UTF8Encoding $true))
   $dest
 }
+function Get-TTListaFerramentas {
+  # So ferramentas que a empresa pode usar sem pagar, ou com o aviso da licenca (WizTree ficou de fora: pago em empresa).
+  # Sysinternals vem direto da Microsoft: o arquivo muda sem mudar o endereco e o winget recusa (hash nao confere).
+  @(
+    @{ Nome = 'CrystalDiskInfo'; Id = 'CrystalDewWorld.CrystalDiskInfo'; Exe = 'DiskInfo64.exe'; Detalhe = 'saude do disco (SMART)' }
+    @{ Nome = 'HWiNFO'; Id = 'REALiX.HWiNFO'; Exe = 'HWiNFO64.exe'; Detalhe = 'sensores e hardware (empresa: licenca Pro)'; Risco = $true }
+    @{ Nome = 'Autoruns'; Url = 'https://download.sysinternals.com/files/Autoruns.zip'; Exe = 'Autoruns64.exe'; Detalhe = 'tudo o que inicia com o Windows' }
+    @{ Nome = 'Process Explorer'; Url = 'https://download.sysinternals.com/files/ProcessExplorer.zip'; Exe = 'procexp64.exe'; Detalhe = 'processos em detalhe (quem trava o arquivo)' }
+    @{ Nome = 'Advanced IP Scanner'; Id = 'Famatech.AdvancedIPScanner'; Exe = 'advanced_ip_scanner.exe'; Detalhe = 'aparelhos na rede' }
+    @{ Nome = 'WinDirStat'; Id = 'WinDirStat.WinDirStat'; Exe = 'WinDirStat.exe'; Detalhe = 'o que ocupa o disco, em mapa' }
+  )
+}
+
+function Find-TTFerramentas {
+  # Procura os programas ja instalados (instalador comum, pacote do winget ou baixado pelo TecnoTools). Devolve nome do exe -> caminho.
+  $nomes = @(Get-TTListaFerramentas | ForEach-Object { $_.Exe })
+  $achados = @{}
+  foreach ($r in @(@($env:ProgramFiles, 3), @(${env:ProgramFiles(x86)}, 2), @("$env:LOCALAPPDATA\Microsoft\WinGet\Packages", 1), @("$TT_Dir\ferramentas", 1))) {
+    if (-not $r[0] -or -not (Test-Path -LiteralPath $r[0])) { continue }
+    foreach ($a in @(Get-ChildItem -Path $r[0] -Include $nomes -Recurse -Depth $r[1] -File -ErrorAction SilentlyContinue)) {
+      if (-not $achados.ContainsKey($a.Name)) { $achados[$a.Name] = $a.FullName }
+    }
+  }
+  $achados
+}
+
+function Install-TTFerramenta([hashtable]$F) {
+  # Devolve o caminho do programa instalado, ou $null
+  if ($F.Url) {
+    if (-not $script:TT_PastaSegura) { Write-TT "A pasta $TT_Dir nao pode ser protegida: $($F.Nome) nao sera baixado." erro; return $null }
+    $dest = Join-Path $TT_Dir ("ferramentas\" + ($F.Nome -replace '\s', ''))
+    Write-TT "Baixando $($F.Nome) do site da Microsoft..." texto
+    try {
+      New-Item $dest -ItemType Directory -Force | Out-Null
+      $zip = Join-Path $env:TEMP ("tt-" + [guid]::NewGuid() + '.zip')
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -Uri $F.Url -OutFile $zip -UseBasicParsing -ErrorAction Stop
+      Add-Type -AssemblyName System.IO.Compression.FileSystem   # Expand-Archive falha em alguns PowerShell 5.1
+      [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
+      Remove-Item -LiteralPath $zip -Force
+      $exe = Join-Path $dest $F.Exe
+      $sig = Get-AuthenticodeSignature -LiteralPath $exe
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura da Microsoft nao confere ($($sig.Status))" }
+      Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: {1} baixado de {2}" -f (Get-Date), $F.Nome, $F.Url)
+      return $exe
+    } catch {
+      Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
+      if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+      Write-TT "$($F.Nome): nao foi possivel baixar ($($_.Exception.Message)). Nada foi aberto." erro
+      return $null
+    }
+  }
+  $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
+  if (-not $winget) { Write-TT 'winget nao encontrado: instale o "Instalador de Aplicativo" pela Microsoft Store e tente de novo.' erro; return $null }
+  Write-TT "Baixando e instalando $($F.Nome) pelo winget (pode levar alguns minutos)..." texto
+  $argW = @('install', '--id', $F.Id, '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+  # Para a maquina: como administrador o winget recusa pacote instalado so para o usuario
+  $saida = & $winget @argW --scope machine 2>&1
+  $cod = $LASTEXITCODE
+  if ($cod -eq -1978335216) { $saida = & $winget @argW 2>&1; $cod = $LASTEXITCODE }   # pacote sem opcao "maquina"
+  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: winget install {1} -> {2}" -f (Get-Date), $F.Id, $cod)
+  $exe = (Find-TTFerramentas)[$F.Exe]
+  if (-not $exe) {
+    $ultima = @($saida | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' }) | Select-Object -Last 1
+    Write-TT "$($F.Nome): nao instalou (codigo $cod). $ultima" erro
+  }
+  $exe
+}
+
+function Invoke-TTFerramentas {
+  Write-TT 'Ferramentas' titulo
+  Write-TT 'Abre a ferramenta; se nao estiver na maquina, baixa antes do site oficial.' dim
+  Write-TT "Para tirar depois: opcao D (Desinstalar aplicativos). Autoruns e Process Explorer ficam em $TT_Dir\ferramentas." dim
+  Write-TTSeg ''
+  $achados = Find-TTFerramentas
+  $itens = @(foreach ($f in Get-TTListaFerramentas) {
+    $f.Caminho = $achados[$f.Exe]
+    $f.Ativo = [bool]$f.Caminho
+    $f.Estado = if ($f.Caminho) { 'na maquina' } else { 'baixar' }
+    $f
+  })
+  $sel = @(Read-TTEscolha $itens 'Em amarelo: pede licenca paga em empresa.')
+  foreach ($f in $sel) {
+    if (-not $f.Caminho) { $f.Caminho = Install-TTFerramenta $f }
+    if (-not $f.Caminho) { continue }
+    Start-Process -FilePath $f.Caminho
+    Write-TT "$($f.Nome) aberto." ok
+  }
+}
+
 function Invoke-TTRemoverOffice {
   Write-TT 'Remover Office por completo (beta)' titulo
-  Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover tudo, [3] So registros orfaos.' dim
+  Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover (Office, Teams e/ou OneDrive), [3] So registros orfaos.' dim
   Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
-  Write-TT 'Beta: passou nos testes automaticos, ainda sem teste em maquina real. Comece sempre pelo [1] Verificar.' aviso
+  Write-TT 'Beta: testado numa remocao real do Microsoft 365; MSI, LTSC de volume e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
   if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
   $arq = Get-TTScriptOffice
   if (-not $arq) { return }
@@ -1452,7 +1542,7 @@ function Show-TTMenuBios {
 
 # ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
 # Item: Nome, Detalhe, Padrao (entra com Enter), Risco (amarelo), Estado (texto), Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
-function Read-TTEscolha([array]$Itens) {
+function Read-TTEscolha([array]$Itens, [string]$Dica = '* = recomendado (entra com Enter). Em amarelo: so quando precisar. Escolher um item ja ligado desliga.') {
   for ($i = 0; $i -lt $Itens.Count; $i++) {
     $a = $Itens[$i]
     Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
@@ -1462,7 +1552,7 @@ function Read-TTEscolha([array]$Itens) {
     Write-TTSeg $a.Detalhe dim
   }
   Write-TTSeg ''
-  Write-TTSeg '  * = recomendado (entra com Enter). Em amarelo: so quando precisar. Escolher um item ja ligado desliga.' dim
+  Write-TTSeg "  $Dica" dim
   $esc = Read-TT 'Numeros separados por virgula, Enter = recomendados, 0 = cancelar'
   if ($esc -eq '0') { return }
   if (-not $esc) { return @($Itens | Where-Object Padrao) }
@@ -1825,6 +1915,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'W'; Texto = 'Reparo do Windows (DISM/SFC) e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
     @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Acao = { Show-TTDadosChamado } }
+    @{ Tecla = 'F'; Texto = 'Ferramentas: CrystalDiskInfo, Autoruns, IP Scanner, WinDirStat...'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Secao = '' }
