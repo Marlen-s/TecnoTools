@@ -871,6 +871,12 @@ function Clear-TTAlvo($Alvo) {
       if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
       else { Stop-Service DoSvc -Force -ErrorAction SilentlyContinue; Remove-TTConteudo $Alvo.Caminhos; Start-Service DoSvc -ErrorAction SilentlyContinue }
     }
+    'wu-antigo' {
+      # Copias .old da opcao W: sai a pasta inteira, nao so o conteudo
+      foreach ($d in @(Get-Item -Path $Alvo.Caminhos -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+      }
+    }
     'windows-old' {
       # Jeito oficial: Limpeza de Disco com o item "Instalacoes anteriores" (as permissoes do Windows.old impedem apagar direto)
       $k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches\Previous Installations'
