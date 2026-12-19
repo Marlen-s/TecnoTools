@@ -17,7 +17,7 @@
         inclusive os componentes ocultos do Click-to-Run que fazem o instalador dizer "outro produto
         está instalado" sem nada em Aplicativos
       - Entradas de Aplicativos cujo desinstalador não existe mais
-      - Chaves de produto do Office no licenciamento do Windows e no OSPP; KMS do Office
+      - Chaves de produto e licenças do Office no licenciamento do Windows e no OSPP; KMS do Office
       - Licenças e identidade do Office em TODOS os perfis de usuário
       - Sobras de ativação não oficial: sppc.dll na pasta do Office (Ohook), tarefas "Activation-*",
         gancho KMS (IFEO SppExtComObj.exe)
@@ -75,7 +75,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$VersaoScript  = '2026-12-04'
+$VersaoScript  = '2026-12-19'
 $CaminhoScript = $PSCommandPath
 
 $OfficeAppId  = '0ff1ce15-a989-479d-af46-f275c6370663'
@@ -535,6 +535,44 @@ function Get-ChavesOffice {
     $lista += Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='$OfficeAppId' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue
     $lista += Get-CimInstance OfficeSoftwareProtectionProduct -Filter "PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue
     return @($lista | Where-Object { $_ })
+}
+
+function Get-SkusOfficeSpp {
+    # Licencas do Office instaladas no licenciamento do Windows, com ou sem chave. Tirar a chave nao tira a licenca.
+    @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='$OfficeAppId'" -Property ID, Name -ErrorAction SilentlyContinue)
+}
+
+function Remove-LicencasOfficeSpp {
+    # Desinstala os arquivos de licenca do Office do licenciamento do Windows (so os do ID de aplicativo do Office).
+    # Sem isso, "Mondo", "LTSC" ou "2021" continuam aparecendo depois da troca (P11, P25).
+    if (-not ('TT.Spp' -as [type])) {
+        Add-Type -Namespace TT -Name Spp -MemberDefinition @'
+[DllImport("sppc.dll")] public static extern int SLOpen(out IntPtr h);
+[DllImport("sppc.dll")] public static extern int SLClose(IntPtr h);
+[DllImport("sppc.dll")] static extern int SLGetSLIDList(IntPtr h, int tipoBusca, ref Guid busca, int tipoRetorno, out uint n, out IntPtr ids);
+[DllImport("sppc.dll")] public static extern int SLUninstallLicense(IntPtr h, ref Guid arquivo);
+[DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+// Tipos de ID do SLGetSLIDList: 0 = aplicativo, 2 = arquivo de licenca, 3 = licenca. Aplicativo -> arquivo direto da "nao suportado".
+public static Guid[] Lista(IntPtr h, int tipoBusca, Guid busca, int tipoRetorno) {
+    uint n; IntPtr p;
+    if (SLGetSLIDList(h, tipoBusca, ref busca, tipoRetorno, out n, out p) != 0 || p == IntPtr.Zero) { return new Guid[0]; }
+    Guid[] r = new Guid[n]; byte[] b = new byte[16];
+    for (int i = 0; i < n; i++) { Marshal.Copy(new IntPtr(p.ToInt64() + i * 16), b, 0, 16); r[i] = new Guid(b); }
+    LocalFree(p);
+    return r;
+}
+'@
+    }
+    $h = [IntPtr]::Zero
+    if ([TT.Spp]::SLOpen([ref]$h) -ne 0) { Write-Host "  [FALHA]    Licenciamento do Windows nao respondeu (servico sppsvc)." -ForegroundColor Red; $script:Pendencias++; return }
+    try {
+        $arquivos = @(foreach ($lic in [TT.Spp]::Lista($h, 0, [Guid]$OfficeAppId, 3)) { [TT.Spp]::Lista($h, 3, $lic, 2) }) | Select-Object -Unique
+        $ok = 0; $falha = 0
+        foreach ($a in $arquivos) { $g = [Guid]$a; if ([TT.Spp]::SLUninstallLicense($h, [ref]$g) -eq 0) { $ok++ } else { $falha++ } }
+    } finally { [void][TT.Spp]::SLClose($h) }
+    $resto = @(Get-SkusOfficeSpp).Count
+    if ($ok) { Write-Host "  [REMOVIDO] $ok arquivo(s) de licenca do Office no licenciamento do Windows" -ForegroundColor Green }
+    if ($falha -or $resto) { Write-Host "  [FALHA]    Licencas do Office que ficaram no licenciamento do Windows: $resto ($falha erro(s))" -ForegroundColor Red; $script:Pendencias++ }
 }
 
 function Test-ProdutoRegistrado([string]$Codigo) {
@@ -1521,6 +1559,12 @@ try {
             }
         }
 
+        # --- licencas do Office no licenciamento do Windows, com ou sem chave (P11, P25)
+        $skusSpp = @(Get-SkusOfficeSpp)
+        if ($SomenteVerificar) {
+            if ($skusSpp) { Write-Host "  [EXISTE]   $($skusSpp.Count) licenca(s) do Office no licenciamento do Windows" -ForegroundColor Yellow; $script:Pendencias++ }
+        } elseif ($skusSpp) { Remove-LicencasOfficeSpp }
+
         # --- tarefas agendadas (as do Office, as da lista do OffScrub da Microsoft e as de ativação não oficial)
         $nomesTarefas = 'FF_INTEGRATEDstreamSchedule', 'FF_INTEGRATEDUPDATEDETECTION', 'C2RAppVLoggingStart',
                         'Office 15 Subscription Heartbeat', 'Office Background Streaming', 'Office Subscription Maintenance'
@@ -1583,13 +1627,16 @@ try {
             'HKLM:\SOFTWARE\Microsoft\AppVISV',
             'HKLM:\SOFTWARE\Microsoft\OfficeSoftwareProtectionPlatform',
             "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform\$OfficeAppId",
+            # Mesma coisa na conta do servico de licenciamento (Servico de Rede)
+            "Registry::HKEY_USERS\S-1-5-20\Software\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform\$OfficeAppId",
+            "Registry::HKEY_USERS\S-1-5-20\Software\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform\Policies\$OfficeAppId",
             'HKLM:\SOFTWARE\Classes\CLSID\{2027FC3B-CF9D-4ec7-A823-38BA308625CC}'
         )
         foreach ($v in $VersoesReg) {
             if ($versoesProtegidas -contains [int]$v.Split('.')[0]) {
                 # Access Runtime / ACE guardam a configuração aqui (Access Connectivity Engine): só sai a parte de licença
                 foreach ($base in "HKLM:\SOFTWARE\Microsoft\Office\$v", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Office\$v") {
-                    $registroHKLM += "$base\ClickToRun", "$base\Common\Licensing", "$base\Common\InstallRoot\Virtual"
+                    $registroHKLM += "$base\ClickToRun", "$base\Common\Licensing", "$base\Common\OEM", "$base\Common\InstallRoot\Virtual"
                 }
                 continue
             }
