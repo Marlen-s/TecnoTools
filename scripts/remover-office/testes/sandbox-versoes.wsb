@@ -1,0 +1,21 @@
+<Configuration>
+  <!-- Teste do removedor com Office de verdade (2016 MSI, LTSC 2021/2024, 2019, 2016 varejo, Mondo) no Windows Sandbox.
+       Antes de abrir: crie C:\Temp\tt-sandbox (relatorio e logs ficam la). Office 2016 MSI: midia em C:\Temp\tt-sandbox\msi2016.
+       Ajuste HostFolder se o repositorio estiver em outra pasta. Instrucoes em testes/LEIA-ME.md -->
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\Projetos Claude\TecnoTools\scripts\remover-office</HostFolder>
+      <SandboxFolder>C:\office-remover</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\Temp\tt-sandbox</HostFolder>
+      <SandboxFolder>C:\tt</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <MemoryInMB>8192</MemoryInMB>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell.exe -Verb RunAs -ArgumentList '-NoExit -NoProfile -ExecutionPolicy Bypass -File C:\office-remover\testes\teste-versoes.ps1'"</Command>
+  </LogonCommand>
+</Configuration>

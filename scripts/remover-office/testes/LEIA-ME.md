@@ -26,3 +26,14 @@ Esperado: `Failed: 0`.
 5. Esperado: **"RESULTADO DO TESTE: tudo passou."** Feche o Sandbox (tudo é apagado).
 
 O `teste-sandbox.ps1` se recusa a rodar fora do Sandbox, porque cria chaves falsas no registro.
+
+## Teste com Office de verdade (várias versões)
+
+`sandbox-versoes.wsb` + `teste-versoes.ps1`: para cada versão, instala o Office pela ODT da Microsoft (sem licença), roda Verificar, remove e roda Verificar de novo. Versões: 2016 MSI (se houver mídia), LTSC 2021 com Visio e Project, LTSC 2024, 2019, 2016 varejo e Mondo. Leva de 1 a 3 horas e precisa de internet.
+
+1. Crie a pasta `C:\Temp\tt-sandbox` (o relatório e os logs ficam lá, mesmo depois de fechar o Sandbox).
+2. Office 2016 MSI (opcional): copie a mídia (a pasta com o `setup.exe`) para `C:\Temp\tt-sandbox\msi2016`.
+3. Dois cliques em `sandbox-versoes.wsb` e aceite o pedido de administrador dentro do Sandbox.
+4. No fim aparece o resumo, com `PASSOU`/`FALHOU` por versão. O relatório fica em `C:\Temp\tt-sandbox\relatorio-versoes-*.txt`.
+
+Para rodar só algumas versões, no PowerShell do Sandbox: `C:\office-remover\testes\teste-versoes.ps1 -Casos LTSC2021,Mondo`.
