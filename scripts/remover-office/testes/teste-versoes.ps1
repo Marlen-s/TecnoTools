@@ -39,7 +39,8 @@ if (`$Modo) { `$p[`$Modo] = `$true }
 "@ | Set-Content $wrap -Encoding UTF8
 
 function Invoke-Remover([string]$Modo, [string]$Log) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wrap -Modo $Modo *> $Log
+    $extra = if ($Modo) { @('-Modo', $Modo) } else { @() }   # -Modo '' vazio quebra o -File
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wrap @extra *> $Log
     $r = Select-String -Path $Log -Pattern 'RESULTADO: (.*)' | Select-Object -Last 1
     if (-not $r) { return 'sem RESULTADO (ver log)' }
     return $r.Matches[0].Groups[1].Value.Trim()
@@ -68,7 +69,7 @@ function Install-Caso([hashtable]$Caso, [string]$Log) {
     } else {
         $prods = ($Caso.Produtos | ForEach-Object { "<Product ID=`"$_`"><Language ID=`"pt-br`" /></Product>" }) -join ''
         $cfg = Join-Path $env:TEMP "odt-$($Caso.Nome).xml"
-        "<Configuration><Add OfficeClientEdition=`"64`" Channel=`"$($Caso.Canal)`">$prods</Add><Updates Enabled=`"FALSE`" /><Display Level=`"None`" AcceptEULA=`"TRUE`" /></Configuration>" |
+        "<Configuration><Add OfficeClientEdition=`"64`" Channel=`"$($Caso.Canal)`">$prods</Add><Updates Enabled=`"FALSE`" /><Display Level=`"None`" AcceptEULA=`"TRUE`" /><Logging Level=`"Standard`" Path=`"$logs\odt-$($Caso.Nome)`" /></Configuration>" |
             Set-Content $cfg -Encoding UTF8
         $p = Start-Process $odt -ArgumentList "/configure `"$cfg`"" -Wait -PassThru
         "ODT $($Caso.Produtos -join ',') saida $($p.ExitCode)" | Out-File $Log

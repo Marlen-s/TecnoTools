@@ -6,7 +6,7 @@ Tira da máquina qualquer versão do Office, junto com as sobras de registro, pa
 - quando o instalador diz que **já existe outro Office**, mas nada aparece em Aplicativos para desinstalar;
 - licença antiga presa ("Professional Plus" continua aparecendo depois de instalar o 365).
 
-> **Beta:** passou em 43 testes automáticos e numa remoção real do Microsoft 365 (Click-to-Run), com o Office reinstalado e ativado depois. Ainda falta testar numa máquina real o Office MSI (2016/Mondo), o LTSC de volume e o Office da Store. Comece sempre pelo **[1] Verificar**.
+> **Beta:** passou em 43 testes automáticos e numa remoção real do Microsoft 365 (Click-to-Run), com o Office reinstalado e ativado depois. No Windows Sandbox, removeu sem sobras o LTSC 2021 (com Visio e Project), o LTSC 2024, o 2019 e o 2016 varejo. Ainda falta testar o Office MSI (2016/Mondo) e o Office da Store. Comece sempre pelo **[1] Verificar**.
 
 Não baixa nada da internet: usa o desinstalador que o próprio Office deixou na máquina. **Nunca** remove o Access Database Engine nem o Access Runtime, porque sistemas (ERP, relatórios) usam. Teams e OneDrive ficam, a não ser que sejam marcados.
 
