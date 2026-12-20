@@ -11,7 +11,7 @@
 #   TECNOTOOLS_CORES=16    forca as 16 cores classicas do console
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.1.0'
+$TT_Versao  = '2.2.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 $TT_UrlBase = 'https://raw.githubusercontent.com/Marlen-s/TecnoTools/main'   # scripts extras (ex.: remover-office)
@@ -177,15 +177,23 @@ function Get-TTMaquina {
 }
 
 # ---------- BIOS Dell ----------
-function Test-TTDellBios {
-  try { $null = Get-CimInstance -Namespace $TT_BiosNs -ClassName EnumerationAttribute -ErrorAction Stop | Select-Object -First 1; $true } catch { $false }
-}
-function Get-TTDellAtributo([string]$Nome) {
+# Cada consulta a BIOS Dell leva 3 a 4 s, com filtro ou sem (Latitude 3420): le todos os atributos uma vez
+# e guarda. Gravar uma opcao (Set-TTBios) limpa a copia, e a leitura seguinte busca de novo.
+function Get-TTDellAtributos {
+  if ($null -ne $script:TT_BiosDell) { return $script:TT_BiosDell }
+  $t = @{}
   foreach ($c in 'EnumerationAttribute','IntegerAttribute') {
-    try { $a = Get-CimInstance -Namespace $TT_BiosNs -ClassName $c -ErrorAction Stop | Where-Object AttributeName -eq $Nome; if ($a) { return $a } } catch {}
+    try {
+      foreach ($a in @(Get-CimInstance -Namespace $TT_BiosNs -ClassName $c -ErrorAction Stop)) {
+        if ($a.AttributeName -and -not $t.ContainsKey($a.AttributeName)) { $t[$a.AttributeName] = $a }
+      }
+    } catch {}
   }
-  $null
+  if ($t.Count) { $script:TT_BiosDell = $t }   # vazio (falha ou sem BIOS WMI) nao fica guardado: tenta de novo depois
+  $t
 }
+function Test-TTDellBios { (Get-TTDellAtributos).Count -gt 0 }
+function Get-TTDellAtributo([string]$Nome) { (Get-TTDellAtributos)[$Nome] }
 # Atributo da BIOS em formato unico (CurrentValue / PossibleValue) para Dell e Lenovo.
 function Get-TTAtributoBios([string]$Nome) {
   if ($script:TT_Maq.Marca -ne 'Lenovo') { return Get-TTDellAtributo $Nome }
@@ -247,6 +255,7 @@ function Set-TTBios([string]$Nome, [string]$Valor) {
     [Array]::Clear($b, 0, $b.Length)
     if ($r.Status -ne 0) { $script:TT_SenhaBios = $null }
   }
+  $script:TT_BiosDell = $null   # tentou gravar: a proxima leitura busca de novo
   if ($r.Status -eq 0) { Write-TT "BIOS: $Nome -> $Valor (vale apos reiniciar)" ok; $script:TT_PrecisaReiniciar = $true; return $true }
   Write-TT "BIOS: $Nome falhou (status $($r.Status))" erro; return $false
 }
@@ -318,15 +327,19 @@ function Test-TTLenovoBios {
   try { $null = Get-CimInstance -Namespace 'root\wmi' -ClassName Lenovo_BiosSetting -ErrorAction Stop | Select-Object -First 1; $true } catch { $false }
 }
 # CurrentSetting vem como "Nome,Valor" ou, nos modelos novos, "Nome,Valor;[Optional:a,b,c]".
+# Guardado como na Dell: Set-TTLenovoBios limpa a copia quando grava.
 function Get-TTLenovoConfig {
+  if ($null -ne $script:TT_BiosLenovo) { return $script:TT_BiosLenovo }
   try { $lista = @(Get-CimInstance -Namespace 'root\wmi' -ClassName Lenovo_BiosSetting -ErrorAction Stop) } catch { return }
-  foreach ($x in $lista) {
+  $r = @(foreach ($x in $lista) {
     if (-not $x.CurrentSetting) { continue }
     $p = $x.CurrentSetting -split ';', 2
     $nv = $p[0] -split ',', 2
     $ops = if ($p.Count -gt 1 -and $p[1] -match '\[Optional:([^\]]*)\]') { @($Matches[1] -split ',') } else { @() }
     [pscustomobject]@{ Nome = $nv[0]; Valor = $nv[1]; Opcoes = $ops }
-  }
+  })
+  if ($r.Count) { $script:TT_BiosLenovo = $r }
+  $r
 }
 function Invoke-TTLenovoMetodo([string]$Classe, [string]$Metodo, [hashtable]$Arg) {
   $i = Get-CimInstance -Namespace 'root\wmi' -ClassName $Classe -ErrorAction Stop | Select-Object -First 1
@@ -355,7 +368,7 @@ function Set-TTLenovoBios([string]$Nome, [string]$Valor) {
       $r = "$((Invoke-TTLenovoMetodo 'Lenovo_SaveBiosSettings' 'SaveBiosSettings' @{ parameter = $sv }).return)"
     }
   } catch { $r = ($_.Exception.Message -replace '\s+', ' ').Trim() }
-  finally { $senha = $null }
+  finally { $senha = $null; $script:TT_BiosLenovo = $null }   # tentou gravar: a proxima leitura busca de novo
   if ($r -eq 'Success') { Write-TT "BIOS: $Nome -> $Valor (vale apos reiniciar)" ok; $script:TT_PrecisaReiniciar = $true; return $true }
   if ($r -eq 'Access Denied') { $script:TT_SenhaBios = $null }
   Write-TT "BIOS: $Nome falhou ($r)" erro; $false
@@ -1982,11 +1995,12 @@ function Start-TecnoTools {
   }
   Initialize-TTPasta
   $script:TT_PrecisaReiniciar = $false
+  $script:TT_BiosDell = $null; $script:TT_BiosLenovo = $null   # rodar de novo na mesma janela le a BIOS de novo
   try { $Host.UI.RawUI.WindowTitle = "TecnoTools $TT_Versao" } catch {}
   Clear-TTTela
   Write-TTSeg ''; Write-TTSeg '  Lendo o equipamento...' dim
   $script:TT_Maq = Get-TTMaquina
-  Write-TT "=== Sessao iniciada ($env:USERNAME) em $($script:TT_Maq.Equipamento)" dim
+  Write-TT "=== Sessao iniciada: TecnoTools $TT_Versao ($env:USERNAME) em $($script:TT_Maq.Equipamento)" dim
   try {
     do {
       $itens = Get-TTItensMenu

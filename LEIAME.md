@@ -86,9 +86,16 @@ A temperatura da CPU aparece só onde o Windows informa (sensor ACPI, aproximado
 | `scripts/desativar-ia.ps1` | Mesmas políticas de IA da opção C, sem menu. Roda como o usuário e pede administrador para a parte da máquina |
 | `scripts/remover-office/` | Removedor de Office (opção O). O TecnoTools baixa o `remover-office.ps1` do GitHub quando é aberto pelo link curto. Também roda sozinho pelos `.bat`, em máquina sem internet. Testes em `testes/` |
 | `docs/limpeza-pos-formatacao-dell.md` | Roteiro de limpeza depois de formatar um Dell: o que manter, apps de consumo a remover e uso do `desativar-ia.ps1` |
+| `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), relatório HTML e checagens do próprio `tecnotools.ps1` |
 | `assets/` | Logo: só no notebook, fora do GitHub (`.gitignore`) |
 
 Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas.
+
+Testes automáticos (sem administrador, nada muda na máquina). Rode na pasta do repositório antes de cada envio; o esperado é `Failed: 0`:
+
+```powershell
+powershell -NoProfile -Command "Invoke-Pester -Script .\testes\tecnotools.Tests.ps1"
+```
 
 Uso do script sem menu (como administrador):
 
@@ -103,4 +110,5 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - O repositório deve ficar sob controle da empresa, com 2FA na conta.
 - A conta da Cloudflare que tem o `temlugar.dev` também precisa de 2FA: quem altera a regra de redirecionamento decide o que o link curto entrega.
 - O link curto entrega sempre o `main`: o que for enviado ao GitHub chega na hora a quem rodar o comando. Teste num notebook próprio antes de enviar.
+- A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
