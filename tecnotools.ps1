@@ -1,7 +1,8 @@
 # TecnoTools v2 - diagnostico e otimizacao de notebooks (Dell, Lenovo e outros)
 # Uso (PowerShell como administrador):
 #   irm https://tecnotools.temlugar.dev | iex
-#   (redireciona para https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1)
+#   (redireciona para https://raw.githubusercontent.com/Marlen-s/TecnoTools/estavel/tecnotools.ps1)
+#   O ramo estavel so recebe o que ja foi testado no main: veja "Seguranca da distribuicao" no LEIAME.
 # ou localmente:
 #   powershell -ExecutionPolicy Bypass -File .\tecnotools.ps1
 # Arquivo 100% ASCII de proposito: funciona igual via irm|iex e via arquivo em qualquer codificacao.
@@ -9,12 +10,15 @@
 # Variaveis de ambiente opcionais:
 #   TECNOTOOLS_SEM_MENU=1  carrega as funcoes sem abrir o menu (testes)
 #   TECNOTOOLS_CORES=16    forca as 16 cores classicas do console
+#   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.2.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.2.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
-$TT_UrlBase = 'https://raw.githubusercontent.com/Marlen-s/TecnoTools/main'   # scripts extras (ex.: remover-office)
+# Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
+$TT_Ramo    = if ($env:TECNOTOOLS_RAMO -eq 'main') { 'main' } else { 'estavel' }
+$TT_UrlBase = "https://raw.githubusercontent.com/Marlen-s/TecnoTools/$TT_Ramo"
 $TT_BiosNs  = 'root\dcim\sysman\biosattributes'
 $TT_Scheme  = 'SCHEME_CURRENT'
 $TT_Modos   = @{
@@ -1192,7 +1196,7 @@ function Get-TTScriptOffice {
   }
   if (-not $script:TT_PastaSegura) { Write-TT "A pasta $TT_Dir nao pode ser protegida: o removedor de Office nao sera baixado." erro; return $null }
   $dest = Join-Path $TT_Dir 'remover-office.ps1'
-  Write-TT 'Baixando o removedor de Office do GitHub...' dim
+  Write-TT "Baixando o removedor de Office do GitHub (ramo $TT_Ramo)..." dim
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $txt = Invoke-RestMethod -Uri "$TT_UrlBase/scripts/remover-office/remover-office.ps1" -UseBasicParsing -ErrorAction Stop

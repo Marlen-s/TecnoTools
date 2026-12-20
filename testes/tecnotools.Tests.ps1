@@ -23,6 +23,15 @@ Describe 'Arquivo tecnotools.ps1' {
                    Where-Object { $_.VariablePath.UserPath -match '.\?' } | ForEach-Object { "linha $($_.Extent.StartLineNumber): $($_.Extent.Text)" })
         $ruins -join '; ' | Should BeNullOrEmpty
     }
+    It 'baixa os scripts extras do ramo estavel; so troca para o main se pedido, e ignora qualquer outro valor' {
+        $base = 'https://raw.githubusercontent.com/Marlen-s/TecnoTools'
+        $urls = foreach ($v in '', 'main', 'https://outro.exemplo/x', 'Main ', 'estavel') {
+            $env:TECNOTOOLS_RAMO = $v; $env:TECNOTOOLS_SEM_MENU = '1'
+            & { . $arquivo; $TT_UrlBase }
+        }
+        Remove-Item Env:\TECNOTOOLS_RAMO, Env:\TECNOTOOLS_SEM_MENU -ErrorAction SilentlyContinue
+        $urls -join ' | ' | Should Be (@("$base/estavel", "$base/main", "$base/estavel", "$base/estavel", "$base/estavel") -join ' | ')
+    }
     It 'as teclas do menu nao se repetem e toda opcao chama funcao que existe' {
         $script:TT_Maq = [pscustomobject]@{ Marca = 'Dell'; Fabricante = 'Dell Inc.'; BiosWmi = $true; Portatil = $true }
         $itens = @(Get-TTItensMenu | Where-Object { $_.Tecla })

@@ -10,10 +10,10 @@ Abra o **PowerShell como administrador** e cole:
 irm https://tecnotools.temlugar.dev | iex
 ```
 
-O endereço curto é uma regra de redirecionamento 302 na Cloudflare (domínio `temlugar.dev`) que aponta para o arquivo no GitHub. Se o link curto não responder, use o endereço completo:
+O endereço curto é uma regra de redirecionamento 302 na Cloudflare (domínio `temlugar.dev`) que aponta para o arquivo no ramo `estavel` do GitHub. Se o link curto não responder, use o endereço completo:
 
 ```powershell
-irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | iex
+irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/estavel/tecnotools.ps1 | iex
 ```
 
 Para rodar localmente:
@@ -89,7 +89,7 @@ A temperatura da CPU aparece só onde o Windows informa (sensor ACPI, aproximado
 | `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), relatório HTML e checagens do próprio `tecnotools.ps1` |
 | `assets/` | Logo: só no notebook, fora do GitHub (`.gitignore`) |
 
-Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas.
+Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas; `TECNOTOOLS_RAMO=main` baixa o removedor de Office do `main` em vez do `estavel`.
 
 Testes automáticos (sem administrador, nada muda na máquina). Rode na pasta do repositório antes de cada envio; o esperado é `Failed: 0`:
 
@@ -109,6 +109,30 @@ Uso do script sem menu (como administrador):
 Quem roda `irm | iex` executa código remoto como administrador. Para proteger os clientes:
 - O repositório deve ficar sob controle da empresa, com 2FA na conta.
 - A conta da Cloudflare que tem o `temlugar.dev` também precisa de 2FA: quem altera a regra de redirecionamento decide o que o link curto entrega.
-- O link curto entrega sempre o `main`: o que for enviado ao GitHub chega na hora a quem rodar o comando. Teste num notebook próprio antes de enviar.
+- O link curto entrega o ramo `estavel`, e o removedor de Office também é baixado dele. O `main` é onde se trabalha: o que for enviado ao `main` só chega aos clientes depois de promovido.
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
+
+### Testar, promover e voltar
+
+1. Trabalhe e envie ao `main` como sempre, com os testes em `Failed: 0`.
+2. Teste o `main` num notebook próprio, como administrador. A variável vale só para aquela janela e faz o removedor de Office também vir do `main`:
+
+   ```powershell
+   $env:TECNOTOOLS_RAMO = 'main'
+   irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | iex
+   ```
+
+3. Deu certo: promova. Os clientes recebem a versão nova em até 5 minutos (cache do GitHub):
+
+   ```powershell
+   git push origin main:estavel
+   ```
+
+4. Escapou um problema: volte o `estavel` para a versão boa anterior, sem mexer no `main`. Pegue o código da versão em `git log --oneline main`:
+
+   ```powershell
+   git push --force origin CODIGO:estavel
+   ```
+
+Nunca faça commit direto no `estavel`: ele só recebe o `main` já testado.
