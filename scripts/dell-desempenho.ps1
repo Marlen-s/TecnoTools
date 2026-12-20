@@ -10,7 +10,7 @@
   O que faz (cada parte pode ser desligada por parâmetro):
    - BIOS: ThermalManagement = -PerfilTermico (padrão Optimized; UltraPerformance para quem precisa de mais desempenho)
    - BIOS: PowerOnLidOpen    = Disabled                 (não liga ao abrir a tampa; após reiniciar)
-   - Windows, tomada: modo "Melhor desempenho", CPU mín/máx 100%, turbo agressivo,
+   - Windows, tomada: modo "Melhor desempenho", CPU mínimo 5% (padrão do Windows) e máximo 100%, turbo agressivo,
                       sem economia em PCIe, USB e disco
    - Windows, bateria: frequência máxima da CPU = -LimiteBateriaMHz
    - Desliga a hibernação (apaga hiberfil.sys e a Inicialização Rápida)
@@ -63,14 +63,15 @@ function Set-DellBios([string]$Nome, [string]$Valor) {
   $i = Get-CimInstance -Namespace $ns -ClassName BIOSAttributeInterface
   $arg = @{ AttributeName = $Nome; AttributeValue = $Valor; SecType = [uint32]0; SecHndCount = [uint32]0; SecHandle = [byte[]]@() }
   if ($SenhaBios) {
-    $plano = [Runtime.InteropServices.Marshal]::PtrToStringUni([Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($SenhaBios))
-    $bytes = [Text.Encoding]::ASCII.GetBytes($plano); $plano = $null
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($SenhaBios)
+    try { $bytes = [Text.Encoding]::ASCII.GetBytes([Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($ptr) }   # apaga a senha da memoria
     $arg.SecType = [uint32]1; $arg.SecHndCount = [uint32]$bytes.Length; $arg.SecHandle = $bytes
   }
   $r = Invoke-CimMethod -InputObject $i -MethodName SetAttribute -Arguments $arg
   switch ($r.Status) {
     0 { "BIOS: $Nome -> $Valor (ok, vale após reiniciar)" }
-    2 { Write-Warning "BIOS: $Nome recusado - a BIOS tem senha. Use -SenhaBios." }
+    { $_ -in 2, 3 } { Write-Warning "BIOS: $Nome recusado - a BIOS tem senha. Use -SenhaBios." }   # 3 = acesso negado
     default { Write-Warning "BIOS: $Nome falhou, status $($r.Status)" }
   }
 }
@@ -91,10 +92,12 @@ function Show-Estado {
   [void][DellPerf.P]::PowerGetUserConfiguredACPowerMode([ref]$ac); [void][DellPerf.P]::PowerGetUserConfiguredDCPowerMode([ref]$dc)
   $nomes = @{ 'ded574b5-45a0-4f42-8737-46345c09c238'='Melhor desempenho'; '961cc777-2547-4f9d-8174-7d86181b8a7a'='Melhor eficiência'; '00000000-0000-0000-0000-000000000000'='Equilibrado' }
   "--- Modo de energia: tomada = $($nomes["$ac"]) | bateria = $($nomes["$dc"])"
-  $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\381b4222-f694-41f0-9685-ff5bb260df2e\54533251-82be-4824-96c1-47b60b740d00\75b0ae3f-bce0-45a7-8c89-c9611c25e100'
+  # Plano ativo (nem sempre e o Equilibrado): e nele que o SCHEME_CURRENT grava
+  $act = (powercfg /getactivescheme) -replace '.*:\s*([0-9a-f-]{36}).*', '$1'
+  $k = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$act\54533251-82be-4824-96c1-47b60b740d00\75b0ae3f-bce0-45a7-8c89-c9611c25e100"
   $f = Get-ItemProperty $k -ErrorAction SilentlyContinue
   if ($f) { "--- Freq. máx. CPU (MHz, 0 = sem limite): tomada = $($f.ACSettingIndex) | bateria = $($f.DCSettingIndex)" }
-  "--- hiberfil.sys presente: $([IO.File]::Exists('C:\hiberfil.sys'))"
+  "--- hiberfil.sys presente: $([IO.File]::Exists("$env:SystemDrive\hiberfil.sys"))"
 }
 
 if ($SomenteLer) { Show-Estado; return }
@@ -110,7 +113,8 @@ if (-not $PularBios) {
 $S = 'SCHEME_CURRENT'
 $g = [Guid]'ded574b5-45a0-4f42-8737-46345c09c238'
 [void][DellPerf.P]::PowerSetUserConfiguredACPowerMode([ref]$g)
-powercfg /setacvalueindex $S SUB_PROCESSOR PROCTHROTTLEMIN 100
+# Minimo 5% (padrao do Windows), igual a opcao 5 do TecnoTools: com 100% a CPU fica perto do maximo ate parada e esquenta
+powercfg /setacvalueindex $S SUB_PROCESSOR PROCTHROTTLEMIN 5
 powercfg /setacvalueindex $S SUB_PROCESSOR PROCTHROTTLEMAX 100
 powercfg /setacvalueindex $S SUB_PROCESSOR PERFBOOSTMODE 2
 powercfg /setacvalueindex $S SUB_PROCESSOR PROCFREQMAX 0

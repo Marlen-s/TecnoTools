@@ -289,9 +289,11 @@ if ($ManterOffice -and ($SomenteVerificar -or $SomenteOrfaos -or -not ($RemoverT
 # ==================================================================================================
 # 64 bits e administrador
 # ==================================================================================================
-if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-    # Chamado por um programa de 32 bits: relança no PowerShell de 64 bits para enxergar o registro certo
-    $ps64 = "$env:SystemRoot\sysnative\WindowsPowerShell\v1.0\powershell.exe"
+$de32bits = [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess
+if ($de32bits -or $PSVersionTable.PSEdition -eq 'Core') {
+    # Chamado por um programa de 32 bits: relança no PowerShell de 64 bits para enxergar o registro certo.
+    # Aberto no PowerShell 7: relança no Windows PowerShell (o menu chama powershell.exe e o módulo Dism trava no 7).
+    $ps64 = "$env:SystemRoot\$(if ($de32bits) { 'sysnative' } else { 'System32' })\WindowsPowerShell\v1.0\powershell.exe"
     $argsRelanca = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $CaminhoScript)
     foreach ($k in $PSBoundParameters.Keys) {
         $argsRelanca += "-$k"

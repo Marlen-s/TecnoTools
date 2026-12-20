@@ -238,7 +238,8 @@ function Set-TTBios([string]$Nome, [string]$Valor) {
   $i = Get-CimInstance -Namespace $TT_BiosNs -ClassName BIOSAttributeInterface
   $arg = @{ AttributeName = $Nome; AttributeValue = $Valor; SecType = [uint32]0; SecHndCount = [uint32]0; SecHandle = [byte[]]@() }
   $r = Invoke-CimMethod -InputObject $i -MethodName SetAttribute -Arguments $arg
-  if ($r.Status -eq 2 -or $r.Status -eq 1) {
+  # Status da Dell: 0 ok, 1 falhou, 2 parametro invalido, 3 acesso negado (senha), 4 nao suportado
+  if ($r.Status -in 1, 2, 3) {
     if (-not (Read-TTSenhaBios)) { return $false }
     $b = [Text.Encoding]::ASCII.GetBytes((ConvertFrom-TTSenhaBios))
     $arg.SecType = [uint32]1; $arg.SecHndCount = [uint32]$b.Length; $arg.SecHandle = $b
@@ -984,6 +985,15 @@ function Get-TTCatalogoApps {
     @{ C = 'atualizador'; P = 'Lenovo System Update|Commercial Vantage|LenovoSettingsforEnterprise|Lenovo ?Vantage|LenovoCompanion'; M = 'atualiza drivers e BIOS da Lenovo' }
   )
 }
+# Apps da Store provisionados (instalam sozinhos em usuario novo). No PowerShell 7 o modulo Dism nativo trava
+# uns 2 min e falha ("Classe nao registrada"): carrega antes o do Windows PowerShell, que responde na hora.
+function Get-TTProvisionados {
+  if ($PSVersionTable.PSEdition -eq 'Core' -and -not $script:TT_DismWinPS) {
+    Import-Module Dism -UseWindowsPowerShell -ErrorAction Stop -WarningAction SilentlyContinue
+    $script:TT_DismWinPS = $true
+  }
+  Get-AppxProvisionedPackage -Online -ErrorAction Stop
+}
 function Get-TTRegraApp([string]$Nome) {
   foreach ($r in Get-TTCatalogoApps) { if ($Nome -match $r.P) { return $r } }
   $null
@@ -1016,9 +1026,7 @@ function Get-TTAppsFabrica([switch]$Todos) {
       Write-TT "Nao foi possivel ler os apps da Store ($(($_.Exception.Message -replace '\s+', ' ').Trim())). So os programas foram verificados." aviso
     }
   }
-  try { $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) } catch {
-    try { Import-Module Dism -UseWindowsPowerShell -ErrorAction Stop -WarningAction SilentlyContinue; $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop) } catch {}
-  }
+  try { $prov = @(Get-TTProvisionados) } catch {}
   # Componentes do sistema, frameworks e pacotes de idioma nunca entram na lista geral
   $sistema = @($appx | Where-Object { $_.IsFramework -or $_.IsResourcePackage -or $_.NonRemovable -or "$($_.SignatureKind)" -eq 'System' } | ForEach-Object Name)
   $nomes = @($appx.Name) + @($prov.DisplayName) | Where-Object { $_ } | Select-Object -Unique
@@ -1071,7 +1079,7 @@ function Remove-TTApp($App) {
     $pr = if ($cmd[1]) { Start-Process -FilePath $cmd[0] -ArgumentList $cmd[1] -Wait -PassThru -ErrorAction Stop } else { Start-Process -FilePath $cmd[0] -Wait -PassThru -ErrorAction Stop }
     if ($pr.ExitCode -eq 3010) { $script:TT_PrecisaReiniciar = $true }
   } catch { Write-TT "Falha ao executar o desinstalador: $($_.Exception.Message)" erro; return $false }
-  -not (Test-Path $App.Chave)
+  -not (Test-Path -LiteralPath $App.Chave)
 }
 
 function Invoke-TTAppsFabrica {
@@ -1349,9 +1357,10 @@ function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
     Set-ItemProperty -Path $r[0] -Name $r[1] -Value $r[2] -Type DWord
   }
   if ($Desfazer) { return }
+  $prov = if ($Item.Appx) { @(try { Get-TTProvisionados } catch {}) }
   foreach ($n in $Item.Appx) {
     Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue }
-    Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object DisplayName -eq $n | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
+    $prov | Where-Object DisplayName -eq $n | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
   }
   # Instaladores no estilo do Edge (setup.exe --uninstall ...) pedem confirmacao sem --force-uninstall
   foreach ($n in ($Item.Win32 | Where-Object { $_ })) {
@@ -1492,6 +1501,7 @@ function Show-TTMenuBios {
   if (-not $m.BiosWmi) {
     if ($m.Marca -in 'Dell','Lenovo') { Write-TT 'Interface WMI da BIOS indisponivel neste equipamento.' aviso }
     else { Write-TT "Ajustes de BIOS ainda nao suportados para $($m.Fabricante)." aviso }
+    Wait-TT   # o item B volta direto ao menu (Volta = $true): sem isso a mensagem some antes de ser lida
     return
   }
   if ($m.Marca -eq 'Lenovo') { Show-TTMenuBiosLenovo; return }
@@ -1530,7 +1540,7 @@ function Show-TTMenuBios {
       '2' {
         if ($null -eq $tampa) { break }
         $novo = if ($tampa -eq 'Enabled') { 'Disabled' } else { 'Enabled' }
-        if (Read-TTSimNao "Mudar de $tampa para $novo?") { [void](Set-TTBios 'PowerOnLidOpen' $novo) }
+        if (Read-TTSimNao "Mudar de $tampa para ${novo}?") { [void](Set-TTBios 'PowerOnLidOpen' $novo) }   # ${}: "$novo?" seria a variavel "novo?"
         Wait-TT
       }
       '3' { Set-TTCargaBateria; Wait-TT }
