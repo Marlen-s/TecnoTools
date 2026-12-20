@@ -163,6 +163,82 @@ Describe 'BIOS Lenovo (WMI simulado)' {
     }
 }
 
+Describe 'Tela azul (BSOD)' {
+    It 'a tabela de erros tem nome, causa e o que fazer em todos' {
+        $cat = Get-TTCatalogoBsod
+        $cat.Count | Should BeGreaterThan 20
+        $ruins = foreach ($k in $cat.Keys) { $e = $cat[$k]; if ($e.Nome -notmatch '^[A-Z0-9_]+$' -or -not $e.Causa -or -not $e.Fazer) { '0x{0:X}' -f $k } }
+        @($ruins) -join ', ' | Should BeNullOrEmpty
+        $cat[[int64]0xD1].Nome | Should Be 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'
+        $cat[[int64]0x124].Nome | Should Be 'WHEA_UNCORRECTABLE_ERROR'
+    }
+    It 'reconhece o driver pelo nome do arquivo, sem diferenciar maiusculas' {
+        (Get-TTDriverBsod 'nvlddmkm.sys').Descricao | Should Be 'video NVIDIA'
+        (Get-TTDriverBsod 'Netwtw10.sys').Descricao | Should Be 'Wi-Fi Intel'
+        (Get-TTDriverBsod 'myfault.sys').Descricao | Should Match 'NotMyFault'
+        (Get-TTDriverBsod 'ntoskrnl.exe').Descricao | Should Match 'nucleo do Windows'
+        Get-TTDriverBsod 'desconhecido123.sys' | Should BeNullOrEmpty
+    }
+    It 'le o evento 1001 (codigo e arquivo de despejo) e o 41 (codigo decimal)' {
+        $p = { param($v) [pscustomobject]@{ Value = $v } }
+        $e1 = [pscustomobject]@{ Id = 1001; TimeCreated = [datetime]'2026-12-20 10:00'
+            Properties = @((& $p '0x000000d1 (0x0000000000000000, 0x0000000000000002, 0x0000000000000000, 0xfffff80312345678)'), (& $p 'C:\WINDOWS\Minidump\122026-9000-01.dmp'), (& $p 'id')) }
+        $b = ConvertFrom-TTEventoBsod $e1
+        $b.Codigo | Should Be 0xD1
+        $b.Despejo | Should Be 'C:\WINDOWS\Minidump\122026-9000-01.dmp'
+        $b.Fonte | Should Be 'tela azul'
+        $e2 = [pscustomobject]@{ Id = 41; TimeCreated = [datetime]'2026-12-20 10:01'; Properties = @((& $p ([uint32]209)), (& $p 0), (& $p 0), (& $p 0), (& $p 0)) }
+        (ConvertFrom-TTEventoBsod $e2).Codigo | Should Be 209
+        (ConvertFrom-TTEventoBsod $e2).Fonte | Should Be 'desligamento'
+    }
+    It 'le o XML do BlueScreenView em UTF-8, UTF-16 e ANSI, achando os campos pelo nome' {
+        $c = [string][char]0xC7   # letra com acento, montada aqui para o arquivo de teste seguir ASCII
+        $x = '<?xml version="1.0" ?><bluescreenview_list><item><dump_file>122026-9000-01.dmp</dump_file><crash_time>20/12/2026 10:00:00</crash_time>' +
+             '<bug_check_string>DRIVER_IRQL_NOT_LESS_OR_EQUAL</bug_check_string><bug_check_code>0x000000d1</bug_check_code><caused_by_driver>myfault.sys</caused_by_driver>' +
+             "<file_description>Driver de teste $c</file_description><company>Sysinternals</company></item></bluescreenview_list>"
+        $formas = @(
+            ,(New-Object Text.UTF8Encoding $false).GetBytes($x)
+            ,[byte[]](@(0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes($x))
+            ,[byte[]](@(0xFF, 0xFE) + [Text.Encoding]::Unicode.GetBytes($x))
+            ,[Text.Encoding]::GetEncoding(1252).GetBytes($x)   # a virgula mantem cada forma como um bloco de bytes
+        )
+        foreach ($b in $formas) {
+            $d = @(ConvertFrom-TTXmlBlueScreenView $b)
+            $d.Count | Should Be 1
+            "$($d[0].Arquivo)|$('{0:X}' -f $d[0].Codigo)|$($d[0].Nome)|$($d[0].Driver)|$($d[0].Descricao)|$($d[0].Empresa)" |
+                Should Be "122026-9000-01.dmp|D1|DRIVER_IRQL_NOT_LESS_OR_EQUAL|myfault.sys|Driver de teste $c|Sysinternals"
+        }
+        ConvertFrom-TTXmlBlueScreenView ([Text.Encoding]::UTF8.GetBytes('isto nao e xml')) | Should BeNullOrEmpty
+    }
+    It 'junta evento, despejo e desligamento sem repetir a mesma tela azul' {
+        $ev = @(
+            [pscustomobject]@{ Hora = [datetime]'2026-12-20 10:00'; Codigo = [int64]0xD1; Param = ''; Despejo = 'C:\WINDOWS\Minidump\A.dmp'; Fonte = 'tela azul' }
+            [pscustomobject]@{ Hora = [datetime]'2026-12-20 10:02'; Codigo = [int64]209; Param = ''; Despejo = ''; Fonte = 'desligamento' }   # mesmo reinicio: nao repete
+            [pscustomobject]@{ Hora = [datetime]'2026-12-10 08:00'; Codigo = [int64]0x9F; Param = ''; Despejo = ''; Fonte = 'desligamento' }  # sem 1001: entra
+            [pscustomobject]@{ Hora = [datetime]'2026-12-05 08:00'; Codigo = [int64]0; Param = ''; Despejo = ''; Fonte = 'desligamento' }     # nao e tela azul
+        )
+        $dumps = @(
+            [pscustomobject]@{ Arquivo = 'a.dmp'; Codigo = [int64]0xD1; Nome = 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'; Driver = 'myfault.sys' }
+            [pscustomobject]@{ Arquivo = 'B.dmp'; Codigo = [int64]0x116; Nome = 'VIDEO_TDR_FAILURE'; Driver = 'nvlddmkm.sys' }   # log apagado: entra pelo arquivo
+        )
+        $arqs = @([pscustomobject]@{ Name = 'A.dmp'; LastWriteTime = [datetime]'2026-12-20 09:59' }, [pscustomobject]@{ Name = 'B.dmp'; LastWriteTime = [datetime]'2026-12-15 12:00' })
+        $t = @(Merge-TTTelasAzuis $ev $dumps $arqs)
+        ($t | ForEach-Object { '{0:X}:{1}' -f $_.Codigo, $_.Driver }) -join ' | ' | Should Be 'D1:myfault.sys | 116:nvlddmkm.sys | 9F:'
+        $t[0].Info.Nome | Should Be 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'
+        $t[1].DriverInfo.Descricao | Should Be 'video NVIDIA'
+        $t[2].Nome | Should Be 'DRIVER_POWER_STATE_FAILURE'
+    }
+    It 'aponta o driver que se repete, ignorando o nucleo do Windows' {
+        $t = @('nvlddmkm.sys', 'ntoskrnl.exe', 'nvlddmkm.sys', 'ntoskrnl.exe', 'ntoskrnl.exe') | ForEach-Object { [pscustomobject]@{ Driver = $_ } }
+        $r = Get-TTDriverRepetido $t
+        "$($r.Name)=$($r.Count)" | Should Be 'nvlddmkm.sys=2'
+        Get-TTDriverRepetido @([pscustomobject]@{ Driver = 'a.sys' }) | Should BeNullOrEmpty
+    }
+    It 'a limpeza de disco nao apaga os despejos so com Enter' {
+        (Get-TTAlvosLixo | Where-Object Id -eq 'dumps').Padrao | Should Be $false
+    }
+}
+
 Describe 'Relatorio e utilitarios' {
     It 'o relatorio HTML escapa o texto (nome de impressora, app ou modelo vindo da maquina)' {
         $script:TT_Maq = [pscustomobject]@{ Equipamento = 'Dell <b>teste</b>' }

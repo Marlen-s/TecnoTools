@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.2.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.3.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -470,7 +470,7 @@ function Get-TTAlvosLixo {
     & $a 'wu-cache'      'Downloads do Windows Update'         @("$env:SystemRoot\SoftwareDistribution\Download") $true 'o Windows baixa de novo se precisar'
     & $a 'wu-antigo'     'Windows Update antigo (apos reset)'  @("$env:SystemRoot\SoftwareDistribution.old-*", "$env:SystemRoot\System32\catroot2.old-*") $true 'copia guardada pela opcao W'
     & $a 'delivery'      'Otimizacao de entrega (cache)'       @("$env:SystemRoot\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache") $true ''
-    & $a 'dumps'         'Despejos de memoria (travamentos)'   @("$env:SystemRoot\Minidump", "$env:SystemRoot\MEMORY.DMP", "$u\CrashDumps") $true 'so servem para investigar tela azul'
+    & $a 'dumps'         'Despejos de memoria (travamentos)'   @("$env:SystemRoot\Minidump", "$env:SystemRoot\MEMORY.DMP", "$u\CrashDumps") $false 'prova da tela azul: veja a opcao E antes de apagar'
     & $a 'wer'           'Relatorios de erro do Windows'       @("$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue") $true ''
     & $a 'navegadores'   'Cache dos navegadores (Edge/Chrome)' @("$u\Microsoft\Edge\User Data\*\Cache", "$u\Google\Chrome\User Data\*\Cache") $true 'logins, senhas e historico ficam'
     & $a 'miniaturas'    'Cache de miniaturas'                 @("$u\Microsoft\Windows\Explorer\thumbcache_*.db") $true 'o Windows recria'
@@ -632,6 +632,25 @@ function Get-TTDiagnostico([switch]$ComWinSat) {
     $secoes.Add($s)
   }
 
+  # So le: usa o BlueScreenView se ja estiver na maquina, nunca instala daqui
+  Write-TT 'Telas azuis...' dim
+  $r = Get-TTTelasAzuis
+  $s = New-TTSecao "Telas azuis (ultimos $TT_BsodDias dias)"
+  if (-not $r.Telas) { Add-TTLinha $s 'Telas azuis' 'nenhuma' ok }
+  else {
+    Add-TTLinha $s 'Telas azuis' $r.Telas.Count $(if ($r.Telas.Count -ge 3) { 'erro' } else { 'aviso' })
+    foreach ($t in @($r.Telas | Select-Object -First 5)) {
+      $v = ('{0} {1}' -f (Format-TTCodigoBsod $t.Codigo), $t.Nome).Trim()
+      if ($t.Driver) { $v += " - driver $($t.Driver)" }
+      Add-TTLinha $s ('  {0:dd/MM/yyyy HH:mm}' -f $t.Hora) $v
+    }
+    $rep = Get-TTDriverRepetido $r.Telas
+    if ($rep) { Add-TTLinha $s '' ('O driver {0} aparece em {1} telas azuis: comece por ele' -f $rep.Name, $rep.Count) aviso }
+    if (-not $r.LeuDespejos) { Add-TTLinha $s '' 'Driver provavel e o que fazer: opcao E do TecnoTools' }
+  }
+  if ($r.Desligamentos) { Add-TTLinha $s 'Desligamentos inesperados' ('{0}, sem tela azul (ultimo em {1:dd/MM/yyyy})' -f $r.Desligamentos.Count, $r.Desligamentos[0].Hora) aviso }
+  $secoes.Add($s)
+
   Write-TT 'Levantando o lixo (pode levar um minuto)...' dim
   $s = New-TTSecao 'Lixo que pode ser apagado (nada foi apagado)'
   $totalLixo = [int64]0
@@ -721,6 +740,252 @@ function Invoke-TTDiagnostico {
   Write-TTSeg ''
   Write-TT "Relatorio HTML: $arq" ok
   if (Read-TTSimNao 'Abrir o relatorio agora?') { Start-Process $arq }
+}
+
+# ---------- tela azul (BSOD) ----------
+# Fontes: evento 1001 do log de Sistema (o Windows grava o codigo ao reiniciar depois da tela azul), evento 41
+# (desligou sem fechar o Windows; codigo 0 = travou, faltou energia ou seguraram o botao) e os minidumps de
+# C:\Windows\Minidump, lidos pelo BlueScreenView (NirSoft, gratuito) para apontar o driver provavel.
+$TT_BsodDias = 180
+$TT_BsodRef  = 'https://learn.microsoft.com/windows-hardware/drivers/debugger/bug-check-code-reference2'
+
+# Erros mais comuns: nome, o que costuma ser e o que fazer. Os outros codigos: referencia da Microsoft ($TT_BsodRef).
+# Caso resolvido na Tecnoporto que ensine algo novo: acrescente ou ajuste aqui.
+function Get-TTCatalogoBsod {
+  $c = @{}
+  $n = { param([int64]$Cod, $Nome, $Causa, $Fazer) $c[$Cod] = [pscustomobject]@{ Nome = $Nome; Causa = $Causa; Fazer = $Fazer } }
+  $drv = 'atualizar os drivers pela ferramenta do fabricante (Dell Command Update / Lenovo System Update), comecando pelo driver provavel'
+  $mem = 'testar a memoria (Diagnostico de Memoria do Windows: mdsched)'
+  $dsk = 'ver a saude do disco (opcao 2 ou CrystalDiskInfo) e o firmware do SSD'
+  & $n 0x0A  'IRQL_NOT_LESS_OR_EQUAL' 'driver acessou a memoria na hora errada; as vezes a propria memoria' "$drv; se repetir, $mem"
+  & $n 0x19  'BAD_POOL_HEADER' 'driver ou antivirus corrompeu a memoria do sistema' "$drv; testar sem antivirus de terceiros"
+  & $n 0x1A  'MEMORY_MANAGEMENT' 'memoria RAM com defeito ou driver' "$mem; se passar, $drv"
+  & $n 0x1E  'KMODE_EXCEPTION_NOT_HANDLED' 'driver com defeito' $drv
+  & $n 0x24  'NTFS_FILE_SYSTEM' 'erro no sistema de arquivos do disco' "chkdsk C: /f; $dsk"
+  & $n 0x3B  'SYSTEM_SERVICE_EXCEPTION' 'driver (video e antivirus sao os mais comuns)' "$drv; testar sem antivirus de terceiros"
+  & $n 0x50  'PAGE_FAULT_IN_NONPAGED_AREA' 'driver, memoria RAM ou disco' "$drv; $mem; $dsk"
+  & $n 0x7A  'KERNEL_DATA_INPAGE_ERROR' 'o disco nao conseguiu ler um dado do Windows' "$dsk; chkdsk C: /f"
+  & $n 0x7B  'INACCESSIBLE_BOOT_DEVICE' 'o Windows nao acha o disco ao ligar: modo SATA trocado na BIOS (RAID/AHCI), driver de armazenamento ou disco' "conferir o modo SATA na BIOS; $dsk"
+  & $n 0x7E  'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED' 'driver com defeito' $drv
+  & $n 0x9F  'DRIVER_POWER_STATE_FAILURE' 'driver nao respondeu ao suspender, hibernar ou acordar (Wi-Fi, video, dock USB-C)' "$drv; atualizar a BIOS e o firmware da dock"
+  & $n 0xA0  'INTERNAL_POWER_ERROR' 'falha no gerenciamento de energia (bateria, suspensao)' "atualizar a BIOS; $drv"
+  & $n 0xC2  'BAD_POOL_CALLER' 'driver usou a memoria do sistema de forma errada' $drv
+  & $n 0xC4  'DRIVER_VERIFIER_DETECTED_VIOLATION' 'o Verificador de Driver esta ligado e pegou um driver com defeito' "anotar o driver e desligar o verificador: verifier /reset (reinicia); $drv"
+  & $n 0xD1  'DRIVER_IRQL_NOT_LESS_OR_EQUAL' 'driver com defeito (rede e Wi-Fi sao os mais comuns)' $drv
+  & $n 0xE2  'MANUALLY_INITIATED_CRASH' 'tela azul provocada de proposito (teclado ou ferramenta de teste)' 'nada, se foi teste; se ninguem provocou, investigar'
+  & $n 0xEF  'CRITICAL_PROCESS_DIED' 'um processo essencial do Windows parou: arquivos do sistema corrompidos ou disco' "reparar o Windows (opcao W); $dsk"
+  & $n 0xF4  'CRITICAL_OBJECT_TERMINATION' 'um processo essencial parou; muitas vezes o disco ou SSD falhando' "$dsk; reparar o Windows (opcao W)"
+  & $n 0x101 'CLOCK_WATCHDOG_TIMEOUT' 'um nucleo do processador parou de responder: BIOS, superaquecimento ou processador' 'atualizar a BIOS; conferir temperatura e ventoinha (opcao 3); diagnostico de hardware do fabricante'
+  & $n 0x116 'VIDEO_TDR_FAILURE' 'o video travou e nao se recuperou: driver de video, superaquecimento ou placa' 'atualizar o driver de video pelo fabricante do notebook; conferir temperatura'
+  & $n 0x117 'VIDEO_TDR_TIMEOUT_DETECTED' 'o video travou e o Windows recuperou (tela piscando ou congelando)' 'atualizar o driver de video pelo fabricante do notebook'
+  & $n 0x119 'VIDEO_SCHEDULER_INTERNAL_ERROR' 'erro no driver de video' 'atualizar o driver de video pelo fabricante do notebook'
+  & $n 0x124 'WHEA_UNCORRECTABLE_ERROR' 'o proprio hardware avisou um erro (processador, memoria ou barramento), muitas vezes por calor' "atualizar a BIOS; conferir temperatura (opcao 3); $mem; diagnostico de hardware do fabricante (ePSA / Lenovo Diagnostics)"
+  & $n 0x133 'DPC_WATCHDOG_VIOLATION' 'driver demorou demais (armazenamento e firmware do SSD sao os mais comuns)' "$drv; atualizar o firmware do SSD"
+  & $n 0x139 'KERNEL_SECURITY_CHECK_FAILURE' 'driver corrompeu uma estrutura do Windows; as vezes memoria' "$drv; $mem"
+  & $n 0x13A 'KERNEL_MODE_HEAP_CORRUPTION' 'driver corrompeu a memoria do sistema' $drv
+  & $n 0x144 'BUGCODE_USB3_DRIVER' 'erro no USB 3 (dock, hub ou aparelho USB)' 'atualizar a BIOS, o driver do chipset e o firmware da dock; testar sem os aparelhos USB'
+  & $n 0x154 'UNEXPECTED_STORE_EXCEPTION' 'falha ao ler a memoria comprimida: disco/SSD ou antivirus' "$dsk; testar sem antivirus de terceiros"
+  $c
+}
+
+# Arquivo do driver -> o que e e o que fazer. A primeira regra que bate decide.
+function Get-TTDriverBsod([string]$Arquivo) {
+  $nuc = 'parte do proprio Windows: quase sempre e sintoma, nao a causa'
+  $regras = @(   # a virgula antes de cada regra impede o PowerShell de juntar tudo numa lista so
+    ,@('^myfault\.sys$', 'NotMyFault (Sysinternals): tela azul provocada de proposito', 'nada: foi um teste')
+    ,@('^(ntoskrnl|ntkrnlmp|ntkrnlpa|hal)\.', "nucleo do Windows; $nuc", 'ver os outros codigos e drivers; se variar muito, testar a memoria')
+    ,@('^nvlddmkm', 'video NVIDIA', 'atualizar o driver de video pelo fabricante do notebook')
+    ,@('^(igdkmd|igfx|igdkmdn)', 'video Intel', 'atualizar o driver de video pelo fabricante do notebook')
+    ,@('^(atikm|amdkm)', 'video AMD', 'atualizar o driver de video pelo fabricante do notebook')
+    ,@('^(dxgkrnl|dxgmms|watchdog)\.', "video do Windows; $nuc", 'o culpado costuma ser o driver de video: atualizar')
+    ,@('^(netwtw|netwlv|netwsw|netwbw)', 'Wi-Fi Intel', 'atualizar o driver de Wi-Fi')
+    ,@('^(rtwlan|rtl8|rtwlane)', 'Wi-Fi Realtek', 'atualizar o driver de Wi-Fi')
+    ,@('^(qcamain|athw|athr|qcwlan|ar6k)', 'Wi-Fi Qualcomm/Atheros', 'atualizar o driver de Wi-Fi')
+    ,@('^(rt640x64|rt68|rtcx21|rtux64)', 'rede cabeada Realtek (inclui docks USB-C)', 'atualizar o driver de rede e o firmware da dock')
+    ,@('^(e1d|e1i|e1r|e1c)', 'rede cabeada Intel', 'atualizar o driver de rede')
+    ,@('^(dlkmd|dlidusb|displaylink|dlcdcncm)', 'DisplayLink (docks e adaptadores de video USB)', 'atualizar o DisplayLink e o firmware da dock')
+    ,@('^(ibtusb|btfilter|qcbtuart|bthusb|bthport)', 'Bluetooth', 'atualizar o driver de Bluetooth')
+    ,@('^(iastor|rstmwdrv)', 'Intel Rapid Storage (armazenamento)', 'atualizar o driver Intel RST e o firmware do SSD')
+    ,@('^(stornvme|storport|storahci|disk|classpnp|partmgr|volmgr|nvme)', "armazenamento do Windows; $nuc", 'ver a saude do disco e o firmware do SSD')
+    ,@('^(ntfs|fltmgr)\.', "arquivos do Windows; $nuc", 'chkdsk e saude do disco; ver antivirus e backup instalados')
+    ,@('^(tcpip|ndis|netio|afd)\.', "rede do Windows; $nuc", 'o culpado costuma ser driver de rede, VPN ou antivirus')
+    ,@('^(usbxhci|ucx01000|usbhub3|usbccgp|usbport)\.', "USB do Windows; $nuc", 'testar sem a dock e os aparelhos USB; atualizar BIOS e chipset')
+    ,@('^(wdf01000|wdfldr)\.', "framework de drivers do Windows; $nuc", 'o culpado e outro driver: ver os outros codigos')
+    ,@('^(dptf|esif|ipf_)', 'gerenciamento termico Intel (DPTF / Dynamic Tuning)', 'atualizar pelo fabricante do notebook')
+    ,@('^(intcaudiobus|intcdaud|intcsst|rtkvhd|cmudax|wavesapo)', 'audio (Intel / Realtek / Waves)', 'atualizar o driver de audio')
+    ,@('^(syntp|smbdrvi|etd|elan|i2chid)', 'touchpad (Synaptics / ELAN)', 'atualizar o driver do touchpad')
+    ,@('^(klif|kneps|klhk|klwfp)', 'antivirus Kaspersky', 'atualizar o antivirus ou testar sem ele')
+    ,@('^(ehdrv|epfw|eamonm|edevmon)', 'antivirus ESET', 'atualizar o antivirus ou testar sem ele')
+    ,@('^(asw|aswsp|avgsp)', 'antivirus Avast/AVG', 'atualizar o antivirus ou testar sem ele')
+    ,@('^(mfe|mfehidk)', 'antivirus McAfee', 'atualizar o antivirus ou remover (opcao A)')
+    ,@('^(symefa|srtsp|symevnt|bhdrvx)', 'antivirus Norton/Symantec', 'atualizar o antivirus ou testar sem ele')
+    ,@('^(bdselfpr|gzflt|trufos|avc3|avckf)', 'antivirus Bitdefender', 'atualizar o antivirus ou testar sem ele')
+    ,@('^(sentinel|csagent|cyopt)', 'protecao corporativa (SentinelOne / CrowdStrike / Cortex)', 'falar com quem administra a protecao')
+    ,@('^(wdfilter|wdnisdrv|wdboot)\.', 'Microsoft Defender', 'atualizar o Windows; se repetir, ver outros antivirus instalados')
+    ,@('^(vsdatant|fortips|ftsvnic|pangpd|vpnva|acsock)', 'VPN (Check Point / FortiClient / GlobalProtect / Cisco)', 'atualizar o cliente de VPN')
+  )
+  foreach ($r in $regras) { if ($Arquivo -match $r[0]) { return [pscustomobject]@{ Descricao = $r[1]; Fazer = $r[2] } } }
+  $null
+}
+
+# Evento do log -> tela azul. 1001: param1 = "0x0000009f (p1, p2, p3, p4)", param2 = arquivo de despejo.
+# 41: BugcheckCode (decimal; 0 = desligou sem tela azul).
+function ConvertFrom-TTEventoBsod($Evento) {
+  $v = @($Evento.Properties | ForEach-Object { $_.Value })
+  if ($Evento.Id -eq 1001) {
+    if ("$($v[0])" -notmatch '0x([0-9a-fA-F]+)\s*\(([^)]*)\)') { return }
+    return [pscustomobject]@{ Hora = $Evento.TimeCreated; Codigo = [Convert]::ToInt64($Matches[1], 16); Param = $Matches[2].Trim(); Despejo = "$($v[1])"; Fonte = 'tela azul' }
+  }
+  [pscustomobject]@{ Hora = $Evento.TimeCreated; Codigo = [int64]"$($v[0])"; Param = ''; Despejo = ''; Fonte = 'desligamento' }
+}
+function Get-TTEventosBsod {
+  $f = @{ LogName = 'System'; Id = 1001, 41; StartTime = (Get-Date).AddDays(-$TT_BsodDias) }
+  @(Get-WinEvent -FilterHashtable $f -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProviderName -in 'Microsoft-Windows-WER-SystemErrorReporting', 'Microsoft-Windows-Kernel-Power' } |
+    ForEach-Object { ConvertFrom-TTEventoBsod $_ })
+}
+
+# XML do BlueScreenView -> uma linha por despejo. Os campos sao achados pelo nome (sem depender da ordem das colunas)
+# e a codificacao pelo BOM; sem BOM tenta UTF-8 e cai para a pagina de codigo do Windows.
+function ConvertFrom-TTXmlBlueScreenView([byte[]]$Bytes) {
+  if (-not $Bytes -or $Bytes.Count -lt 4) { return }
+  $txt = if ($Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF) { [Text.Encoding]::UTF8.GetString($Bytes, 3, $Bytes.Count - 3) }
+    elseif ($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xFE) { [Text.Encoding]::Unicode.GetString($Bytes, 2, $Bytes.Count - 2) }
+    else {
+      try { (New-Object Text.UTF8Encoding $false, $true).GetString($Bytes) }
+      catch { try { [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage).GetString($Bytes) } catch { [Text.Encoding]::GetEncoding(28591).GetString($Bytes) } }
+    }
+  $doc = New-Object Xml.XmlDocument
+  try { $doc.LoadXml(($txt -replace '^\s*<\?xml[^>]*\?>', '')) } catch { return }
+  foreach ($it in @($doc.DocumentElement.ChildNodes)) {
+    if ($it.NodeType -ne 'Element') { continue }
+    $c = @{}
+    foreach ($f in @($it.ChildNodes)) { if ($f.NodeType -eq 'Element') { $c[($f.LocalName -replace '[^A-Za-z0-9]', '').ToLower()] = $f.InnerText.Trim() } }
+    if (-not $c['dumpfile']) { continue }
+    $cod = if ($c['bugcheckcode'] -match '^(0x)?([0-9a-fA-F]+)$') { [Convert]::ToInt64($Matches[2], 16) } else { $null }
+    [pscustomobject]@{
+      Arquivo = $c['dumpfile']; Codigo = $cod; Nome = $c['bugcheckstring']; Driver = $c['causedbydriver']
+      Descricao = $c['filedescription']; Produto = $c['productname']; Empresa = $c['company']; Versao = $c['fileversion']
+    }
+  }
+}
+function Read-TTBlueScreenView([string]$Exe, [string]$Pasta) {
+  # Sem janela: le a pasta de minidumps e grava o XML (/sxml), que e lido e apagado em seguida
+  $xml = Join-Path $env:TEMP ("tt-bsv-{0}.xml" -f $PID)
+  Remove-Item -LiteralPath $xml -Force -ErrorAction SilentlyContinue
+  try {
+    $p = Start-Process -FilePath $Exe -ArgumentList @('/MiniDumpFolder', "`"$Pasta`"", '/sxml', "`"$xml`"") -WindowStyle Hidden -PassThru -ErrorAction Stop
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch {}; Write-TT 'O BlueScreenView nao respondeu em 2 minutos.' aviso; return }
+    if (Test-Path -LiteralPath $xml) { ConvertFrom-TTXmlBlueScreenView ([IO.File]::ReadAllBytes($xml)) }
+  } catch { Write-TT "BlueScreenView: $($_.Exception.Message)" aviso }
+  finally { Remove-Item -LiteralPath $xml -Force -ErrorAction SilentlyContinue }
+}
+
+# Junta as fontes numa lista de telas azuis (mais recente primeiro). Cada evento 1001 pega o driver do minidump de
+# mesmo nome; minidump sem evento (log apagado) entra sozinho; evento 41 com codigo so entra se nao houver 1001
+# perto (o Windows grava os dois no reinicio). Evento 41 com codigo 0 nao e tela azul: fica de fora.
+function Merge-TTTelasAzuis([array]$Eventos, [array]$Dumps, [array]$Arquivos) {
+  $cat = Get-TTCatalogoBsod
+  $hora = @{}; foreach ($a in $Arquivos) { $hora[$a.Name.ToLower()] = $a.LastWriteTime }
+  $porArq = @{}; foreach ($d in $Dumps) { $porArq["$($d.Arquivo)".ToLower()] = $d }
+  $usados = @{}
+  $novo = { param($Hora, $Codigo, $Param, $Dump, $Despejo)
+    $info = $cat[[int64]$Codigo]
+    $nome = if ($Dump.Nome) { $Dump.Nome } elseif ($info) { $info.Nome } else { '' }
+    [pscustomobject]@{ Hora = $Hora; Codigo = [int64]$Codigo; Nome = $nome; Param = $Param; Driver = "$($Dump.Driver)"
+      DriverInfo = $(if ($Dump.Driver) { Get-TTDriverBsod $Dump.Driver }); Empresa = "$($Dump.Empresa)"; Produto = "$($Dump.Produto)"
+      Info = $info; Despejo = $Despejo }
+  }
+  $telas = New-Object Collections.Generic.List[object]
+  $bsod = @($Eventos | Where-Object Fonte -eq 'tela azul')
+  foreach ($e in $bsod) {
+    $leaf = if ($e.Despejo) { (Split-Path $e.Despejo -Leaf).ToLower() } else { '' }
+    $d = if ($leaf) { $porArq[$leaf] }
+    if ($d) { $usados[$leaf] = $true }
+    $telas.Add((& $novo $e.Hora $e.Codigo $e.Param $d $e.Despejo))
+  }
+  foreach ($d in $Dumps) {
+    $k = "$($d.Arquivo)".ToLower()
+    if ($usados[$k] -or $null -eq $d.Codigo) { continue }
+    $telas.Add((& $novo $hora[$k] $d.Codigo '' $d $d.Arquivo))
+  }
+  foreach ($e in @($Eventos | Where-Object { $_.Fonte -eq 'desligamento' -and $_.Codigo -ne 0 })) {
+    $perto = @($telas | Where-Object { $_.Hora -and [Math]::Abs(($_.Hora - $e.Hora).TotalMinutes) -le 15 })
+    if (-not $perto) { $telas.Add((& $novo $e.Hora $e.Codigo '' $null '')) }
+  }
+  @($telas | Sort-Object Hora -Descending)
+}
+
+function Get-TTBlueScreenView([switch]$Instalar) {
+  $f = Get-TTListaFerramentas | Where-Object Nome -eq 'BlueScreenView'
+  $exe = (Find-TTFerramentas)[$f.Exe]
+  if (-not $exe -and $Instalar) { $exe = Install-TTFerramenta $f }
+  $exe
+}
+# Tudo junto: eventos + minidumps (com o BlueScreenView, se ja estiver na maquina ou se $Instalar).
+function Get-TTTelasAzuis([switch]$Perguntar) {
+  $ev = @(Get-TTEventosBsod)
+  $pasta = "$env:SystemRoot\Minidump"
+  $arqs = @(Get-ChildItem -LiteralPath $pasta -Filter *.dmp -File -ErrorAction SilentlyContinue)
+  $dumps = @()
+  if ($arqs) {
+    $exe = Get-TTBlueScreenView
+    if (-not $exe -and $Perguntar) {
+      Write-TT "Ha $($arqs.Count) arquivo(s) de despejo. O BlueScreenView (NirSoft, gratuito) le esses arquivos e aponta o driver provavel." texto
+      if (Read-TTSimNao 'Baixar e instalar o BlueScreenView pelo winget?') { $exe = Get-TTBlueScreenView -Instalar }
+    }
+    if ($exe) { Write-TT 'Lendo os despejos com o BlueScreenView...' dim; $dumps = @(Read-TTBlueScreenView $exe $pasta) }
+  }
+  [pscustomobject]@{
+    Telas = @(Merge-TTTelasAzuis $ev $dumps $arqs)
+    Desligamentos = @($ev | Where-Object { $_.Fonte -eq 'desligamento' -and $_.Codigo -eq 0 } | Sort-Object Hora -Descending)
+    Arquivos = $arqs.Count; LeuDespejos = ($dumps.Count -gt 0)
+  }
+}
+# Driver que se repete (fora as partes do proprio Windows) e o melhor candidato.
+function Get-TTDriverRepetido([array]$Telas) {
+  $g = @($Telas | Where-Object { $_.Driver -and $_.Driver -notmatch '^(ntoskrnl|ntkrnlmp|hal)\.' } | Group-Object Driver | Sort-Object Count -Descending | Select-Object -First 1)
+  if ($g -and $g[0].Count -ge 2) { $g[0] }
+}
+function Format-TTCodigoBsod([int64]$Codigo) { '0x{0:X8}' -f $Codigo }
+
+function Invoke-TTTelaAzul {
+  Write-TT "Tela azul (BSOD) nos ultimos $TT_BsodDias dias" titulo
+  $r = Get-TTTelasAzuis -Perguntar
+  $telas = $r.Telas
+  if (-not $telas) { Write-TT 'Nenhuma tela azul registrada.' ok }
+  foreach ($t in @($telas | Select-Object -First 10)) {
+    Write-TTSeg ''
+    Write-TTSeg ("   {0:dd/MM/yyyy HH:mm}  " -f $t.Hora) dim -SemQuebra
+    Write-TTSeg ("{0}  {1}" -f (Format-TTCodigoBsod $t.Codigo), $(if ($t.Nome) { $t.Nome } else { '(codigo fora da tabela)' })) erro
+    if ($t.Driver) {
+      $quem = if ($t.DriverInfo) { $t.DriverInfo.Descricao } else { (@($t.Produto, $t.Empresa) | Where-Object { $_ }) -join ' - ' }
+      Write-TTValor 'Driver provavel' ("{0}{1}" -f $t.Driver, $(if ($quem) { "  ($quem)" })) aviso
+    }
+    if ($t.Info) { Write-TTValor 'O que costuma ser' $t.Info.Causa; Write-TTValor 'O que fazer' $t.Info.Fazer }
+    if ($t.DriverInfo -and $t.DriverInfo.Fazer -ne $t.Info.Fazer) { Write-TTValor 'Sobre o driver' $t.DriverInfo.Fazer }
+  }
+  if ($telas.Count -gt 10) { Write-TTSeg ''; Write-TT "Mais $($telas.Count - 10) tela(s) azul(is) antes dessas." dim }
+  Write-TTSeg ''
+  $rep = Get-TTDriverRepetido $telas
+  if ($rep) { Write-TT ("O driver {0} aparece em {1} das {2} telas azuis: comece por ele." -f $rep.Name, $rep.Count, $telas.Count) aviso }
+  $codRep = @($telas | Group-Object Codigo | Where-Object Count -ge 2 | Sort-Object Count -Descending | Select-Object -First 1)
+  if ($codRep -and -not $rep) { Write-TT ("O erro {0} se repetiu {1} vezes." -f (Format-TTCodigoBsod ([int64]$codRep[0].Name)), $codRep[0].Count) aviso }
+  if ($telas -and $r.Arquivos -eq 0) { Write-TT 'Os arquivos de despejo foram apagados (limpeza de disco?): da para ver o codigo, mas nao o driver.' dim }
+  elseif ($r.Arquivos -and -not $r.LeuDespejos) { Write-TT 'Sem o BlueScreenView o driver provavel nao aparece; o codigo e a orientacao valem.' dim }
+  if ($r.Desligamentos) {
+    Write-TT ("Desligamentos inesperados sem tela azul: {0} (ultimo em {1:dd/MM/yyyy HH:mm}). Travou, faltou energia ou seguraram o botao." -f $r.Desligamentos.Count, $r.Desligamentos[0].Hora) aviso
+  }
+  if ($telas) { Write-TT "Todos os codigos (Microsoft): $TT_BsodRef" dim }
+  $cc = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
+  if ((Get-ItemProperty -LiteralPath $cc -ErrorAction SilentlyContinue).CrashDumpEnabled -eq 0) {
+    Write-TT 'O Windows nao esta gravando despejos: a proxima tela azul nao vai deixar arquivo para analisar.' aviso
+    if (Read-TTSimNao 'Ligar o despejo pequeno (minidump, poucos MB por tela azul)?') {
+      Set-ItemProperty -LiteralPath $cc -Name CrashDumpEnabled -Value 3 -Type DWord
+      Write-TT 'Minidump ligado. Vale a partir da proxima tela azul.' ok
+      Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Tela azul: minidump ligado (CrashDumpEnabled 0 -> 3)" -f (Get-Date))
+    }
+  }
 }
 
 # ---------- teste de estresse ----------
@@ -1217,6 +1482,7 @@ function Get-TTListaFerramentas {
     @{ Nome = 'Process Explorer'; Url = 'https://download.sysinternals.com/files/ProcessExplorer.zip'; Exe = 'procexp64.exe'; Detalhe = 'processos em detalhe (quem trava o arquivo)' }
     @{ Nome = 'Advanced IP Scanner'; Id = 'Famatech.AdvancedIPScanner'; Exe = 'advanced_ip_scanner.exe'; Detalhe = 'aparelhos na rede' }
     @{ Nome = 'WinDirStat'; Id = 'WinDirStat.WinDirStat'; Exe = 'WinDirStat.exe'; Detalhe = 'o que ocupa o disco, em mapa' }
+    @{ Nome = 'BlueScreenView'; Id = 'NirSoft.BlueScreenView'; Exe = 'BlueScreenView.exe'; Detalhe = 'telas azuis em detalhe (a opcao E ja le sozinha)' }
   )
 }
 
@@ -1938,6 +2204,7 @@ function Get-TTItensMenu {
     @{ Tecla = '2'; Texto = 'Diagnostico completo + relatorio HTML'; Acao = { Invoke-TTDiagnostico } }
     @{ Tecla = '3'; Texto = 'Teste de estresse da CPU'; Acao = { Invoke-TTEstresse } }
     @{ Tecla = '4'; Texto = 'Relatorio de bateria do Windows'; Nota = $(if (-not $m.Portatil) { 'sem bateria' }); Acao = { New-TTRelatorioBateria } }
+    @{ Tecla = 'E'; Texto = 'Tela azul (BSOD): ultimas falhas e o driver provavel'; Acao = { Invoke-TTTelaAzul } }
     @{ Secao = 'OTIMIZACAO' }
     @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { Set-TTPerfilDesempenho } }
     @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }

@@ -29,14 +29,15 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 | Tecla | Opção | Observação |
 |---|---|---|
 | 1 | Resumo da máquina | Só leitura |
-| 2 | Diagnóstico completo + relatório HTML | Só leitura. Hardware, Windows e ativação, memória por slot, SSD (saúde, vida útil, temperatura e, opcionalmente, velocidade pelo WinSAT), bateria, BIOS e lixo. O relatório fica em `C:\ProgramData\TecnoTools\relatorios` |
+| 2 | Diagnóstico completo + relatório HTML | Só leitura. Hardware, Windows e ativação, memória por slot, SSD (saúde, vida útil, temperatura e, opcionalmente, velocidade pelo WinSAT), bateria, BIOS, telas azuis e lixo. O relatório fica em `C:\ProgramData\TecnoTools\relatorios` |
 | 3 | Teste de estresse da CPU | De 1 a 10 min com todos os núcleos em 100%. Mostra a frequência ao vivo e dá um veredito (estável, queda térmica ou abaixo da base). O resultado entra no próximo relatório. O Gerenciador de Tarefas pode mostrar a velocidade parada (bug do Windows desde nov/2026): vale a medição do TecnoTools |
 | 4 | Relatório de bateria do Windows | HTML na Área de Trabalho |
+| E | Tela azul (BSOD) | Só leitura. Telas azuis dos últimos 180 dias pelo log do Windows e pelos arquivos de despejo (`C:\Windows\Minidump`): código, o que costuma ser, o que fazer e o driver provável. O driver vem do BlueScreenView (NirSoft, gratuito), que a opção oferece instalar pelo `winget` quando há despejos. Avisa o driver que se repete, os desligamentos inesperados sem tela azul e oferece ligar o minidump se estiver desligado. A tabela de erros e drivers fica no `tecnotools.ps1` (`Get-TTCatalogoBsod` e `Get-TTDriverBsod`): caso novo resolvido entra lá |
 | 5 | Perfil de desempenho | BIOS: escolhe o perfil térmico (padrão Optimized na Dell, Balanced na Lenovo). Windows: desempenho máximo na tomada (o processador ainda desce quando está parado, estado mínimo 5%) e limite de frequência na bateria (padrão 2000 MHz) |
 | 6 | Hibernação | Desligar apaga o `hiberfil.sys` (10 a 30+ GB) |
 | 7 | Ação ao fechar a tampa | Separada para tomada e bateria |
 | 8 | Aplicar recomendado | Perfil de desempenho + hibernação desligada. Na Dell também: não ligar ao abrir a tampa e carga da bateria Adaptive |
-| 9 | Limpeza de disco | Mostra cada item com o tamanho, você escolhe e só então ele apaga |
+| 9 | Limpeza de disco | Mostra cada item com o tamanho, você escolhe e só então ele apaga. Os despejos de memória não vêm marcados: são a prova da tela azul (veja a opção E antes) |
 | A | Apps de fábrica e de consumo | Mostra o que encontrou, você escolhe e só então ele remove. Também lista Paciência, Notícias, Clima, Xbox, Clipchamp, Hub de Comentários e Dev Home (recomendados), além de Outlook novo, To Do, Power Automate e o app Copilot do M365 (só se você escolher). Remove para todos os usuários, e o Windows não reinstala esses apps quando alguém novo entra |
 | D | Desinstalar aplicativos | Qualquer programa ou app da Store, com busca pelo nome. Drivers, áudio, segurança e componentes do Windows não aparecem |
 | P | Programas que iniciam com o Windows | Registro (Run), pasta Inicializar e apps da Store (Teams novo), do usuário logado e de todos. Desliga como o Gerenciador de Tarefas, sem desinstalar, e escolher de novo religa. Já vem marcado o que costuma sobrar (Teams, Spotify, Discord, Steam, Edge...); antivírus, drivers, OneDrive, VPN e acesso remoto aparecem em amarelo |
@@ -48,7 +49,7 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 | W | Reparo do Windows | DISM + SFC (com Enter, 10 a 30 min) e reset do Windows Update. As pastas antigas são renomeadas, e a limpeza (9) apaga depois |
 | H | Hora | Mostra hora, fuso e serviço; avisa se o relógio não sincroniza com nenhum servidor; sincroniza. Fora de domínio, usa time.windows.com se não houver fonte |
 | T | Dados para o chamado | Computador, usuário logado, Windows, serial, IP, MAC, disco e memória, copiados para colar no ticket |
-| F | Ferramentas | CrystalDiskInfo, HWiNFO, Autoruns, Process Explorer, Advanced IP Scanner e WinDirStat. Abre a que já estiver na máquina; se não, baixa do site oficial (pelo `winget`; Autoruns e Process Explorer direto da Microsoft, com a assinatura conferida). Nada de terceiros fica no repositório. HWiNFO gratuito é só para uso pessoal: em empresa, licença Pro. Para tirar depois: opção D (Autoruns e Process Explorer: apagar `C:\ProgramData\TecnoTools\ferramentas`) |
+| F | Ferramentas | CrystalDiskInfo, HWiNFO, Autoruns, Process Explorer, Advanced IP Scanner, WinDirStat e BlueScreenView. Abre a que já estiver na máquina; se não, baixa do site oficial (pelo `winget`; Autoruns e Process Explorer direto da Microsoft, com a assinatura conferida). Nada de terceiros fica no repositório. HWiNFO gratuito é só para uso pessoal: em empresa, licença Pro. Para tirar depois: opção D (Autoruns e Process Explorer: apagar `C:\ProgramData\TecnoTools\ferramentas`) |
 | B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS |
 | R | Restaurar padrões | Planos de energia padrão, hibernação ligada e BIOS nos padrões do fabricante. Pergunta à parte se desfaz Privacidade e IA (o app Copilot só volta pela Microsoft Store) |
 
@@ -86,7 +87,7 @@ A temperatura da CPU aparece só onde o Windows informa (sensor ACPI, aproximado
 | `scripts/desativar-ia.ps1` | Mesmas políticas de IA da opção C, sem menu. Roda como o usuário e pede administrador para a parte da máquina |
 | `scripts/remover-office/` | Removedor de Office (opção O). O TecnoTools baixa o `remover-office.ps1` do GitHub quando é aberto pelo link curto. Também roda sozinho pelos `.bat`, em máquina sem internet. Testes em `testes/` |
 | `docs/limpeza-pos-formatacao-dell.md` | Roteiro de limpeza depois de formatar um Dell: o que manter, apps de consumo a remover e uso do `desativar-ia.ps1` |
-| `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), relatório HTML e checagens do próprio `tecnotools.ps1` |
+| `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), telas azuis (eventos, despejos e XML do BlueScreenView simulados), relatório HTML e checagens do próprio `tecnotools.ps1` |
 | `assets/` | Logo: só no notebook, fora do GitHub (`.gitignore`) |
 
 Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas; `TECNOTOOLS_RAMO=main` baixa o removedor de Office do `main` em vez do `estavel`.
