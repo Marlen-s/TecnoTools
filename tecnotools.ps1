@@ -1276,7 +1276,7 @@ function Invoke-TTRemoverOffice {
   Write-TT 'Remover Office por completo (beta)' titulo
   Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover (Office, Teams e/ou OneDrive), [3] So registros orfaos.' dim
   Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
-  Write-TT 'Beta: testado numa remocao real do Microsoft 365; MSI, LTSC de volume e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
+  Write-TT 'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
   if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
   $arq = Get-TTScriptOffice
   if (-not $arq) { return }
@@ -1651,9 +1651,18 @@ function Invoke-TTSmb {
       Estado = switch ($st) { 'Enabled' { 'ativo' } 'EnablePending' { 'ativo*' } 'DisablePending' { 'desativado*' } '' { 'indisponivel' } default { 'desativado' } }
       Acao = { param($a)
         if ($a.Estado -eq 'indisponivel') { throw 'esta versao do Windows nao tem o SMBv1' }
-        $op = if ($a.Ativo) { '/Disable-Feature' } else { '/Enable-Feature', '/All' }
-        Dism.exe /Online @op "/FeatureName:$($a.Feat)" /NoRestart /Quiet
-        if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" } } }
+        $dism = { param($op, $f) Dism.exe /Online $op "/FeatureName:$f" /NoRestart /Quiet; if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" } }
+        $filhos = 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'SMB1Protocol-Deprecation'
+        $ligados = { @($filhos | Where-Object { (Get-CimInstance Win32_OptionalFeature -Filter "Name='$_'").InstallState -eq 1 }) }
+        $antes = & $ligados
+        if ($a.Ativo) { & $dism '/Disable-Feature' $a.Feat }
+        else {
+          Dism.exe /Online /Enable-Feature /All "/FeatureName:$($a.Feat)" /NoRestart /Quiet
+          if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" }
+          # /All liga o SMB1Protocol e com ele os tres filhos: desliga de novo os que nao foram escolhidos
+          foreach ($f in $filhos) { if ($f -ne $a.Feat -and $antes -notcontains $f) { & $dism '/Disable-Feature' $f } }
+        }
+        if (-not (& $ligados)) { & $dism '/Disable-Feature' 'SMB1Protocol' } } }   # nenhum filho ligado: tira o pai
   }
   Write-TT 'Lendo os recursos do Windows (pode levar alguns segundos)...' dim
   $srv = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
