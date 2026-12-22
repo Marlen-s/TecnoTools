@@ -29,7 +29,7 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 O TecnoTools abre direto em uma janela, com os mesmos grupos do menu à esquerda. Fechar a janela encerra o TecnoTools.
 
 - **Já funcionam dentro da janela:** resumo da máquina, limpeza de disco, privacidade e IA e dados para o chamado.
-- **As outras opções** aparecem com a nota "menu de texto": ao clicar, a janela minimiza, a opção roda no PowerShell e a janela volta quando ela termina.
+- **As outras opções:** ao clicar, a janela minimiza, a opção roda no PowerShell e a janela volta quando ela termina.
 - **Menu de texto:** o link no canto de baixo da janela troca para ele, e a tecla `J` volta para a janela. Ele também entra sozinho se a janela não puder abrir (acesso por SSH, por exemplo). Para começar sempre por ele, rode `$env:TECNOTOOLS_TEXTO = '1'` antes do comando.
 - É leve de propósito: sem animação e sem varrer o disco ao abrir. O tamanho do lixo só é calculado ao entrar em Limpeza de disco.
 - Nada muda nas confirmações: a janela usa as mesmas funções do menu. Trocar de grupo, apertar Esc ou fechar a janela com uma pergunta aberta cancela a pergunta. Durante uma tarefa a janela não fecha.
