@@ -82,11 +82,11 @@ Menu > **1**. Leia o resultado: a tabela [O que significa o resultado](#o-que-si
 2. Marque o Teams (**T**) ou o OneDrive (**O**) **só se o cliente pediu**. Aperte **C**.
 3. Espere aparecer **"Digite SIM para continuar"**, digite `SIM` e aperte **Enter**.
 4. Espere terminar: de 5 a 15 minutos (Office de fábrica em vários idiomas passa de 20). **Não feche a janela**, mesmo que pareça parada em "Aguardando conclusão".
-5. Menu > **5** e depois `S` para reiniciar.
+5. Leia a última linha. **"Nao precisa reiniciar"**: pode seguir. **"Reinicie antes de instalar o Office novo"**: ela diz o motivo; use Menu > **5** e depois `S`.
 
-### 4. Conferir depois de reiniciar
+### 4. Conferir
 
-1. Abra de novo e aperte **1**.
+1. Abra de novo (depois do reinício, se ele foi pedido) e aperte **1**.
 2. O esperado é **"RESULTADO: nenhuma sobra do Office encontrada."**
 3. Se ainda sobrar algo (geralmente arquivo que estava em uso), aperte **2** mais uma vez e reinicie.
 
@@ -165,7 +165,7 @@ Para devolver as assinaturas, copie a pasta `Signatures` do backup para `C:\User
 | **P04** · Office aparece em Aplicativos, mas "Desinstalar" dá erro ou não faz nada | O desinstalador não existe mais | O script apaga a entrada (com backup) |
 | **P05** · "Não é possível instalar a versão de 64 bits porque foram encontrados programas de 32 bits" | Office/Visio/Project/Access de bits diferentes | Remover tudo. Se for o Access Database Engine, instalar o Office nos mesmos bits dele |
 | **P06/P07** · Erro 30094, 30015, 30088 ou 30180 na instalação | Sobra do Click-to-Run ou cache de instalação estragado | Opção 2 ou 3, reiniciar e instalar de novo |
-| **P08** · "Outra instalação está em andamento" (0-1018, 17003-2031) | Instalação/atualização rodando ou reinício pendente | Reiniciar e tentar de novo |
+| **P08** · "Outra instalação está em andamento" (0-1018, 17003-2031) | Instalação/atualização rodando, ou reinício pendente que atrapalha o Office (arquivo do Office preso ou atualização do Windows). Fontes, temporários e drivers na fila não contam | Reiniciar e tentar de novo |
 | **P09** · Erro 1402/1406 (não consegue abrir/gravar chave do registro) | Permissão errada no registro ou antivírus bloqueando | Corrigir a permissão da chave citada no erro (Administradores e SYSTEM com Controle Total). Fora do script |
 | **P10** · Instalação para no meio | Pouco espaço em disco | Liberar ao menos 5 GB |
 | **P11** · Depois de instalar, continua aparecendo "Professional Plus 2016/2019" ou "Mondo" | Chave ou licença de volume antiga presa no licenciamento do Windows | Remover tudo (opção 2), reiniciar, instalar. A opção 2 tira as chaves **e** as licenças do Office (tirar só a chave deixa a licença lá) |

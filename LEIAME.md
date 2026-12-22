@@ -28,12 +28,14 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 
 O TecnoTools abre direto em uma janela, com os mesmos grupos do menu à esquerda. Fechar a janela encerra o TecnoTools.
 
-- **Já funcionam dentro da janela:** resumo da máquina, limpeza de disco, privacidade e IA e dados para o chamado.
-- **As outras opções:** ao clicar, a janela minimiza, a opção roda no PowerShell e a janela volta quando ela termina.
+- **Uma tela só:** todas as opções rodam dentro da janela, e o PowerShell que a abriu fica escondido até ela fechar. Se o terminal tiver outras abas abertas, ele só minimiza.
+- **Listas com caixas de marcar:** o que está marcado aparece embaixo, em "Selecionados", e um clique ali desmarca. O botão mostra quantos itens vão. Já vem marcado o recomendado.
+- **Perguntas com Não e Sim:** pelo teclado, `S` ou `N`. Enter nunca confirma sozinho.
+- **Atalhos:** o número ou a letra de cada linha abre a opção, e Esc volta ou cancela.
+- **Reinício:** quando uma mudança pede para reiniciar, aparece um aviso com o botão "Reiniciar agora" à esquerda.
 - **Menu de texto:** o link no canto de baixo da janela troca para ele, e a tecla `J` volta para a janela. Ele também entra sozinho se a janela não puder abrir (acesso por SSH, por exemplo). Para começar sempre por ele, rode `$env:TECNOTOOLS_TEXTO = '1'` antes do comando.
 - É leve de propósito: sem animação e sem varrer o disco ao abrir. O tamanho do lixo só é calculado ao entrar em Limpeza de disco.
-- Nada muda nas confirmações: a janela usa as mesmas funções do menu. Trocar de grupo, apertar Esc ou fechar a janela com uma pergunta aberta cancela a pergunta. Durante uma tarefa a janela não fecha.
-- O PowerShell fica aberto atrás, porque é ele que faz o trabalho: se for fechado, a janela fecha junto.
+- Nada muda nas confirmações: a janela usa as mesmas funções do menu. Trocar de grupo ou apertar Esc com uma lista aberta cancela sem mudar nada. Durante uma tarefa a janela não fecha.
 
 ## Opções do menu
 
@@ -53,7 +55,7 @@ O TecnoTools abre direto em uma janela, com os mesmos grupos do menu à esquerda
 | D | Desinstalar aplicativos | Qualquer programa ou app da Store, com busca pelo nome. Drivers, áudio, segurança, componentes do Windows e a Microsoft Store não aparecem |
 | P | Programas que iniciam com o Windows | Registro (Run), pasta Inicializar e apps da Store (Teams novo), do usuário logado e de todos. Desliga como o Gerenciador de Tarefas, sem desinstalar, e escolher de novo religa. Já vem marcado o que costuma sobrar (Teams, Spotify, Discord, Steam, Edge...); antivírus, drivers, OneDrive, VPN e acesso remoto aparecem em amarelo |
 | C | Privacidade e IA | Copilot do Windows (app da Store ou programa), Recall, Click to Do e IA das Configurações, IA do Paint e do Bloco de Notas, Copilot do Edge, sugestões e propaganda, telemetria no mínimo da edição (obrigatória no Pro, desligada no Enterprise). Mostra o estado de cada item. Não mexe no Copilot dentro do Word, Excel e Outlook (isso se desliga no Centro de administração do M365) |
-| O | Office: remover por completo ou limpar sobras (beta) | Abre o removedor de Office: verificar (só leitura), remover qualquer Office (2007 a 365, de fábrica, da Store) ou só limpar registros órfãos quando o instalador diz que "já tem Office". Teams e OneDrive ficam, a não ser que sejam marcados; dá também para tirar só o Teams ou só o OneDrive. Detalhes em [`scripts/remover-office/LEIA-ME.md`](scripts/remover-office/LEIA-ME.md) |
+| O | Office: remover por completo ou limpar sobras (beta) | Abre o removedor de Office: verificar (só leitura), remover qualquer Office (2007 a 365, de fábrica, da Store) ou só limpar registros órfãos quando o instalador diz que "já tem Office". Teams e OneDrive ficam, a não ser que sejam marcados; dá também para tirar só o Teams ou só o OneDrive. No fim, só pede para reiniciar se houver motivo, e diz qual. Detalhes em [`scripts/remover-office/LEIA-ME.md`](scripts/remover-office/LEIA-ME.md) |
 | I | Impressão | Mostra o spooler e as impressoras. Opções: limpar a fila e reiniciar o spooler (com Enter), página de teste, remover impressora (e a porta) e correção do erro 0x0000011b / 0x00000709, que afrouxa uma proteção e pode ser desfeita ali mesmo |
 | S | SMB | SMBv1 cliente (com Enter), servidor e remoção automática; SMB v2/v3; acesso convidado e assinatura SMB (o que mais quebra NAS e scanner no Windows 11 24H2). Mostra o estado de cada um, e escolher um item já ativo desfaz. SMBv1 pede reinício |
 | N | Rede | Testa roteador → DNS → internet e diz onde parou. Roteador que ignora ping, comum em firewall de empresa, não conta como defeito se a internet funciona. Opções: limpar DNS (com Enter), renovar IP (o acesso remoto pode cair), resetar Winsock/TCP-IP (pede reinício e perde IP fixo), desligar proxy |

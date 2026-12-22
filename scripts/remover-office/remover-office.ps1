@@ -222,6 +222,14 @@ function Format-ValorReg([string]$Nome, [object]$Valor, [string]$Tipo) {
     }
 }
 
+# Reiniciar só quando faz diferença. Na fila do próximo boot é comum haver fontes, temporários e drivers: não atrapalham.
+# Arquivo do Office na fila atrapalha: o Windows o apagaria no boot, mesmo que já fosse o do Office novo.
+function Get-MotivoReinicio([string[]]$NaFila, [bool]$Atualizacao, [bool]$ServicoPreso) {
+    if ($Atualizacao) { 'ha atualizacao do Windows esperando o reinicio' }
+    if ($NaFila | Where-Object { $_ -match '\\Microsoft Office( \d+)?\\|\\Microsoft Shared\\(ClickToRun|OFFICE\d+)\\' -and $_ -notmatch '\\ClickToRun\\Updates(\\|$)' }) { 'arquivos do Office em uso so saem no reinicio' }
+    if ($ServicoPreso) { 'o servico do Office so sai no reinicio' }
+}
+
 function Test-PodeRemoverProdutoInstaller([object]$Produto, [int[]]$VersoesProtegidas) {
     # Nunca o protegido. Na mesma versão de um protegido (ex.: ACE 2016), só os produtos conhecidos do Office,
     # porque os "filhos" ocultos do protegido (MUI, revisores) têm SKU desconhecido e ele quebra sem eles.
@@ -466,6 +474,12 @@ $HivesCarregadas = New-Object System.Collections.Generic.List[string]
 # ==================================================================================================
 # Funções que olham ou mexem na máquina
 # ==================================================================================================
+$script:PedeReinicio = @()   # motivos que aparecem durante a remoção
+function Get-ReinicioPendente {
+    $fila = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
+    $preso = 'ClickToRunSvc', 'OfficeSvc' | Where-Object { (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$_" -ErrorAction SilentlyContinue).DeleteFlag }
+    @(Get-MotivoReinicio $fila (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') ([bool]$preso)) + $script:PedeReinicio | Select-Object -Unique
+}
 function Write-Etapa([string]$Texto) {
     Write-Host ""
     Write-Host "==== $Texto ====" -ForegroundColor Cyan
@@ -818,7 +832,7 @@ function Remove-ProdutosInstaller([object[]]$Produtos, [switch]$SoOrfaos) {
             $log = Join-Path $pastaMsi "msiexec-$($p.Compactado).log"
             $proc = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
                         -ArgumentList "/x $($p.Codigo) /qn /norestart REBOOT=ReallySuppress /l*v `"$log`"" -Wait -PassThru
-            Write-Host "    Desinstalador do Windows Installer: codigo $($proc.ExitCode) (0 ok, 3010 ok com reinicio, 1605 ja nao estava instalado)"
+            Write-Host "    Desinstalador do Windows Installer: codigo $($proc.ExitCode) (0 ok, 3010 ok com reinicio, 1605 ja nao estava instalado)"; if ($proc.ExitCode -in 3010, 1641) { $script:PedeReinicio += 'o desinstalador do Office pediu' }
         }
         foreach ($k in $p.Chaves) { Remover-Caminho $k -Backup }
     }
@@ -1211,10 +1225,8 @@ try {
     if ($procsInstalacao) {
         Write-Achado 'P08' "Instalacao ou atualizacao rodando agora: $(($procsInstalacao | ForEach-Object { $_.Name }) -join ', ')"; $script:EmAndamento = $true
     }
-    $renomear = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue).PendingFileRenameOperations
-    if ($renomear -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')) {
-        Write-Achado 'P08' "O Windows esta com reinicio pendente. O ideal e reiniciar antes de remover ou instalar."
-    }
+    $reinicio = @(Get-ReinicioPendente)
+    if ($reinicio) { Write-Achado 'P08' "Reinicio pendente: $($reinicio -join '; '). O ideal e reiniciar antes de remover ou instalar." }
 
     # --- Permissão no registro (P09)
     $hklmTeste = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -1232,7 +1244,7 @@ try {
     }
 
     # --- Licença e ativação (P11, P13, P14)
-    $licOffice = Get-ChavesOffice
+    $licOffice = @(Get-ChavesOffice)
     foreach ($l in $licOffice) {
         Write-Host "  Chave Office : $($l.Name) | $($l.Description) | final $($l.PartialProductKey)"
     }
@@ -1526,7 +1538,7 @@ try {
                 Write-Host "  Removendo [C2R]: $($e.DisplayName)"
                 $c2rIniciado = $true
                 $proc = Start-Process -FilePath $Matches[1] -ArgumentList "$($Matches[2]) DisplayLevel=False" -Wait -PassThru
-                Write-Host "  Codigo de saida: $($proc.ExitCode)"
+                Write-Host "  Codigo de saida: $($proc.ExitCode)"; if ($proc.ExitCode -in 3010, 1641) { $script:PedeReinicio += 'o desinstalador do Office pediu' }
             }
         }
 
@@ -1545,7 +1557,7 @@ try {
 "@ | Set-Content -Path $xml -Encoding UTF8
                 Write-Host "  Removendo [MSI]: $($e.DisplayName)"
                 $proc = Start-Process -FilePath $setupExe -ArgumentList "/uninstall $produto /config `"$xml`"" -Wait -PassThru
-                Write-Host "  Codigo de saida: $($proc.ExitCode)"
+                Write-Host "  Codigo de saida: $($proc.ExitCode)"; if ($proc.ExitCode -in 3010, 1641) { $script:PedeReinicio += 'o desinstalador do Office pediu' }
             }
         }
 
@@ -1810,6 +1822,7 @@ try {
         Write-Host "  Backup do registro apagado (.reg): $PastaRegistro"
     }
     Write-Host "  Log e backup: $PastaTrabalho"
+    $terminou = $true
 }
 finally {
     [gc]::Collect()
@@ -1823,19 +1836,25 @@ finally {
             & reg.exe unload "HKU\$h" 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "  ATENCAO: nao consegui liberar o registro do usuario (HKU\$h). REINICIE antes de esse usuario entrar, senao ele abre com perfil temporario." -ForegroundColor Red
+                $script:PedeReinicio += 'o registro de um usuario ficou preso'
             }
         }
     }
     try { Stop-Transcript | Out-Null } catch { }
 }
 
-if ($ChamadoPeloMenu) {
-    if (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) { Write-Host ""; Write-Host "Reinicie antes de instalar o Office novo (opcao 5 do menu)." -ForegroundColor Yellow }
-} elseif (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) {
+$motivo = @()
+if (-not $SomenteVerificar -and -not $SomenteOrfaos -and -not $ManterOffice) {
     Write-Host ""
-    $r = Read-Host "Reiniciar o computador agora? (S/N)"
-    if ($r -match '^[sS]') { Restart-Computer -Force }
-    else { Write-Host "Reinicie antes de instalar o Office novo." }
-} else {
-    Read-Host "Pressione Enter para sair"
+    if (-not $terminou) { Write-Host "A remocao parou no meio por um erro (ver acima). Rode de novo." -ForegroundColor Yellow }
+    else {
+        $motivo = @(Get-ReinicioPendente)
+        if ($script:Pendencias) { $motivo += 'ha itens que nao sairam' }
+        if ($motivo) { Write-Host "Reinicie antes de instalar o Office novo$(if ($ChamadoPeloMenu) { ' (opcao 5 do menu)' }): $($motivo -join '; ')." -ForegroundColor Yellow }
+        else { Write-Host "Nao precisa reiniciar: pode instalar o Office novo agora." -ForegroundColor Green }
+    }
+}
+if (-not $ChamadoPeloMenu) {
+    if ($motivo) { if ((Read-Host "Reiniciar o computador agora? (S/N)") -match '^[sS]') { Restart-Computer -Force } }
+    else { Read-Host "Pressione Enter para sair" }
 }

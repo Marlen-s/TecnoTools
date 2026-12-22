@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.4.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.5.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -90,6 +90,7 @@ function Write-TTSeg([string]$Texto, [string]$Cor = 'texto', [switch]$SemQuebra)
   }
 }
 function Clear-TTTela {
+  if ($script:TT_Janela) { $script:TT_Janela.Fila.Enqueue(@{ T = 'limpa' }); return }
   if ($script:TT_Ansi) { Write-Host ("{0}[48;2;{1}m{0}[2J{0}[3J{0}[H" -f $E, $TT_Paleta.fundo) -NoNewline }
   else { Clear-Host }
 }
@@ -110,6 +111,11 @@ function Write-TT([string]$Msg, [string]$Tipo = 'texto') {
   } }
   # So grava depois que Initialize-TTPasta conferiu a pasta (ver abaixo)
   if ($script:TT_PastaSegura) { try { Add-Content -Path $TT_Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $Msg) -ErrorAction Stop } catch {} }
+}
+
+# Aviso de que esta trabalhando: no terminal e uma linha; na janela, o texto da barra de baixo.
+function Write-TTEspera([string]$Texto) {
+  if ($script:TT_Janela) { $script:TT_Janela.Fila.Enqueue(@{ T = 'estado'; Texto = ConvertTo-TTAcento ($Texto -split '\.| \(')[0] }) } else { Write-TT $Texto dim }
 }
 
 # ProgramData deixa qualquer usuario criar pastas. Se alguem sem administrador criou C:\ProgramData\TecnoTools
@@ -155,7 +161,7 @@ function Initialize-TTPasta {
 }
 # Linha "rotulo ..... valor" com o valor colorido.
 function Write-TTValor([string]$Rotulo, $Valor, [string]$Cor = 'texto') {
-  Write-TTSeg ("     {0,-26}" -f $Rotulo) dim -SemQuebra
+  Write-TTSeg ("     {0,-25} " -f $Rotulo) dim -SemQuebra
   Write-TTSeg "$Valor" $Cor
 }
 
@@ -163,7 +169,7 @@ function Test-TTAdmin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Read-TTLinha([switch]$Senha) {
-  if ($script:TT_Janela) { throw 'esta pergunta ainda nao tem tela na janela; use a opcao no menu de texto' }   # sem isto a janela esperaria para sempre
+  if ($script:TT_Janela) { throw 'esta pergunta nao tem tela na janela; use a opcao no menu de texto' }   # sem isto a janela esperaria para sempre
   Set-TTSelecao $true
   try { Read-Host -AsSecureString:$Senha } finally { Set-TTSelecao $false }
 }
@@ -178,7 +184,10 @@ function Read-TTSimNao([string]$Pergunta) {
   Write-TTSeg '(s/n) > ' destaque -SemQuebra
   return ((Read-TTLinha) -match '^(s|sim|y|yes)$')
 }
-function Wait-TT { Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-TTLinha | Out-Null }
+function Wait-TT {
+  if ($script:TT_Janela) { [void](Read-TTResposta @{ T = 'continua' }); return }
+  Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-TTLinha | Out-Null
+}
 function Invoke-PowerCfg { param([Parameter(ValueFromRemainingArguments)]$a) & powercfg.exe @a 2>$null | Out-Null }
 
 # ---------- maquina ----------
@@ -281,9 +290,12 @@ $TT_Termico = @{ Dell = @('ThermalManagement', 'Optimized'); Lenovo = @('Adaptiv
 function Read-TTSenhaBios {
   if ($script:TT_SenhaBios) { return $true }
   Write-TT 'BIOS: recusado. A BIOS deste equipamento tem senha de administrador.' aviso
-  Write-TTSeg '  Senha da BIOS (Enter para pular) ' ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra
-  $s = Read-TTLinha -Senha
-  if ($s.Length -eq 0) { return $false }
+  if ($script:TT_Janela) { $s = Read-TTCampo 'Senha da BIOS' -Senha }
+  else {
+    Write-TTSeg '  Senha da BIOS (Enter para pular) ' ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra
+    $s = Read-TTLinha -Senha
+  }
+  if (-not $s -or $s.Length -eq 0) { return $false }
   $script:TT_SenhaBios = $s; $true
 }
 function ConvertFrom-TTSenhaBios {
@@ -331,11 +343,17 @@ $TT_DescCarga = @{
   Custom        = 'voce define inicio e fim (ex.: 50% a 80%)'
 }
 # Lista as opcoes que a BIOS aceita e devolve a escolhida ($null se invalida). Enter = $Padrao.
-function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao) {
+function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao, [string]$Titulo) {
   $a = Get-TTAtributoBios $Nome
   if (-not $a) { return $null }
   $vals = @($a.PossibleValue | Where-Object { $_ })
   if ($vals.Count -eq 0) { Write-TT "A BIOS nao informou os valores aceitos para $Nome." aviso; return $null }
+  if ($script:TT_Janela) {
+    $n = Read-TTUma $(if ($Titulo) { $Titulo } else { $Nome }) @(for ($i = 0; $i -lt $vals.Count; $i++) { @{ Id = $i + 1; Nome = $vals[$i]; Detalhe = $Desc[$vals[$i]]; Estado = $(if ($vals[$i] -eq $a.CurrentValue) { 'atual' }); Cor = 'ok' } }) -Literal
+    if ($n -eq '0') { return $null }
+    return $vals[[int]$n - 1]
+  }
+  if ($Titulo) { Write-TT "${Titulo}:" dim }
   for ($i = 0; $i -lt $vals.Count; $i++) {
     $atual = if ($vals[$i] -eq $a.CurrentValue) { '  <- atual' } else { '' }
     Write-TTSeg ("     {0}  " -f ($i + 1)) destaque -SemQuebra
@@ -349,20 +367,21 @@ function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao) {
 }
 function Read-TTPerfilTermico {
   $t = $TT_Termico[$script:TT_Maq.Marca]
-  Write-TT 'Perfil termico da BIOS:' dim
-  Read-TTOpcaoBios $t[0] $TT_DescTermico $t[1]
+  Read-TTOpcaoBios $t[0] $TT_DescTermico $t[1] 'Perfil termico da BIOS'
 }
 
 # Modo de carga da bateria; no Custom pede inicio e fim dentro dos limites da BIOS.
 function Set-TTCargaBateria {
-  Write-TT 'Modo de carga da bateria:' dim
-  $modo = Read-TTOpcaoBios 'PrimaryBattChargeCfg' $TT_DescCarga 'Adaptive'
-  if (-not $modo) { Write-TT 'Opcao invalida ou indisponivel, nada alterado.' aviso; return }
+  $modo = Read-TTOpcaoBios 'PrimaryBattChargeCfg' $TT_DescCarga 'Adaptive' 'Modo de carga da bateria'
+  if (-not $modo) { Write-TT 'Nada escolhido ou opcao invalida: nada alterado.' dim; return }
   if ($modo -eq 'Custom') {
     $ini = Get-TTDellAtributo 'CustomChargeStart'; $fim = Get-TTDellAtributo 'CustomChargeStop'
     if (-not $ini -or -not $fim) { Write-TT 'Este modelo nao aceita inicio/fim personalizados.' aviso; return }
-    $a = Read-TT "Comecar a carregar abaixo de quantos % ($($ini.LowerBound)-$($ini.UpperBound))"
-    $b = Read-TT "Parar de carregar em quantos % ($($fim.LowerBound)-$($fim.UpperBound))"
+    $le = { param($Txt, $At) $Txt = "$Txt em quantos % ($($At.LowerBound)-$($At.UpperBound))"; if ($script:TT_Janela) { Read-TTCampo $Txt "$($At.CurrentValue)" } else { Read-TT $Txt } }
+    $a = & $le 'Comecar a carregar' $ini
+    if ($null -eq $a) { return }
+    $b = & $le 'Parar de carregar' $fim
+    if ($null -eq $b) { return }
     if ($a -notmatch '^\d{1,9}$' -or $b -notmatch '^\d{1,9}$' -or [int]$a -lt $ini.LowerBound -or [int]$a -gt $ini.UpperBound -or
         [int]$b -lt $fim.LowerBound -or [int]$b -gt $fim.UpperBound -or ([int]$b - [int]$a) -lt 5) {
       Write-TT 'Valores invalidos (o fim precisa ser pelo menos 5 pontos acima do inicio). Nada alterado.' aviso; return
@@ -641,7 +660,7 @@ function Get-TTDiagnostico([switch]$ComWinSat) {
   $tot = $vol.Used + $vol.Free; $pct = [math]::Round($vol.Free / $tot * 100)
   Add-TTLinha $s "Espaco livre em $env:SystemDrive" ("{0} de {1} ({2}%)" -f (Format-TTBytes $vol.Free), (Format-TTBytes $tot), $pct) $(if ($pct -lt 5) { 'erro' } elseif ($pct -lt 15) { 'aviso' } else { 'ok' })
   if ($ComWinSat) {
-    Write-TT 'Velocidade do disco (WinSAT)...' dim
+    Write-TTEspera 'Velocidade do disco (WinSAT)...'
     $w = Invoke-TTWinSat
     if ($w.Count -eq 0) { Add-TTLinha $s 'Velocidade (WinSAT)' 'nao foi possivel medir' aviso }
     foreach ($k in $w.Keys) {
@@ -1053,7 +1072,11 @@ function Get-TTFreqAtual {
 }
 
 function Invoke-TTEstresse {
-  $min = Read-TT 'Duracao em minutos (Enter = 2, maximo 10)'
+  if ($script:TT_Janela) {
+    $min = Read-TTUma 'Por quanto tempo?' @(@{ Id = 1; Nome = '1 minuto' }, @{ Id = 2; Nome = '2 minutos'; Detalhe = 'recomendado' }, @{ Id = 3; Nome = '5 minutos' }, @{ Id = 4; Nome = '10 minutos' })
+    if ($min -eq '0') { return }
+    $min = "$(@(1, 2, 5, 10)[[int]$min - 1])"
+  } else { $min = Read-TT 'Duracao em minutos (Enter = 2, maximo 10)' }
   if (-not $min) { $min = '2' }
   if ($min -notmatch '^\d{1,9}$' -or [int]$min -lt 1 -or [int]$min -gt 10) { Write-TT 'Duracao invalida.' aviso; return }
   $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
@@ -1062,7 +1085,7 @@ function Invoke-TTEstresse {
     if (-not (Read-TTSimNao 'Continuar mesmo assim?')) { return }
   }
   Write-TT "Todos os nucleos em 100% por $min min. O equipamento vai esquentar e a ventoinha vai acelerar." aviso
-  Write-TT 'Para interromper: Ctrl+C (a carga para sozinha no fim do tempo).' dim
+  if (-not $script:TT_Janela) { Write-TT 'Para interromper: Ctrl+C (a carga para sozinha no fim do tempo).' dim }
   if (-not (Read-TTSimNao 'Iniciar?')) { return }
 
   $seg = [int]$min * 60
@@ -1078,8 +1101,10 @@ function Invoke-TTEstresse {
   $escala = [math]::Max($base * 2, 1)
   $t0 = Get-Date
   Write-TT "Estresse iniciado: $n threads, $min min, base $base MHz" dim
+  $parou = { $script:TT_Janela -and $script:TT_Janela.Parar }   # botao Parar
+  if ($script:TT_Janela) { $script:TT_Janela.Fila.Enqueue(@{ T = 'parar' }) }
   try {
-    while (((Get-Date) - $t0).TotalSeconds -lt $seg) {
+    while (((Get-Date) - $t0).TotalSeconds -lt $seg -and -not (& $parou)) {
       Start-Sleep -Seconds 2
       $f = Get-TTFreqAtual; if (-not $f) { continue }
       $temp = Get-TTTemperaturaAcpi
@@ -1087,8 +1112,7 @@ function Invoke-TTEstresse {
       $amostras.Add([pscustomobject]@{ Seg = $dec; MHz = $f.MHz; Uso = $f.Uso; Temp = $temp })
       $q = [math]::Min(20, [math]::Round($f.MHz / $escala * 20))
       $cor = if ($f.MHz -lt $base * 0.9) { 'erro' } elseif ($f.MHz -lt $base * 1.2) { 'aviso' } else { 'ok' }
-      Write-Host "`r" -NoNewline
-      Write-TTSeg ("  {0,4}s/{1}s  " -f $dec, $seg) dim -SemQuebra
+      Write-TTSeg ("`r  {0,4}s/{1}s  " -f $dec, $seg) dim -SemQuebra
       Write-TTSeg ("{0,5:N0} MHz " -f $f.MHz) $cor -SemQuebra
       Write-TTSeg (($cheio * $q) + ($vazio * (20 - $q))) $cor -SemQuebra
       Write-TTSeg ("  uso {0,3}%" -f [math]::Min($f.Uso, 100)) texto -SemQuebra
@@ -1099,6 +1123,7 @@ function Invoke-TTEstresse {
     $pool.Close(); $pool.Dispose()
     Write-TTSeg ''
   }
+  if (& $parou) { $seg = [int]((Get-Date) - $t0).TotalSeconds; Write-TT "Interrompido aos $seg s." aviso }
   if ($amostras.Count -lt 5) { Write-TT 'Poucas amostras para avaliar.' aviso; return }
 
   $ini = ($amostras | Where-Object Seg -le 20 | Measure-Object MHz -Average).Average
@@ -1131,21 +1156,34 @@ function Invoke-TTEstresse {
 # ---------- acoes ----------
 # "2" (pensando em GHz) viraria 2 MHz e deixaria o notebook se arrastando na bateria: pergunta de novo.
 function Read-TTLimiteBateria {
+  if ($script:TT_Janela) {
+    $r = Read-TTUma 'Velocidade maxima do processador na bateria' @(
+      @{ Id = 1; Nome = '2000 MHz'; Detalhe = 'equilibrio entre duracao da bateria e velocidade (recomendado)' }
+      @{ Id = 2; Nome = '1500 MHz'; Detalhe = 'a bateria dura mais, o computador fica mais lento' }
+      @{ Id = 3; Nome = '3000 MHz'; Detalhe = 'mais rapido, gasta mais' }
+      @{ Id = 4; Nome = 'Sem limite' }
+      @{ Id = 5; Nome = 'Outro valor'; Detalhe = 'digitar em MHz' })
+    if ($r -eq '0') { return }
+    if ($r -ne '5') { return @(2000, 1500, 3000, 0)[[int]$r - 1] }
+  }
   while ($true) {
-    $v = Read-TT 'Limite de frequencia na bateria em MHz (Enter = 2000, 0 = sem limite)'
+    if ($script:TT_Janela) { $v = Read-TTCampo 'Limite em MHz, de 800 a 9999 (0 = sem limite)' '2000'; if ($null -eq $v) { return } }
+    else { $v = Read-TT 'Limite de frequencia na bateria em MHz (Enter = 2000, 0 = sem limite)' }
     if (-not $v) { return 2000 }
     if ($v -match '^\d{1,4}$' -and ([int]$v -eq 0 -or [int]$v -ge 800)) { return [int]$v }
     Write-TT 'Use 0 ou um valor de 800 a 9999 (2 GHz = 2000).' aviso
   }
 }
+# Devolve $false se o tecnico cancelou no meio: quem chamou para por ali.
 function Set-TTPerfilDesempenho {
   $termico = $null
   $t = $TT_Termico[$script:TT_Maq.Marca]
   if ($t -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $t[0])) {
     $termico = Read-TTPerfilTermico
-    if (-not $termico) { Write-TT 'Opcao invalida: o perfil de desempenho nao foi aplicado.' aviso; return }
+    if (-not $termico) { Write-TT 'Nada escolhido ou opcao invalida: o perfil de desempenho nao foi aplicado.' dim; return $false }
   }
   $lim = Read-TTLimiteBateria
+  if ($null -eq $lim) { Write-TT 'O perfil de desempenho nao foi aplicado.' dim; return $false }
   New-TTPontoRestauracao
   if ($termico) { [void](Set-TTBios $t[0] $termico) }
   $g = [Guid]'ded574b5-45a0-4f42-8737-46345c09c238'
@@ -1161,6 +1199,7 @@ function Set-TTPerfilDesempenho {
   Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_DISK DISKIDLE 0
   Invoke-PowerCfg /setactive $TT_Scheme
   Write-TT "Windows: tomada em desempenho maximo; bateria $(if ($lim) { "limitada a $lim MHz" } else { 'sem limite' })." ok
+  $true
 }
 
 function Set-TTHibernacao {
@@ -1173,9 +1212,15 @@ function Set-TTHibernacao {
 }
 
 function Set-TTAcaoTampa {
-  Write-TT '0 = Nada   1 = Suspender   2 = Hibernar   3 = Desligar' dim
-  $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
-  $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
+  if ($script:TT_Janela) {
+    $ops = @(@{ Id = 1; Nome = 'Nada' }, @{ Id = 2; Nome = 'Suspender' }, @{ Id = 3; Nome = 'Hibernar' }, @{ Id = 4; Nome = 'Desligar' })
+    $ac = [int](Read-TTUma 'Ao fechar a tampa NA TOMADA' $ops) - 1; if ($ac -lt 0) { return }
+    $dc = [int](Read-TTUma 'Ao fechar a tampa NA BATERIA' $ops) - 1; if ($dc -lt 0) { return }
+  } else {
+    Write-TT '0 = Nada   1 = Suspender   2 = Hibernar   3 = Desligar' dim
+    $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
+    $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
+  }
   if ($ac -notmatch '^[0-3]$' -or $dc -notmatch '^[0-3]$') { Write-TT 'Valores invalidos, nada alterado.' aviso; return }
   if (($ac -eq '2' -or $dc -eq '2') -and -not [IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
   Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $ac
@@ -1235,7 +1280,7 @@ function Clear-TTAlvo($Alvo) {
 }
 
 function Invoke-TTLimpeza {
-  Write-TT 'Levantando o que pode ser apagado. Nada sera apagado sem confirmar.' dim
+  Write-TTEspera 'Levantando o que pode ser apagado. Nada sera apagado sem confirmar.'
   $alvos = @(foreach ($a in Get-TTAlvosLixo) {
     $t = Get-TTTamanhoCaminhos $a.Caminhos
     if ($t -ge 1MB) { $a | Add-Member -NotePropertyName Tamanho -NotePropertyValue $t -PassThru -Force }
@@ -1299,11 +1344,10 @@ function Invoke-TTLimpeza {
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Limpeza: {1} -> {2} liberados" -f (Get-Date), $a.Nome, (Format-TTBytes $lib))
   }
   if ($dism) {
-    Write-TT 'DISM: limpando componentes antigos (nao feche a janela)...' dim
+    Write-TTEspera 'DISM: limpando componentes antigos (nao feche a janela)...'
     $livreAntes = (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free
-    if ($script:TT_Janela) { Dism.exe /Online /Cleanup-Image /StartComponentCleanup | ForEach-Object { if ("$_" -match '(\d+)[.,]\d%') { $script:TT_Janela.Fila.Enqueue(@{ T = 'pct'; Valor = $Matches[1] }) } } }
-    else { Dism.exe /Online /Cleanup-Image /StartComponentCleanup }
-    if ($LASTEXITCODE -notin 0, 3010) { Write-TT "O DISM nao terminou (codigo $LASTEXITCODE). O resto da limpeza foi feito." aviso }
+    $cod = Invoke-TTNaTela "$env:SystemRoot\System32\Dism.exe" '/Online /Cleanup-Image /StartComponentCleanup'
+    if ($cod -notin 0, 3010) { Write-TT "O DISM nao terminou (codigo $cod). O resto da limpeza foi feito." aviso }
     $soma += [math]::Max((Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free - $livreAntes, 0)
   }
   Write-TTSeg ''
@@ -1436,27 +1480,35 @@ function Remove-TTApp($App) {
 }
 
 function Invoke-TTAppsFabrica {
-  Write-TT 'Procurando apps de fabrica e de consumo (programas e apps da Store)...' dim
+  Write-TTEspera 'Procurando apps de fabrica e de consumo (programas e apps da Store)...'
   $todos = @(Get-TTAppsFabrica)
   $alvos = @($todos | Where-Object Categoria -ne 'nunca' | Sort-Object @{ e = { $_.Categoria -ne 'remover' } }, Nome)
   $prot = @($todos | Where-Object Categoria -eq 'nunca')
 
-  if ($prot.Count) {
+  if ($prot.Count -and -not $script:TT_Janela) {
     Write-TT 'Protegidos (nunca sao removidos)' titulo
     foreach ($a in $prot) { Write-TTSeg ("     {0,-44}" -f $a.Nome) ok -SemQuebra; Write-TTSeg $a.Motivo dim }
   }
-  Write-TT 'Podem ser removidos' titulo
   if ($alvos.Count -eq 0) { Write-TT 'Nenhum app de fabrica dispensavel encontrado.' ok; return }
-  for ($i = 0; $i -lt $alvos.Count; $i++) {
-    $a = $alvos[$i]
-    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
-    Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
-    Write-TTSeg ("{0,-44}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
-    Write-TTSeg ("{0}{1}" -f $a.Motivo, $(if ($a.Categoria -eq 'atualizador') { ' (atualizador: so remova se tiver outro jeito de atualizar)' } else { '' })) dim
+  foreach ($a in $alvos | Where-Object Categoria -eq 'atualizador') { $a.Motivo += ' (atualizador: so remova se tiver outro jeito de atualizar)' }
+  if ($script:TT_Janela) {
+    $n = 0
+    $notas = @('Ja vem marcado o recomendado. Em amarelo: atualizadores do fabricante.')
+    if ($prot.Count) { $notas += "Protegidos, nunca sao removidos: $($prot.Nome -join ', ')." }
+    $esc = Read-TTMarcados @($alvos | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Motivo; Estado = $_.Tipo; Marcado = $_.Padrao; Risco = $_.Categoria -eq 'atualizador' } }) 'Remover' $notas -Literal
+  } else {
+    Write-TT 'Podem ser removidos' titulo
+    for ($i = 0; $i -lt $alvos.Count; $i++) {
+      $a = $alvos[$i]
+      Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+      Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
+      Write-TTSeg ("{0,-44}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
+      Write-TTSeg $a.Motivo dim
+    }
+    Write-TTSeg ''
+    Write-TTSeg '  * = recomendado (entra com Enter). Sem *: so se voce escolher. Em amarelo: atualizadores do fabricante.' dim
+    $esc = Read-TT 'Numeros separados por virgula, Enter = recomendados, 0 = cancelar'
   }
-  Write-TTSeg ''
-  Write-TTSeg '  * = recomendado (entra com Enter). Sem *: so se voce escolher. Em amarelo: atualizadores do fabricante.' dim
-  $esc = Read-TT 'Numeros separados por virgula, Enter = recomendados, 0 = cancelar'
   if ($esc -eq '0') { return }
   $sel = @()
   if (-not $esc) { $sel = @($alvos | Where-Object Padrao) }
@@ -1486,23 +1538,29 @@ function Invoke-TTAppsFabrica {
 
 # ---------- desinstalar aplicativos (qualquer um) ----------
 function Invoke-TTDesinstalar {
-  Write-TT 'Lendo os aplicativos instalados...' dim
+  Write-TTEspera 'Lendo os aplicativos instalados...'
   $todos = @(Get-TTAppsFabrica -Todos | Where-Object Categoria -ne 'nunca' | Sort-Object Nome)
-  do {
-    $filtro = Read-TT 'Parte do nome (ex.: Zoom, Xbox; Enter = todos, 0 = voltar)'
-    if ($filtro -eq '0') { return }
-    $lista = @($todos | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" })
-    if ($lista.Count -eq 0) { Write-TT 'Nenhum aplicativo encontrado com esse nome.' aviso }
-  } while ($lista.Count -eq 0)
+  $nota = 'Drivers, audio, seguranca e componentes do Windows nao aparecem aqui (protegidos).'
+  if ($script:TT_Janela) {
+    $lista = $todos; $n = 0
+    $esc = Read-TTMarcados @($lista | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Estado = "$($_.Tipo) $($_.Versao)" } }) 'Desinstalar' $nota -Busca -Literal
+  } else {
+    do {
+      $filtro = Read-TT 'Parte do nome (ex.: Zoom, Xbox; Enter = todos, 0 = voltar)'
+      if ($filtro -eq '0') { return }
+      $lista = @($todos | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" })
+      if ($lista.Count -eq 0) { Write-TT 'Nenhum aplicativo encontrado com esse nome.' aviso }
+    } while ($lista.Count -eq 0)
 
-  for ($i = 0; $i -lt $lista.Count; $i++) {
-    $a = $lista[$i]
-    Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra
-    Write-TTSeg ("{0,-50}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
-    Write-TTSeg ("{0,-13}{1}" -f $a.Tipo, $a.Versao) dim
+    for ($i = 0; $i -lt $lista.Count; $i++) {
+      $a = $lista[$i]
+      Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra
+      Write-TTSeg ("{0,-50}" -f $a.Nome) $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }) -SemQuebra
+      Write-TTSeg ("{0,-13}{1}" -f $a.Tipo, $a.Versao) dim
+    }
+    Write-TT $nota dim
+    $esc = Read-TT 'Numeros separados por virgula (Enter ou 0 = cancelar)'
   }
-  Write-TT 'Drivers, audio, seguranca e componentes do Windows nao aparecem aqui (protegidos).' dim
-  $esc = Read-TT 'Numeros separados por virgula (Enter ou 0 = cancelar)'
   if (-not $esc -or $esc -eq '0') { return }
   $sel = @()
   foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
@@ -1615,9 +1673,6 @@ function Install-TTFerramenta([hashtable]$F) {
 
 function Invoke-TTFerramentas {
   Write-TT 'Ferramentas' titulo
-  Write-TT 'Abre a ferramenta; se nao estiver na maquina, baixa antes do site oficial.' dim
-  Write-TT "Para tirar depois: opcao D (Desinstalar aplicativos). Autoruns e Process Explorer ficam em $TT_Dir\ferramentas." dim
-  Write-TTSeg ''
   $achados = Find-TTFerramentas
   $itens = @(foreach ($f in Get-TTListaFerramentas) {
     $f.Caminho = $achados[$f.Exe]
@@ -1625,7 +1680,8 @@ function Invoke-TTFerramentas {
     $f.Estado = if ($f.Caminho) { 'na maquina' } else { 'baixar' }
     $f
   })
-  $sel = @(Read-TTEscolha $itens 'Em amarelo: pede licenca paga em empresa.')
+  $sel = @(Read-TTEscolha $itens @('Abre a ferramenta; se nao estiver na maquina, baixa antes do site oficial. Em amarelo: pede licenca paga em empresa.'
+    "Para tirar depois: opcao D (Desinstalar aplicativos). Autoruns e Process Explorer ficam em $TT_Dir\ferramentas.") 'Abrir')
   foreach ($f in $sel) {
     if (-not $f.Caminho) { $f.Caminho = Install-TTFerramenta $f }
     if (-not $f.Caminho) { continue }
@@ -1636,18 +1692,52 @@ function Invoke-TTFerramentas {
 
 function Invoke-TTRemoverOffice {
   Write-TT 'Remover Office por completo (beta)' titulo
-  Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover (Office, Teams e/ou OneDrive), [3] So registros orfaos.' dim
-  Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
-  Write-TT 'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
-  if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
+  if ($script:TT_Janela) {
+    $op = Read-TTUma 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' @(
+      @{ Id = 1; Nome = 'Verificar'; Detalhe = 'nao muda nada; comece sempre por aqui' }
+      @{ Id = 2; Nome = 'Remover'; Detalhe = 'escolha o que sai: Office, Teams e OneDrive'; Risco = $true }
+      @{ Id = 3; Nome = 'Limpar so registros orfaos'; Detalhe = 'o instalador diz que ja tem Office, mas nao tem' }
+      @{ Id = 4; Nome = 'Abrir a pasta do ultimo log' })
+    if ($op -eq '0') { return }
+    if ($op -eq '2') {
+      $sai = (Read-TTMarcados @(@{ Id = 1; Nome = 'Office'; Marcado = $true }, @{ Id = 2; Nome = 'Teams' }, @{ Id = 3; Nome = 'OneDrive'; Detalhe = 'so o aplicativo; os arquivos nunca sao apagados' }) 'Ver o plano' @(
+        'O que ficar desmarcado continua instalado. O que for marcado sai de todos os usuarios. Nada sai antes de voce responder Sim no plano.'
+        'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao.')) -split ','
+      if ($sai -contains '0') { return }
+    }
+  } else {
+    Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover (Office, Teams e/ou OneDrive), [3] So registros orfaos.' dim
+    Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
+    Write-TT 'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
+    if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
+  }
+  $base = if ($script:TT_PastaSegura) { Join-Path $TT_Dir 'office' } else { 'C:\Temp' }
+  if ($op -eq '4') {
+    $log = Get-ChildItem -Path $base -Directory -Filter '*-Office-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($log) { Start-Process explorer.exe "`"$($log.FullName)`""; Write-TT "Aberta: $($log.FullName)" ok } else { Write-TT "Nenhum log encontrado em $base." aviso }
+    return
+  }
   $arq = Get-TTScriptOffice
   if (-not $arq) { return }
-  $base = if ($script:TT_PastaSegura) { Join-Path $TT_Dir 'office' } else { 'C:\Temp' }
   Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Office: removedor aberto ({1})" -f (Get-Date), $arq)
-  Reset-TTTela
   # Sempre o Windows PowerShell 64 bits: o script do Office foi feito e testado nele
-  $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-  & $ps -NoProfile -ExecutionPolicy Bypass -File $arq -Menu -PastaBase $base
+  $ps = "$env:SystemRoot\$(if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'sysnative' } else { 'System32' })\WindowsPowerShell\v1.0\powershell.exe"
+  if ($script:TT_Janela) {
+    $extra = switch ($op) { '1' { '-SomenteVerificar' } '3' { '-SomenteOrfaos' } default { @($(if ($sai -notcontains '1') { '-ManterOffice' }), $(if ($sai -contains '2') { '-RemoverTeams' }), $(if ($sai -contains '3') { '-RemoverOneDrive' })) -join ' ' } }
+    # Com a saida indo para a janela, o Read-Host nao mostra a pergunta: esta funcao entra no lugar dele e marca a linha.
+    # O -match: com o console em UTF-8 chegam tres bytes invisiveis antes da resposta
+    $cmd = "function Read-Host([string]`$Prompt) { Write-Host ('##?##' + `$Prompt.Trim()); if ([Console]::In.ReadLine() -match 'SIM`$') { 'SIM' } }; & '$($arq -replace "'", "''")' $extra -ChamadoPeloMenu -PastaBase '$base'"
+    [void](Invoke-TTPrograma $ps "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd`"" {
+      param($Txt)
+      if ($Txt -match '^=+ (.+?) =+$') { Write-TT $Matches[1] titulo }
+      elseif ($Txt -match '^Reinicie antes de instalar') { $script:TT_PrecisaReiniciar = $true; Write-TT ($Txt.Trim() -replace ' \(opcao 5 do menu\)') aviso }
+      elseif ($Txt -match '^Nao precisa reiniciar') { Write-TT $Txt.Trim() ok }
+      else { Write-TTSeg $Txt.TrimEnd() $(if ($Txt -match '\[P\d+\]|ATENCAO|ERRO|[Ff]alh') { 'aviso' } else { 'texto' }) }
+    })
+  } else {
+    Reset-TTTela
+    & $ps -NoProfile -ExecutionPolicy Bypass -File $arq -Menu -PastaBase $base
+  }
   Write-TT "Log e backup do removedor: $base" dim
 }
 
@@ -1782,7 +1872,7 @@ function Invoke-TTRecomendado {
   if ($dell) { $lista += ', BIOS: nao ligar ao abrir a tampa, carga da bateria Adaptive' }
   Write-TT "Vai aplicar: $lista." dim
   if (-not (Read-TTSimNao 'Aplicar?')) { return }
-  Set-TTPerfilDesempenho
+  if (-not @(Set-TTPerfilDesempenho)[-1]) { return }
   if ($dell) {
     [void](Set-TTBios 'PowerOnLidOpen' 'Disabled')
     if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
@@ -1824,13 +1914,19 @@ function Show-TTMenuBiosLenovo {
     Clear-TTTela; Show-TTCabecalho
     Write-TT 'BIOS Lenovo' titulo
     $tn = $TT_Termico.Lenovo[0]; $tv = Get-TTBiosValor $tn
-    Write-TTSeg '   1  ' $(if ($null -eq $tv) { 'dim' } else { 'destaque' }) -SemQuebra; Write-TTSeg ('Perfil termico na tomada'.PadRight(30)) texto -SemQuebra
-    Write-TTSeg $(if ($null -eq $tv) { 'nao existe neste modelo' } else { $tv }) $(if ($null -eq $tv) { 'dim' } else { 'ciano' })
-    Write-TTSeg '   2  ' destaque -SemQuebra; Write-TTSeg 'Ver ou alterar outra opcao' texto
-    Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
-    if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
-    Write-TTSeg ''
-    $op = Read-TT 'Opcao'
+    if ($script:TT_Janela) {
+      $ops = @(@{ Id = 2; Nome = 'Ver ou alterar outra opcao' })
+      if ($null -ne $tv) { $ops = @(@{ Id = 1; Nome = 'Perfil termico na tomada'; Estado = $tv; Cor = 'ciano' }) + $ops }
+      $op = Read-TTUma '' $ops 'Voltar'
+    } else {
+      Write-TTSeg '   1  ' $(if ($null -eq $tv) { 'dim' } else { 'destaque' }) -SemQuebra; Write-TTSeg ('Perfil termico na tomada'.PadRight(30)) texto -SemQuebra
+      Write-TTSeg $(if ($null -eq $tv) { 'nao existe neste modelo' } else { $tv }) $(if ($null -eq $tv) { 'dim' } else { 'ciano' })
+      Write-TTSeg '   2  ' destaque -SemQuebra; Write-TTSeg 'Ver ou alterar outra opcao' texto
+      Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
+      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+      Write-TTSeg ''
+      $op = Read-TT 'Opcao'
+    }
     switch ($op) {
       '1' {
         if ($null -eq $tv) { break }
@@ -1843,15 +1939,21 @@ function Show-TTMenuBiosLenovo {
   } while ($op -ne '0')
 }
 function Edit-TTLenovoOpcao {
-  $filtro = Read-TT 'Parte do nome (ex.: Thermal, Wake, Boot; Enter = todas)'
-  $lista = @(Get-TTLenovoConfig | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" } | Sort-Object Nome)
-  if ($lista.Count -eq 0) { Write-TT 'Nenhuma opcao encontrada.' aviso; return }
-  for ($i = 0; $i -lt $lista.Count; $i++) {
-    Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra; Write-TTSeg ("{0,-40}" -f $lista[$i].Nome) texto -SemQuebra; Write-TTSeg $lista[$i].Valor ciano
+  if ($script:TT_Janela) {
+    $lista = @(Get-TTLenovoConfig | Sort-Object Nome)
+    $n = Read-TTUma 'Procurar pelo nome (ex.: Thermal, Wake, Boot)' @(for ($i = 0; $i -lt $lista.Count; $i++) { @{ Id = $i + 1; Nome = $lista[$i].Nome; Estado = $lista[$i].Valor; Cor = 'ciano' } }) -Busca -Literal
+    if ($n -eq '0') { return }
+  } else {
+    $filtro = Read-TT 'Parte do nome (ex.: Thermal, Wake, Boot; Enter = todas)'
+    $lista = @(Get-TTLenovoConfig | Where-Object { -not $filtro -or $_.Nome -like "*$filtro*" } | Sort-Object Nome)
+    if ($lista.Count -eq 0) { Write-TT 'Nenhuma opcao encontrada.' aviso; return }
+    for ($i = 0; $i -lt $lista.Count; $i++) {
+      Write-TTSeg ("   {0,3}  " -f ($i + 1)) destaque -SemQuebra; Write-TTSeg ("{0,-40}" -f $lista[$i].Nome) texto -SemQuebra; Write-TTSeg $lista[$i].Valor ciano
+    }
+    $n = Read-TT 'Numero da opcao para alterar (Enter = so ver)'
+    if (-not $n) { return }
+    if ($n -notmatch '^\d{1,9}$' -or [int]$n -lt 1 -or [int]$n -gt $lista.Count) { Write-TT 'Numero invalido.' aviso; return }
   }
-  $n = Read-TT 'Numero da opcao para alterar (Enter = so ver)'
-  if (-not $n) { return }
-  if ($n -notmatch '^\d{1,9}$' -or [int]$n -lt 1 -or [int]$n -gt $lista.Count) { Write-TT 'Numero invalido.' aviso; return }
   $c = $lista[[int]$n - 1]
   $v = Read-TTOpcaoBios $c.Nome @{} $c.Valor
   if (-not $v -or $v -eq $c.Valor) { Write-TT 'Nada alterado.' dim; return }
@@ -1864,7 +1966,7 @@ function Show-TTMenuBios {
   if (-not $m.BiosWmi) {
     if ($m.Marca -in 'Dell','Lenovo') { Write-TT 'Interface WMI da BIOS indisponivel neste equipamento.' aviso }
     else { Write-TT "Ajustes de BIOS ainda nao suportados para $($m.Fabricante)." aviso }
-    Wait-TT   # o item B volta direto ao menu (Volta = $true): sem isso a mensagem some antes de ser lida
+    if (-not $script:TT_Janela) { Wait-TT }   # o item B volta direto ao menu (Volta = $true): sem isso a mensagem some antes de ser lida
     return
   }
   if ($m.Marca -eq 'Lenovo') { Show-TTMenuBiosLenovo; return }
@@ -1878,8 +1980,10 @@ function Show-TTMenuBios {
     $turbo   = Get-TTBiosValor 'TurboMode'
     $shift   = Get-TTBiosValor 'SpeedShift'
     $religar = ($turbo -eq 'Disabled') -or ($shift -eq 'Disabled')
+    $ops = New-Object Collections.Generic.List[object]   # na janela, as linhas com numero viram a lista de escolha
     $linha = {
       param($t, $txt, $v, $cor = 'ciano')
+      if ($script:TT_Janela -and $t -ne ' ') { if ($null -ne $v) { $ops.Add(@{ Id = $t; Nome = $txt; Estado = "$v"; Cor = $cor }) }; return }
       Write-TTSeg ("   {0}  " -f $t) $(if ($t -eq ' ') { 'dim' } else { 'destaque' }) -SemQuebra
       Write-TTSeg $txt.PadRight(30) texto -SemQuebra
       Write-TTSeg $(if ($null -eq $v) { 'nao existe neste modelo' } else { "$v" }) $(if ($null -eq $v) { 'dim' } else { $cor })
@@ -1890,10 +1994,13 @@ function Show-TTMenuBios {
     & $linha ' ' 'Turbo Boost' $turbo $(if ($turbo -eq 'Disabled') { 'aviso' } else { 'ok' })
     & $linha ' ' 'Speed Shift' $shift $(if ($shift -eq 'Disabled') { 'aviso' } else { 'ok' })
     if ($religar) { & $linha '4' 'Religar Turbo e Speed Shift' 'recomendado' aviso }
-    Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
-    if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
-    Write-TTSeg ''
-    $op = Read-TT 'Opcao'
+    if ($script:TT_Janela) { $op = Read-TTUma '' $ops 'Voltar' }
+    else {
+      Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
+      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+      Write-TTSeg ''
+      $op = Read-TT 'Opcao'
+    }
     switch ($op) {
       '1' {
         $v = Read-TTPerfilTermico
@@ -1921,7 +2028,15 @@ function Show-TTMenuBios {
 
 # ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
 # Item: Nome, Detalhe, Padrao (entra com Enter), Risco (amarelo), Estado (texto), Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
-function Read-TTEscolha([array]$Itens, [string]$Dica = '* = recomendado (entra com Enter). Em amarelo: so quando precisar. Escolher um item ja ligado desliga.') {
+function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando precisar. Escolher um item ja ligado desliga.', [string]$Botao = 'Prosseguir') {
+  $tem = [bool]($Itens | Where-Object Padrao)
+  if ($script:TT_Janela) {
+    if ($Dica -like 'Em amarelo*' -and -not ($Itens | Where-Object { $_.Risco -or $_.Ativo })) { $Dica = '' }
+    $n = 0
+    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco } }) $Botao $Dica
+    if ($esc -eq '0') { return }
+    return @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
+  }
   for ($i = 0; $i -lt $Itens.Count; $i++) {
     $a = $Itens[$i]
     Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
@@ -1931,8 +2046,9 @@ function Read-TTEscolha([array]$Itens, [string]$Dica = '* = recomendado (entra c
     Write-TTSeg $a.Detalhe dim
   }
   Write-TTSeg ''
-  Write-TTSeg "  $Dica" dim
-  $esc = Read-TT "Numeros separados por virgula, $(if ($Itens | Where-Object Padrao) { 'Enter = recomendados, ' })0 = cancelar"
+  if ($tem) { Write-TTSeg '  * = recomendado (entra com Enter)' dim }
+  foreach ($d in $Dica) { Write-TTSeg "  $d" dim }
+  $esc = Read-TT "Numeros separados por virgula, $(if ($tem) { 'Enter = recomendados, ' })0 = cancelar"
   if ($esc -eq '0') { return }
   if (-not $esc) { return @($Itens | Where-Object Padrao) }
   $sel = @()
@@ -1950,7 +2066,11 @@ function Invoke-TTItens([array]$Sel, [string]$Area) {
   if (-not (Read-TTSimNao ("Confirmar {0} item(ns)?" -f $Sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   foreach ($a in $Sel) {
     Write-TT $a.Nome titulo
-    try { & $a.Acao $a | Out-Host; $r = 'feito'; Write-TT 'Feito.' ok }   # Out-Host: sem ele a saida dos comandos sumiria no retorno desta funcao
+    try {
+      if ($script:TT_Janela) { & $a.Acao $a | Out-String -Stream | Where-Object { $_.Trim() } | ForEach-Object { Write-TT $_.Trim() dim } }
+      else { & $a.Acao $a | Out-Host }   # Out-Host: sem ele a saida dos comandos sumiria no retorno desta funcao
+      $r = 'feito'; Write-TT 'Feito.' ok
+    }
     catch { $r = "falhou: $($_.Exception.Message.Trim())"; Write-TT $r erro }
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  {1}: {2} -> {3}" -f (Get-Date), $Area, $a.Nome, $r)
   }
@@ -1980,6 +2100,11 @@ function Invoke-TTImpressao {
   }
   if (-not $imp) { Write-TT 'Nenhuma impressora listada (spooler parado?).' aviso }
   $leImp = {
+    if ($script:TT_Janela) {
+      $n = Read-TTUma 'Qual impressora?' @(for ($i = 0; $i -lt $imp.Count; $i++) { @{ Id = $i + 1; Nome = $imp[$i].Name; Estado = $imp[$i].PortName } }) -Literal
+      if ($n -eq '0') { throw 'cancelado pelo tecnico' }
+      return $imp[[int]$n - 1]
+    }
     $n = Read-TT 'Numero da impressora (lista acima)'
     if ($n -match '^\d{1,9}$' -and [int]$n -ge 1 -and [int]$n -le $imp.Count) { $imp[[int]$n - 1] } else { throw 'numero de impressora invalido' }
   }
@@ -2037,7 +2162,7 @@ function Invoke-TTSmb {
         }
         if (-not (& $ligados)) { & $dism '/Disable-Feature' 'SMB1Protocol' } } }   # nenhum filho ligado: tira o pai
   }
-  Write-TT 'Lendo os recursos do Windows (pode levar alguns segundos)...' dim
+  Write-TTEspera 'Lendo os recursos do Windows (pode levar alguns segundos)...'
   $srv = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
   $cli = Get-SmbClientConfiguration -ErrorAction SilentlyContinue
   $sel = Read-TTEscolha @(
@@ -2057,7 +2182,7 @@ function Invoke-TTSmb {
         Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop
         Set-SmbServerConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop } }
   )
-  Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso
+  if ($sel) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
   if (-not (Invoke-TTItens $sel 'SMB')) { return }
   if ($sel | Where-Object Feat) { Write-TT 'Reinicie o computador para o SMBv1 valer.' aviso }
 }
@@ -2065,16 +2190,21 @@ function Invoke-TTSmb {
 # Mudanca de rede com prazo, como a troca de resolucao do Windows: se ela derrubou o acesso remoto,
 # ninguem consegue responder e quem chamou desfaz. Retorna $true so se o tecnico apertar S a tempo.
 function Confirm-TTMudanca([int]$Segundos = 90) {
-  Write-TT "Se o acesso remoto e a internet continuam funcionando, aperte S em ate $Segundos s. Sem resposta, volta ao que era." aviso
-  $fim = (Get-Date).AddSeconds($Segundos); $ult = -1; $ok = $false
-  while (($r = [int][math]::Ceiling(($fim - (Get-Date)).TotalSeconds)) -gt 0) {
-    if ($r -ne $ult) { Write-TTSeg ("`r  Manter? S = manter, N = voltar agora ... {0,3} s " -f $r) destaque -SemQuebra; $ult = $r }
-    $k = try { if ([Console]::KeyAvailable) { [Console]::ReadKey($true).KeyChar } } catch { $null }  # sem teclado (entrada redirecionada): so espera
-    if ("$k" -match '^[sS]$') { $ok = $true; break }
-    if ("$k" -match '^[nN]$') { break }
-    Start-Sleep -Milliseconds 200
+  if ($script:TT_Janela) {
+    Write-TT 'Clique em Sim se a internet e o acesso remoto continuam funcionando. Sem resposta, volta ao que era.' aviso
+    $ok = (Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento 'Manter a mudanca?'; Prazo = $Segundos }) -eq 's'
+  } else {
+    Write-TT "Se o acesso remoto e a internet continuam funcionando, aperte S em ate $Segundos s. Sem resposta, volta ao que era." aviso
+    $fim = (Get-Date).AddSeconds($Segundos); $ult = -1; $ok = $false
+    while (($r = [int][math]::Ceiling(($fim - (Get-Date)).TotalSeconds)) -gt 0) {
+      if ($r -ne $ult) { Write-TTSeg ("`r  Manter? S = manter, N = voltar agora ... {0,3} s " -f $r) destaque -SemQuebra; $ult = $r }
+      $k = try { if ([Console]::KeyAvailable) { [Console]::ReadKey($true).KeyChar } } catch { $null }  # sem teclado (entrada redirecionada): so espera
+      if ("$k" -match '^[sS]$') { $ok = $true; break }
+      if ("$k" -match '^[nN]$') { break }
+      Start-Sleep -Milliseconds 200
+    }
+    Write-TTSeg ''
   }
-  Write-TTSeg ''
   Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Mudanca de rede {1}" -f (Get-Date), $(if ($ok) { 'confirmada' } else { 'sem confirmacao: desfeita' }))
   $ok
 }
@@ -2139,14 +2269,43 @@ function Invoke-TTRede {
   if (Invoke-TTItens $sel 'Rede') { Test-TTRede }
 }
 
-# Comando demorado direto na janela, com a barra de progresso dele (o sfc escreve UTF-16: passando pelo PowerShell sai ilegivel).
+# Programa de console com a saida indo para a janela, linha por linha ($Linha recebe cada uma). Linha que comeca com ##?## e
+# uma pergunta: Sim na janela responde SIM. Devolve o codigo de saida.
+function Invoke-TTPrograma([string]$Exe, [string]$Argumentos, [scriptblock]$Linha, [Text.Encoding]$Cod) {
+  if (-not $Cod) { $Cod = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) }
+  $i = New-Object Diagnostics.ProcessStartInfo $Exe, $Argumentos
+  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true
+  $i.StandardOutputEncoding = $Cod; $i.StandardErrorEncoding = $Cod
+  $p = [Diagnostics.Process]::Start($i)
+  $canais = @(foreach ($s in $p.StandardOutput, $p.StandardError) { $b = New-Object char[] 4096; @{ Fonte = $s; Buf = $b; Ler = $s.ReadAsync($b, 0, 4096); Resto = '' } })
+  while ($canais) {
+    $n = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($canais | ForEach-Object { $_.Ler }), 300)
+    if ($n -lt 0) { if ($p.HasExited) { break }; continue }   # terminou, mas um programa que ele abriu ainda segura a saida
+    $c = $canais[$n]; $q = $c.Ler.Result
+    if ($q) { $partes = @([regex]::Split($c.Resto + [string]::new($c.Buf, 0, $q), '\r\n|\n|\r(?=[^\n])')); $c.Resto = $partes[-1] }
+    else { $partes = @($c.Resto, ''); $c.Resto = ''; $canais = @($canais | Where-Object { $_.Fonte -ne $c.Fonte }) }
+    foreach ($t in $partes[0..($partes.Count - 2)] | Select-Object -First ($partes.Count - 1)) {
+      if ($t -match '^##\?##(.*)') { $p.StandardInput.WriteLine($(if ($Matches[1] -match 'SIM' -and (Read-TTSimNao 'Continuar? O que vai sair esta acima.')) { 'SIM' } else { '' })) }
+      else { & $Linha $t }
+    }
+    if ($q) { $c.Ler = $c.Fonte.ReadAsync($c.Buf, 0, 4096) }
+  }
+  $p.WaitForExit(); $p.ExitCode
+}
+# Comando demorado com o progresso dele na tela (o sfc escreve UTF-16: passando pelo PowerShell sai ilegivel).
 function Invoke-TTNaTela([string]$Exe, [string]$Argumentos) {
+  if ($script:TT_Janela) {
+    return Invoke-TTPrograma $Exe $Argumentos {
+      param($Txt)
+      if ($Txt -match '(\d+)([.,]\d+)?\s?%') { $script:TT_Janela.Fila.Enqueue(@{ T = 'pct'; Valor = $Matches[1] }) } elseif ($Txt.Trim()) { Write-TT $Txt.Trim() dim }
+    } $(if ($Exe -match 'sfc\.exe$') { [Text.Encoding]::Unicode })
+  }
   (Start-Process -FilePath $Exe -ArgumentList $Argumentos -NoNewWindow -Wait -PassThru).ExitCode
 }
 function Invoke-TTReparo {
   Write-TT 'Reparo do Windows' titulo
   $sel = Read-TTEscolha @(
-    [pscustomobject]@{ Nome = 'Reparar arquivos do sistema'; Detalhe = 'DISM + SFC; leva de 10 a 30 min, nao feche a janela'; Padrao = $true
+    [pscustomobject]@{ Nome = 'Reparar arquivos do sistema'; Detalhe = 'DISM + SFC; leva de 10 a 30 min, nao feche o TecnoTools'; Padrao = $true
       Acao = { param($a)
         $cod = Invoke-TTNaTela "$env:SystemRoot\System32\Dism.exe" '/Online /Cleanup-Image /RestoreHealth'
         if ($cod) { Write-TT "DISM terminou com codigo $cod (sem internet o reparo pode falhar). Seguindo com o SFC." aviso }
@@ -2251,8 +2410,7 @@ function Invoke-TTInicializacao {
   Write-TT 'Programas que iniciam com o Windows' titulo
   $itens = @(Get-TTInicializacao | Sort-Object @{ e = { -not $_.Padrao } }, @{ e = { -not $_.Ativo } }, Nome)
   if (-not $itens) { Write-TT 'Nada inicia com o Windows (alem do proprio sistema).' ok; return }
-  Write-TT 'Desligar nao desinstala: o programa continua abrindo normalmente pelo menu Iniciar.' dim
-  $sel = Read-TTEscolha $itens
+  $sel = Read-TTEscolha $itens @('Desligar nao desinstala: o programa continua abrindo normalmente pelo menu Iniciar.', 'Escolher um item ja desligado liga de novo.')
   if (Invoke-TTItens $sel 'Inicializacao') { Write-TT 'Vale a partir do proximo login.' dim }
 }
 
@@ -2289,30 +2447,30 @@ function Get-TTItensMenu {
   $biosNota = if (-not $m.BiosWmi) { 'indisponivel' } else { '' }
   @(
     @{ Secao = 'DIAGNOSTICO' }
-    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Janela = $true; Acao = { Show-TTEstado } }
+    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Usado = $true; Acao = { Show-TTEstado } }
     @{ Tecla = '2'; Texto = 'Diagnostico completo + relatorio HTML'; Acao = { Invoke-TTDiagnostico } }
     @{ Tecla = '3'; Texto = 'Teste de estresse da CPU'; Acao = { Invoke-TTEstresse } }
     @{ Tecla = '4'; Texto = 'Relatorio de bateria do Windows'; Nota = $(if (-not $m.Portatil) { 'sem bateria' }); Acao = { New-TTRelatorioBateria } }
     @{ Tecla = 'E'; Texto = 'Tela azul (BSOD): ultimas falhas e o driver provavel'; Acao = { Invoke-TTTelaAzul } }
     @{ Secao = 'OTIMIZACAO' }
-    @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { Set-TTPerfilDesempenho } }
+    @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { [void](Set-TTPerfilDesempenho) } }
     @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
     @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
     @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
     @{ Secao = 'LIMPEZA E APPS' }
-    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Janela = $true; Acao = { Invoke-TTLimpeza } }
+    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Usado = $true; Acao = { Invoke-TTLimpeza } }
     @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
     @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
     @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
-    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Janela = $true; Acao = { Invoke-TTPrivacidade } }
+    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Usado = $true; Acao = { Invoke-TTPrivacidade } }
     @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
     @{ Secao = 'CHAMADOS DO DIA A DIA' }
     @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
     @{ Tecla = 'S'; Texto = 'SMB: v1 (cliente/servidor), v2/v3, convidado, assinatura'; Acao = { Invoke-TTSmb } }
     @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
-    @{ Tecla = 'W'; Texto = 'Reparo do Windows (DISM/SFC) e Windows Update travado'; Acao = { Invoke-TTReparo } }
+    @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
-    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Janela = $true; Acao = { Show-TTDadosChamado } }
+    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
     @{ Tecla = 'F'; Texto = 'Ferramentas: CrystalDiskInfo, Autoruns, IP Scanner, WinDirStat...'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
@@ -2324,6 +2482,7 @@ function Get-TTItensMenu {
 }
 
 function Show-TTCabecalho {
+  if ($script:TT_Janela) { return }   # a janela ja mostra isso
   $m = $script:TT_Maq
   Write-TTSeg ''
   Write-TTSeg '  TECNO' destaque -SemQuebra; Write-TTSeg 'TOOLS' ciano -SemQuebra; Write-TTSeg "  v$TT_Versao" dim
@@ -2352,17 +2511,17 @@ function Show-TTMenu([array]$Itens) {
 # ---------- janela (abre primeiro; do menu de texto, opcao J; beta) ----------
 # A janela so desenha, em outra thread. Quem trabalha continua sendo este PowerShell, com as mesmas funcoes do menu: por
 # isso ela nao trava durante uma tarefa. Conversam por filas: Fila (o que mostrar), Pedidos (opcao clicada) e Respostas.
-# Opcao com Janela = $true tem tela propria; as outras rodam no menu de texto e a janela espera.
+# Toda opcao do menu roda dentro dela: as perguntas passam por Read-TTSimNao, Read-TTUma, Read-TTMarcados e Read-TTCampo.
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
-  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\bquem esta\b', ('quem est' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada')
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
     param($m)
     $n = $TT_Acentos[$m.Value.ToLower()]
-    if (-not $n) { $m.Value } elseif ([char]::IsUpper($m.Value[0])) { $n.Substring(0, 1).ToUpper() + $n.Substring(1) } else { $n }
+    if (-not $n -or $m.Value -cin 'Audio', 'Video') { $m.Value } elseif ([char]::IsUpper($m.Value[0])) { $n.Substring(0, 1).ToUpper() + $n.Substring(1) } else { $n }
   })
 }
 # Com a primeira letra maiuscula, menos em nomes como 'v1'
@@ -2384,7 +2543,7 @@ function Get-TTSecoesJanela {
       if ($it.Secao) { $n = $nomes[$it.Secao]; if (-not $n) { $n = 'BIOS e padroes' }; $sec.Add(@{ Nome = ConvertTo-TTAcento $n; Itens = New-Object Collections.Generic.List[object] }) }
     } elseif ($it.Tecla -notin '0', 'J') {
       $t = Split-TTTexto $it.Texto
-      $sec[$sec.Count - 1].Itens.Add(@{ Tecla = $it.Tecla; Nome = $t[0]; Detalhe = $t[1]; Nota = ConvertTo-TTAcento "$($it.Nota)"; Janela = [bool]$it.Janela })
+      $sec[$sec.Count - 1].Itens.Add(@{ Id = $it.Tecla; Nome = $t[0]; Detalhe = "$($t[1]) $(if ($it.Nota) { ConvertTo-TTAcento "($($it.Nota))" })".Trim(); Usado = [bool]$it.Usado })
     }
   }
   $sec.ToArray()
@@ -2404,20 +2563,35 @@ function Get-TTDadosJanela {
 # Pergunta para a janela e espera. Janela fechada = '0' (cancelar).
 function Read-TTResposta([hashtable]$Pergunta) {
   $j = $script:TT_Janela; $j.Fila.Enqueue($Pergunta); $r = $null
-  while (-not $j.Respostas.TryTake([ref]$r, 300)) { if ($j.Fechou) { return '0' } }
+  $lim = if ($Pergunta.Prazo) { (Get-Date).AddSeconds($Pergunta.Prazo + 15) }   # quem conta o prazo e a janela; isto e se ela travar
+  while (-not $j.Respostas.TryTake([ref]$r, 300)) { if ($j.Fechou -or ($lim -and (Get-Date) -gt $lim)) { return '0' } }
   $r
 }
-# Lista com caixas de marcar. Item: Id, Nome, Detalhe, Estado, Cor (do estado), Marcado, Risco. Devolve '1,3,D', como quem digita no menu, ou '0'.
-function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @()) {
-  $l = @(foreach ($i in $Itens) {
-    @{ Id = "$($i.Id)"; Nome = ConvertTo-TTAcento $i.Nome; Detalhe = ConvertTo-TTFrase $i.Detalhe; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
-  })
-  Read-TTResposta @{ T = 'lista'; Itens = $l; Botao = $Botao; Notas = ConvertTo-TTAcento ($Notas -join "`n") }
+# Itens das listas: Id, Nome, Detalhe, Estado, Cor (do estado), Marcado, Risco. $Literal = o nome vem da maquina: nao mexe nele.
+function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
+  foreach ($i in $Itens) {
+    @{ Id = "$($i.Id)"; Nome = $(if ($Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
+      Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
+  }
+}
+# Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
+function Read-TTUma([string]$Pergunta, [array]$Itens, [string]$Voltar = 'Cancelar', [switch]$Busca, [switch]$Literal) {
+  Read-TTResposta @{ T = 'escolha'; Pergunta = ConvertTo-TTAcento $Pergunta; Itens = @(ConvertTo-TTItensJanela $Itens $Literal); Voltar = $Voltar; Busca = [bool]$Busca }
+}
+# Campo para digitar. Devolve o texto (ou SecureString, com -Senha); $null se cancelar.
+function Read-TTCampo([string]$Pergunta, [string]$Padrao, [switch]$Senha) {
+  $r = Read-TTResposta @{ T = 'campo'; Pergunta = ConvertTo-TTAcento $Pergunta; Padrao = $Padrao; Senha = [bool]$Senha }
+  if ($r -is [securestring]) { $r } elseif ($r -ne '0') { $r.Substring(1) }
+}
+# Lista com caixas de marcar. Devolve '1,3,D', como quem digita no menu, ou '0'.
+function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @(), [switch]$Busca, [switch]$Literal) {
+  Read-TTResposta @{ T = 'lista'; Itens = @(ConvertTo-TTItensJanela $Itens $Literal); Botao = $Botao; Notas = ConvertTo-TTAcento ($Notas -join "`n")
+    Busca = [bool]$Busca; Pergunta = $(if ($Busca) { 'Procurar pelo nome' }) }
 }
 
 $TT_JanelaXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TecnoTools" Width="900" Height="600" MinWidth="700" MinHeight="440" WindowStartupLocation="CenterScreen"
+        Title="TecnoTools" Width="940" Height="680" MinWidth="700" MinHeight="460" WindowStartupLocation="CenterScreen"
         Background="#080F1A" Foreground="#D5DBE3" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
     <Style x:Key="Botao" TargetType="Button">
@@ -2457,6 +2631,23 @@ $TT_JanelaXaml = @'
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="Background" Value="#111C31"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
+    <Style x:Key="Etiqueta" TargetType="Button">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FontSize" Value="12.5"/><Setter Property="Margin" Value="0,0,6,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="#17264A" BorderBrush="#2A3A5C" BorderThickness="1" CornerRadius="4" Padding="9,3"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#9AD2EC"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Link" TargetType="Button">
+      <Setter Property="Foreground" Value="#9AD2EC"/><Setter Property="FontSize" Value="12"/><Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+      </Style.Triggers>
+    </Style>
     <Style TargetType="ListBoxItem">
       <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -2480,11 +2671,11 @@ $TT_JanelaXaml = @'
     <DockPanel Background="#0C1524">
       <TextBlock DockPanel.Dock="Top" Margin="18,18,12,14" FontSize="18" FontWeight="SemiBold"><Run Foreground="#6D8DFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
       <TextBlock x:Name="Versao" DockPanel.Dock="Bottom" Margin="18,8,12,14" FontSize="12" Foreground="#8A94A3"/>
-      <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Foreground="#8A94A3" FontSize="12" HorizontalAlignment="Left" Margin="18,10,12,0" FocusVisualStyle="{x:Null}">
-        <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border>
-          <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
-        </ControlTemplate></Button.Template></Button>
-      <TextBlock x:Name="Aviso" DockPanel.Dock="Bottom" Margin="18,8,12,0" FontSize="12" Foreground="#E3B341" TextWrapping="Wrap" Visibility="Collapsed"/>
+      <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Style="{StaticResource Link}" Margin="18,10,12,0"/>
+      <StackPanel x:Name="Aviso" DockPanel.Dock="Bottom" Margin="18,8,12,0" Visibility="Collapsed">
+        <TextBlock Text="Reinicie o computador para concluir as mudan&#231;as." FontSize="12" Foreground="#E3B341" TextWrapping="Wrap"/>
+        <Button x:Name="Reiniciar" Content="Reiniciar agora" Style="{StaticResource Link}" Margin="0,4,0,0"/>
+      </StackPanel>
       <ListBox x:Name="Menu"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
     </DockPanel>
     <Grid Grid.Column="1" Margin="24,18,24,18">
@@ -2509,11 +2700,24 @@ $TT_JanelaXaml = @'
           <Button x:Name="Secundario" DockPanel.Dock="Right" Style="{StaticResource Botao}"/>
           <TextBlock x:Name="Estado" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#8A94A3" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
+        <DockPanel x:Name="PagMarcados" DockPanel.Dock="Bottom" Margin="0,12,0,0" Visibility="Collapsed">
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+            <Button x:Name="Desmarcar" DockPanel.Dock="Right" Content="Desmarcar todos" Style="{StaticResource Link}"/>
+            <TextBlock Text="Selecionados" FontSize="12.5" Foreground="#8A94A3"/>
+          </DockPanel>
+          <ScrollViewer MaxHeight="66" VerticalScrollBarVisibility="Auto"><WrapPanel x:Name="Marcados"/></ScrollViewer>
+        </DockPanel>
         <Grid>
-          <ScrollViewer x:Name="PagLista" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-            <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#8A94A3" Margin="0,12,8,0"/></StackPanel>
-          </ScrollViewer>
+          <Grid.RowDefinitions><RowDefinition x:Name="LinhaSaida"/><RowDefinition x:Name="LinhaLista" Height="Auto"/></Grid.RowDefinitions>
           <RichTextBox x:Name="Saida" IsReadOnly="True" Background="#0C1524" Foreground="#D5DBE3" BorderThickness="0" Padding="8" FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto"/>
+          <DockPanel x:Name="PagLista" Grid.Row="1" Visibility="Collapsed">
+            <TextBlock x:Name="Pergunta" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,8,0,8"/>
+            <TextBox x:Name="Campo" DockPanel.Dock="Top" Background="#0C1524" Foreground="#FFFFFF" CaretBrush="#FFFFFF" BorderBrush="#2A3A5C" Padding="8,6" Margin="0,0,0,8"/>
+            <PasswordBox x:Name="Senha" DockPanel.Dock="Top" Background="#0C1524" Foreground="#FFFFFF" CaretBrush="#FFFFFF" BorderBrush="#2A3A5C" Padding="8,6" Margin="0,0,0,8"/>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#8A94A3" Margin="0,12,8,0"/></StackPanel>
+            </ScrollViewer>
+          </DockPanel>
         </Grid>
       </DockPanel>
     </Grid>
@@ -2527,50 +2731,72 @@ $TT_JanelaCodigo = {
     $t = New-Object Windows.Controls.TextBlock
     $t.Text = $Txt; $t.Foreground = $pincel[$Tom]; $t.FontSize = $Tam; $t.TextWrapping = 'Wrap'; $t
   }
-  # Nome + detalhe a esquerda e uma nota a direita: o mesmo desenho para opcoes e para itens de marcar
-  function Conteudo($Nome, $Detalhe, $Nota, $TomNota, $TomDetalhe = 'dim') {
+  # Numero ou letra, nome + detalhe, e o estado a direita: o mesmo desenho para opcoes e para itens de marcar
+  function Conteudo($X, [string]$Tecla) {
     $d = New-Object Windows.Controls.DockPanel
-    if ($Nota) { $n = Texto $Nota $TomNota 12.5; $n.VerticalAlignment = 'Center'; $n.Margin = '12,0,0,0'; [Windows.Controls.DockPanel]::SetDock($n, 'Right'); [void]$d.Children.Add($n) }
-    $p = New-Object Windows.Controls.StackPanel; [void]$p.Children.Add((Texto $Nome))
-    if ($Detalhe) { [void]$p.Children.Add((Texto $Detalhe $TomDetalhe 12.5)) }
+    if ($Tecla) { $k = Texto $Tecla ciano; $k.Width = 26; $k.VerticalAlignment = 'Center'; [void]$d.Children.Add($k) }
+    if ($X.Estado) { $n = Texto $X.Estado $X.Cor 12.5; $n.VerticalAlignment = 'Center'; $n.Margin = '12,0,0,0'; [Windows.Controls.DockPanel]::SetDock($n, 'Right'); [void]$d.Children.Add($n) }
+    $p = New-Object Windows.Controls.StackPanel; $p.VerticalAlignment = 'Center'; [void]$p.Children.Add((Texto $X.Nome))
+    if ($X.Detalhe) { [void]$p.Children.Add((Texto $X.Detalhe $(if ($X.Risco) { 'aviso' } else { 'dim' }) 12.5)) }
     [void]$d.Children.Add($p); $d
   }
-  function Opcao($O) {
-    $b = New-Object Windows.Controls.Button; $b.Style = $w.FindResource('Linha'); $b.Tag = $O.Tecla
-    $b.Content = Conteudo $O.Nome $(if ($O.Nota) { "$($O.Detalhe) ($($O.Nota))".Trim() } else { $O.Detalhe })
-    [Windows.Automation.AutomationProperties]::SetName($b, $O.Nome)
-    $b.Add_Click({ if (-not $st.Ocupado) { $st.Ocupado = $true; $Elo.Pedidos.Add($this.Tag) } })
-    $b
+  function Peca([string]$Tipo, [string]$Estilo, $Marca, $Dentro, [string]$Nome) {
+    $b = New-Object "Windows.Controls.$Tipo"; $b.Style = $w.FindResource($Estilo); $b.Tag = $Marca; $b.Content = $Dentro
+    [Windows.Automation.AutomationProperties]::SetName($b, $Nome); $b
   }
-  function Pagina([string]$Nome) { foreach ($n in 'PagInicio', 'PagOpcoes', 'PagTarefa') { $c[$n].Visibility = $(if ($n -eq $Nome) { 'Visible' } else { 'Collapsed' }) } }
-  function Area([string]$Nome) { foreach ($n in 'PagLista', 'Saida') { $c[$n].Visibility = $(if ($n -eq $Nome) { 'Visible' } else { 'Collapsed' }) } }
-  # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem.
+  function Mostra([string]$Nome, $Sim) { $c[$Nome].Visibility = $(if ($Sim) { 'Visible' } else { 'Collapsed' }) }
+  function Pagina([string]$Nome) { foreach ($n in 'PagInicio', 'PagOpcoes', 'PagTarefa') { Mostra $n ($n -eq $Nome) } }
+  # Com uma lista na tela, o que a opcao ja escreveu fica em cima dela, com altura limitada
+  function Area([bool]$Lista) {
+    Mostra PagLista $Lista; Mostra Saida (-not $Lista -or $st.Linhas)
+    $c.LinhaSaida.Height = $(if ($Lista) { 'Auto' } else { '*' }); $c.LinhaLista.Height = $(if ($Lista) { '*' } else { 'Auto' })
+    $c.Saida.MaxHeight = $(if ($Lista) { 215 } else { [double]::PositiveInfinity })
+    if (-not $Lista) { Mostra PagMarcados $false }
+  }
+  # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem; vazio = trabalhando.
   function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
-    $st.Espera = $Espera; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
-    foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; $b.Visibility = $(if ($x[1]) { 'Visible' } else { 'Collapsed' }) }
-    $c.Menu.IsEnabled = [bool]$Espera
+    $st.Espera = $Espera; $st.Prazo = $null; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
+    foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; Mostra $x[0] $x[1] }
+    $c.Principal.IsDefault = $Espera -ne 'pergunta'   # Enter nunca confirma um Sim sem querer
+    $c.Menu.IsEnabled = $Espera -in 'lista', 'escolha', 'campo', 'continua', 'fim'
   }
-  function Trabalhando { $st.Inicio = Get-Date; $st.Pct = ''; Barra 'Trabalhando...' dim '' '' '' }
-  # Respondeu: a contagem recomeca e o PowerShell do menu segue
-  function Responder([string]$R) { Trabalhando; $Elo.Respostas.Add($R) }
+  function Trabalhando([string]$Txt = 'Trabalhando') { $st.Inicio = Get-Date; $st.Pct = ''; $st.Fazendo = $Txt; Barra "$Txt..." dim '' '' '' }
+  # Respondeu: a contagem recomeca e o PowerShell segue
+  function Responder($R) { Area $false; Trabalhando; $Elo.Respostas.Add($R) }
+  function Cancelar { if ($st.Espera -ne 'pergunta') { $st.Cancelou = $true }; Responder '0' }
+  function Abrir([string]$Tecla) { if (-not $st.Ocupado) { $st.Ocupado = $true; $Elo.Pedidos.Add($Tecla) } }
   function Secao {
-    if ($st.Espera -in 'lista', 'pergunta') { Responder '0' }
-    if ($st.Ocupado -and -not $st.Espera) { $st.Saiu = $true }
+    if ($st.Espera -in 'lista', 'escolha', 'campo', 'continua') { $st.Ir = $true; Cancelar; return }   # sai da opcao; a pagina abre quando ela terminar
+    if ($st.Ocupado) { return }
     $i = $c.Menu.SelectedIndex
     if ($i -le 0) { Pagina PagInicio; return }
     $x = $Elo.Secoes[$i - 1]; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
-    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Opcao $o)) }
+    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id) $o.Nome)) }
     Pagina PagOpcoes
   }
   # O Windows pode abrir a janela atras do terminal; ligar e desligar o Topmost traz para a frente
   function Frente { $w.WindowState = 'Normal'; $w.Topmost = $true; [void]$w.Activate(); $w.Topmost = $false }
+  function NomeDe($X) { [Windows.Automation.AutomationProperties]::GetName($X) }
+  # Os marcados aparecem embaixo, e um clique ali desmarca
   function Contar {
-    $n = @($c.Lista.Children | Where-Object IsChecked).Count
+    if ($st.Quieto) { return }
+    $ms = @($c.Lista.Children | Where-Object IsChecked); $n = $ms.Count
     $c.Principal.IsEnabled = $n -gt 0; $c.Principal.Content = $(if ($n) { "$($st.Botao) ($n)" } else { $st.Botao })
+    $c.Marcados.Children.Clear(); Mostra Desmarcar $n
+    if (-not $n) { $t = Texto 'Nada marcado' dim 12.5; $t.Margin = '0,4'; [void]$c.Marcados.Children.Add($t) }
+    foreach ($m in $ms) { $s = NomeDe $m; [void]$c.Marcados.Children.Add((Peca Button Etiqueta $m "$s  $([char]0xD7)" "Tirar $s")) }
+  }
+  function Montar($m) {
+    $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $c.Pergunta.Text = $m.Pergunta; $st.Inicio = $null; $st.Cancelou = $false
+    Mostra Pergunta $m.Pergunta; Mostra Campo ($m.Busca -or ($m.T -eq 'campo' -and -not $m.Senha)); Mostra Senha $m.Senha; Mostra PagMarcados ($m.T -eq 'lista')
+    $st.Espera = ''; $c.Campo.Text = $m.Padrao; Area $true
   }
   function Paragrafo { $p = New-Object Windows.Documents.Paragraph; $p.Margin = '0'; $c.Saida.Document.Blocks.Add($p); $st.Par = $p; $p }
   function Trecho([string]$Txt, [string]$Tom) { $r = New-Object Windows.Documents.Run $Txt; $r.Foreground = $pincel[$Tom]; $r }
+  function Limpa { $c.Saida.Document.Blocks.Clear(); $st.Par = $null; $st.Linhas = 0 }
+  function Escreveu([string]$Tom) { $st.Linhas++; if ($Tom -ne 'dim') { $st.Cancelou = $false } }
   function Tratar($m) {
+    if ($st.Ir -and $m.T -in 'lista', 'escolha', 'campo', 'continua') { $Elo.Respostas.Add('0'); return }
     switch ($m.T) {
       'dados' {
         foreach ($x in $m.Linhas) {
@@ -2578,10 +2804,16 @@ $TT_JanelaCodigo = {
           foreach ($t in (Texto $x.Rotulo dim), (Texto $x.Valor)) { $t.Margin = '0,3'; [Windows.Controls.Grid]::SetRow($t, $l); [Windows.Controls.Grid]::SetColumn($t, $k); [void]$g.Children.Add($t); $k = 1 }
         }
       }
-      'inicio' { $st.Ocupado = $true; $st.Saiu = $false; $c.TituloTarefa.Text = $m.Titulo; $c.Saida.Document.Blocks.Clear(); $st.Par = $null; Area Saida; Trabalhando; Pagina PagTarefa }
+      'inicio' { $st.Ocupado = $true; $st.Ir = $false; $st.Cancelou = $false; $c.TituloTarefa.Text = $m.Titulo; Limpa; Area $false; Trabalhando; Pagina PagTarefa }
+      'limpa' { Limpa }
+      'estado' { $st.Fazendo = $m.Texto; if (-not $st.Espera) { $c.Estado.Text = "$($m.Texto)..." } }
+      'parar' { $i = $st.Inicio; Barra $c.Estado.Text dim 'Parar' '' 'parar'; $st.Inicio = $i }
       'seg' {
         if (-not $st.Par) { [void](Paragrafo) }
-        $st.Par.Inlines.Add((Trecho $m.Texto $m.Cor)); if ($m.Quebra) { $st.Par = $null }
+        $t = $m.Texto
+        if ($t.StartsWith("`r")) { $st.Par.Inlines.Clear(); $t = $t.TrimStart("`r") }   # linha que se atualiza no lugar
+        $st.Par.Inlines.Add((Trecho $t $m.Cor)); if ($m.Quebra) { $st.Par = $null }
+        if ($t.Trim()) { Escreveu $m.Cor }
       }
       'pct' { $st.Pct = " ($($m.Valor)%)" }
       'linha' {
@@ -2591,33 +2823,40 @@ $TT_JanelaCodigo = {
         else {
           $s = @{ ok = 'OK  '; aviso = '!   '; erro = 'X   ' }[$m.Tipo]
           if ($s) { $p.Inlines.Add((Trecho $s $m.Tipo)) }
-          $p.Inlines.Add((Trecho $m.Texto $(if ($m.Tipo -eq 'ok') { 'texto' } else { $m.Tipo })))
+          $p.Inlines.Add((Trecho $m.Texto $(if ($m.Tipo -eq 'ok') { 'texto' } else { $m.Tipo }))); Escreveu $m.Tipo
         }
       }
       'lista' {
-        $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $st.Botao = $m.Botao
-        foreach ($x in $m.Itens) {
-          $k = New-Object Windows.Controls.CheckBox; $k.Style = $w.FindResource('Marca'); $k.Tag = $x.Id; $k.IsChecked = $x.Marcado
-          $k.Content = Conteudo $x.Nome $x.Detalhe $x.Estado $x.Cor $(if ($x.Risco) { 'aviso' } else { 'dim' })
-          [Windows.Automation.AutomationProperties]::SetName($k, $x.Nome)
-          $k.Add_Checked({ Contar }); $k.Add_Unchecked({ Contar }); [void]$c.Lista.Children.Add($k)
-        }
-        $st.Inicio = $null; Area PagLista; Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
+        Montar $m; $st.Botao = $m.Botao
+        foreach ($x in $m.Itens) { $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k) }
+        Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
+        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]$c.Lista.Children[0].Focus() }
       }
-      'pergunta' { $st.Inicio = $null; Area Saida; Barra $m.Texto aviso 'Cancelar' 'Continuar' 'pergunta'; [void]$c.Secundario.Focus() }
+      'escolha' {
+        Montar $m
+        foreach ($x in $m.Itens) { [void]$c.Lista.Children.Add((Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome)) }
+        Barra '' dim $m.Voltar '' 'escolha'
+        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]$c.Lista.Children[0].Focus() }
+      }
+      'campo' {
+        Montar $m; Barra '' dim 'Cancelar' 'OK' 'campo'
+        if ($m.Senha) { $c.Senha.Clear(); [void]$c.Senha.Focus() } else { $c.Campo.SelectAll(); [void]$c.Campo.Focus() }
+      }
+      'pergunta' {
+        $st.Inicio = $null; $st.Cancelou = $false; Area $false; Barra $m.Texto aviso $Elo.Nao 'Sim' 'pergunta'; $st.Texto = $m.Texto
+        if ($m.Prazo) { $st.Prazo = (Get-Date).AddSeconds($m.Prazo) }
+        [void]$c.Secundario.Focus()
+      }
+      'continua' {
+        if ($st.Cancelou) { $Elo.Respostas.Add('0'); return }
+        $st.Inicio = $null; Barra '' dim '' 'Continuar' 'continua'; [void]$c.Principal.Focus()
+      }
       'fim' {
         $s = $(if ($st.Inicio) { [int]((Get-Date) - $st.Inicio).TotalSeconds } else { 0 })
-        $st.Ocupado = $false; $st.Inicio = $null; Barra $(if ($s) { "Terminou em $s s" } else { 'Terminou' }) dim 'Copiar texto' 'Voltar' 'fim'
-        if (-not $st.Saiu -and $c.Saida.Document.Blocks.Count -eq 0) { Secao }
-      }
-      'texto' {
-        $st.Ocupado = $true; $st.Saiu = $false; $c.TituloTarefa.Text = $m.Titulo; $c.Saida.Document.Blocks.Clear(); Area Saida; Pagina PagTarefa
-        $p = Paragrafo; $st.Par = $null; $p.Inlines.Add((Trecho 'Aberta no menu de texto, na janela do PowerShell. Termine por ali para voltar.' texto))
-        $st.Inicio = $null; Barra '' dim '' '' ''; $w.WindowState = 'Minimized'
-      }
-      'volta' {
-        $st.Ocupado = $false; Barra '' dim '' '' 'fim'; Secao; Frente
-        if ($m.Aviso) { $c.Aviso.Text = $m.Aviso; $c.Aviso.Visibility = 'Visible' }
+        $sai = $st.Ir -or $st.Cancelou -or -not $st.Linhas   # saiu sem fazer nada: volta direto para as opcoes
+        $st.Ocupado = $false; $st.Ir = $false; $st.Inicio = $null; Barra $(if ($s) { "Terminou em $s s" } else { 'Terminou' }) dim 'Copiar texto' 'Voltar' 'fim'
+        Mostra Aviso $m.Reiniciar
+        if ($sai) { Secao } else { [void]$c.Principal.Focus() }
       }
     }
   }
@@ -2626,33 +2865,70 @@ $TT_JanelaCodigo = {
     $w = [Windows.Markup.XamlReader]::Parse($Elo.Xaml)
     $c = @{}; foreach ($n in [regex]::Matches($Elo.Xaml, 'x:Name="([A-Z]\w+)"')) { $n = $n.Groups[1].Value; $c[$n] = $w.FindName($n) }
     $pincel = @{}; foreach ($k in $Elo.Cores.Keys) { $pincel[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($Elo.Cores[$k])); $pincel[$k].Freeze() }
-    $st = @{ Ocupado = $false; Espera = 'fim'; Saiu = $false; Inicio = $null; Par = $null; Botao = ''; Pct = '' }
+    $st = @{ Ocupado = $false; Espera = 'fim'; Ir = $false; Cancelou = $false; Linhas = 0; Inicio = $null; Prazo = $null; Texto = ''; Fazendo = ''; Par = $null; Botao = ''; Pct = ''; Quieto = $false; Calado = [datetime]::MinValue }
     $c.Saida.Document.PagePadding = '0'
     $w.Height = [math]::Min($w.Height, [Windows.SystemParameters]::WorkArea.Height); $w.Width = [math]::Min($w.Width, [Windows.SystemParameters]::WorkArea.Width)   # tela pequena
     $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
     foreach ($n in @($Elo.Inicio) + @($Elo.Secoes | ForEach-Object { $_.Nome })) { [void]$c.Menu.Items.Add($n) }
-    foreach ($o in $Elo.Secoes | ForEach-Object { $_.Itens } | Where-Object { $_.Janela }) { [void]$c.Usados.Children.Add((Opcao $o)) }
+    $todas = @($Elo.Secoes | ForEach-Object { $_.Itens })
+    foreach ($o in $todas | Where-Object { $_.Usado }) { [void]$c.Usados.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id) $o.Nome)) }
     $c.Menu.SelectedIndex = 0
     $c.Menu.Add_SelectionChanged({ Secao })
     $c.Menu.Add_PreviewMouseLeftButtonUp({ if ($c.PagTarefa.Visibility -eq 'Visible') { Secao } })   # clicar no grupo ja marcado tambem volta
+    $clique = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+    foreach ($n in 'Usados', 'Opcoes') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
+    $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($st.Espera -eq 'escolha') { Responder $e.Source.Tag } })
+    $c.Marcados.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $e.Source.Tag.IsChecked = $false })
+    foreach ($n in 'Checked', 'Unchecked') { $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::"${n}Event", [Windows.RoutedEventHandler]{ Contar }) }
+    $c.Desmarcar.Add_Click({ $st.Quieto = $true; foreach ($x in $c.Lista.Children) { $x.IsChecked = $false }; $st.Quieto = $false; Contar })
+    $c.Campo.Add_TextChanged({
+      if ($st.Espera -notin 'lista', 'escolha') { return }
+      $comp = [Globalization.CultureInfo]::InvariantCulture.CompareInfo; $q = $c.Campo.Text.Trim(); $n = 0
+      foreach ($x in $c.Lista.Children) {
+        $v = -not $q -or $comp.IndexOf((NomeDe $x), $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -ge 0
+        $x.Visibility = $(if ($v) { 'Visible' } else { 'Collapsed' }); $n += [int]$v
+      }
+      $c.Estado.Text = $(if ($n) { '' } else { 'Nada com esse nome.' })
+    })
     $c.Principal.Add_Click({
       switch ($st.Espera) {
-        'lista' { $r = @($c.Lista.Children | Where-Object IsChecked | ForEach-Object Tag) -join ','; Area Saida; Responder $r }
+        'lista' { Responder (@($c.Lista.Children | Where-Object IsChecked | ForEach-Object Tag) -join ',') }
+        'campo' { if ($c.Senha.Visibility -eq 'Visible') { $x = $c.Senha.SecurePassword; $c.Senha.Clear(); Responder $x } else { Responder "=$($c.Campo.Text.Trim())" } }
         'pergunta' { Responder 's' }
+        'continua' { Responder '1' }
         'fim' { Secao }
       }
     })
     $c.Secundario.Add_Click({
-      if ($st.Espera -ne 'fim') { Secao; return }
+      if ($st.Espera -eq 'parar') { $Elo.Parar = $true; Barra 'Parando...' dim '' '' ''; $st.Inicio = $null; return }
+      if ($st.Espera -ne 'fim') { Cancelar; return }
       $d = $c.Saida.Document
       try { [Windows.Clipboard]::SetText((New-Object Windows.Documents.TextRange $d.ContentStart, $d.ContentEnd).Text); $c.Estado.Text = 'Texto copiado' } catch { $c.Estado.Text = 'Nada copiado. Tente de novo.' }
     })
     $c.IrTexto.Add_Click({ $Elo.Texto = $true; $w.Close() })
-    $w.Add_KeyDown({ param($o, $e) if ($e.Key -eq 'Escape' -and $st.Espera -and $c.PagTarefa.Visibility -eq 'Visible') { Secao } })
+    $c.Reiniciar.Add_Click({ Abrir 'reiniciar' })
+    # Teclado: S/N nas perguntas, o numero ou a letra da linha nas escolhas e nas opcoes, Esc para voltar
+    $w.Add_PreviewKeyDown({ param($o, $e)
+      if ($e.IsRepeat) { return }
+      if ($e.Key -eq 'Escape') {
+        if ($c.PagTarefa.Visibility -ne 'Visible' -or $st.Espera -in '', 'parar') { return }
+        $e.Handled = $true
+        switch ($st.Espera) { 'fim' { Secao } 'continua' { Responder '1' } default { Cancelar } }
+        return
+      }
+      $foco = [Windows.Input.Keyboard]::FocusedElement
+      if ($foco -is [Windows.Controls.TextBox] -or $foco -is [Windows.Controls.PasswordBox] -or ([int][Windows.Input.Keyboard]::Modifiers -band 11)) { return }   # 11 = Alt, Ctrl ou Windows
+      $t = "$($e.Key)" -replace '^(D|NumPad)(?=\d$)'
+      if ($t -notmatch '^[A-Z0-9]$') { return }
+      $e.Handled = $true
+      if ($st.Espera -eq 'pergunta') { if ($t -eq 'S') { Responder 's' } elseif ($t -eq 'N') { Responder '0' } }
+      elseif ($st.Espera -eq 'escolha') { if ($t -eq '0') { Cancelar } elseif (@($c.Lista.Children | Where-Object { "$($_.Tag)" -eq $t })) { Responder $t } }
+      elseif (-not $st.Ocupado -and $todas.Id -contains $t) { Abrir $t }
+    })
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
     $w.Add_Closing({ param($o, $e)
       if ($Elo.Encerrar) { return }
-      if ($st.Ocupado -and -not $st.Espera) { $e.Cancel = $true; $Elo.Texto = $false; $c.Estado.Text = 'Espere a tarefa terminar para fechar.' }
+      if ($st.Ocupado -and $st.Espera -in '', 'parar') { $e.Cancel = $true; $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para fechar.' }
     })
     $tempo = New-Object Windows.Threading.DispatcherTimer; $tempo.Interval = [TimeSpan]::FromMilliseconds(120)
     $tempo.Add_Tick({
@@ -2660,14 +2936,42 @@ $TT_JanelaCodigo = {
       $m = $null; $n = 0
       while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
       if ($n) { $c.Saida.ScrollToEnd() }
-      if ($st.Inicio) { $q = [int]((Get-Date) - $st.Inicio).TotalSeconds; if ($q -ge 2) { $c.Estado.Text = $(if ($q -lt 60) { "Trabalhando... $q s$($st.Pct)" } else { "Trabalhando... $([math]::Floor($q / 60)) min $($q % 60) s$($st.Pct)" }) } }
+      if ($st.Prazo) {
+        $q = [math]::Ceiling(($st.Prazo - (Get-Date)).TotalSeconds)
+        if ($q -le 0) { Responder '0' } else { $c.Estado.Text = "$($st.Texto) ($q s)" }
+      } elseif ($st.Inicio -and (Get-Date) -gt $st.Calado) {
+        $q = [int]((Get-Date) - $st.Inicio).TotalSeconds
+        if ($q -ge 2) { $c.Estado.Text = "$($st.Fazendo)... $(if ($q -ge 60) { "$([math]::Floor($q / 60)) min " })$($q % 60) s$($st.Pct)" }
+      }
     })
-    $w.Add_ContentRendered({ Frente })
+    $w.Add_ContentRendered({ Frente; $Elo.Aberta = $true })
     $tempo.Start()
     [void]$w.ShowDialog()
     $tempo.Stop()
   } catch { $Elo.Erro = "$($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber) da janela)" }
   finally { $Elo.Fechou = $true }
+}
+
+# Uma tela so: com a janela aberta, o terminal some e volta no fim. Com outras abas nele (coisas do tecnico), so minimiza.
+# Terminal que nao da para reconhecer (VS Code, acesso remoto) fica como esta.
+function Hide-TTTerminal {
+  try {
+    if (-not ('TT.Tela' -as [type])) {
+      Add-Type -Namespace TT -Name Tela -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);'
+    }
+    $h = [TT.Tela]::GetAncestor([TT.Tela]::GetConsoleWindow(), 3); $s = New-Object Text.StringBuilder 100
+    [void][TT.Tela]::GetClassName($h, $s, 100); $abas = 1
+    if ("$s" -eq 'CASCADIA_HOSTING_WINDOW_CLASS') {
+      Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+      $A = [Windows.Automation.AutomationElement]
+      $abas = $A::FromHandle($h).FindAll('Descendants', (New-Object Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([Windows.Automation.ControlType]::TabItem))).Count
+    } elseif ("$s" -ne 'ConsoleWindowClass') { return }
+    [void][TT.Tela]::ShowWindow($h, $(if ($abas -eq 1) { 0 } else { 6 }))   # 0 = esconde, 6 = minimiza
+    @{ Janela = $h; Volta = $(if ($abas -eq 1) { 5 } else { 9 }) }
+  } catch { Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Terminal nao escondido: {1}" -f (Get-Date), $_.Exception.Message) }
 }
 
 # Uma opcao do menu, com rede de seguranca: um erro inesperado volta ao menu em vez de fechar o TecnoTools.
@@ -2686,36 +2990,31 @@ function Start-TTJanela {
   $fila = 'Collections.Concurrent.BlockingCollection[object]'
   $j = [hashtable]::Synchronized(@{
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
-    Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Inicio = ConvertTo-TTAcento 'Inicio'
+    Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Inicio = ConvertTo-TTAcento 'Inicio'; Nao = ConvertTo-TTAcento 'Nao'
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = @{ texto = '#D5DBE3'; dim = '#8A94A3'; ok = '#3FB950'; aviso = '#E3B341'; erro = '#F85149'; azul = '#6D8DFF'; ciano = '#9AD2EC'; destaque = '#6D8DFF' }
-    Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null
+    Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null
   })
   $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
   $rs.SessionStateProxy.SetVariable('Elo', $j)
   $ps = [powershell]::Create(); $ps.Runspace = $rs; [void]$ps.AddScript($TT_JanelaCodigo.ToString())
-  $fim = $ps.BeginInvoke()
-  $aviso = 'TecnoTools aberto em janela. Deixe este PowerShell aberto: e ele que faz o trabalho.'
+  $fim = $ps.BeginInvoke(); $term = $null; $visto = $false
   try {
-    Write-TT $aviso dim
+    Write-TT 'TecnoTools aberto em janela. Este PowerShell faz o trabalho e volta quando ela fechar.' dim
     $j.Fila.Enqueue(@{ T = 'dados'; Linhas = @(Get-TTDadosJanela) })
     while (-not $fim.IsCompleted) {
+      if ($j.Aberta -and -not $visto) { $visto = $true; $term = Hide-TTTerminal }   # so depois de a janela aparecer: se ela falhar, o terminal esta la
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
-      $it = Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1
-      $nome = (Split-TTTexto $it.Texto)[0]
-      if ($it.Janela) {
-        $j.Fila.Enqueue(@{ T = 'inicio'; Titulo = $nome }); $script:TT_Janela = $j
-        try { Invoke-TTOpcao $it } finally { $script:TT_Janela = $null; $j.Fila.Enqueue(@{ T = 'fim' }) }
-      } else {
-        $j.Fila.Enqueue(@{ T = 'texto'; Titulo = $nome })
-        try { Clear-TTTela; Show-TTCabecalho; Write-TTSeg ''; Invoke-TTOpcao $it } finally { $j.Fila.Enqueue(@{ T = 'volta'; Aviso = $(if ($script:TT_PrecisaReiniciar) { ConvertTo-TTAcento 'Reinicie para as mudancas de BIOS valerem.' }) }) }
-        Clear-TTTela; Write-TT $aviso dim
-      }
+      $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao 'Reiniciar agora? Salve tudo antes.') { Restart-Computer -Force } } } }
+            else { Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1 }
+      $j.Parar = $false; $j.Fila.Enqueue(@{ T = 'inicio'; Titulo = (Split-TTTexto $it.Texto)[0] }); $script:TT_Janela = $j
+      try { Invoke-TTOpcao $it } finally { $script:TT_Janela = $null; $j.Fila.Enqueue(@{ T = 'fim'; Reiniciar = [bool]$script:TT_PrecisaReiniciar }) }
     }
   } finally {
     $script:TT_Janela = $null
-    if (-not $fim.IsCompleted) { $j.Encerrar = $true; [void]$fim.AsyncWaitHandle.WaitOne(5000) }   # Ctrl+C no menu de texto fecha a janela
+    if (-not $fim.IsCompleted) { $j.Encerrar = $true; [void]$fim.AsyncWaitHandle.WaitOne(5000) }   # Ctrl+C no terminal fecha a janela
+    if ($term) { [void][TT.Tela]::ShowWindow($term.Janela, $term.Volta) }
     foreach ($e in @($ps.Streams.Error) | Select-Object -First 5) { Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Janela: {1} (linha {2})" -f (Get-Date), $e.Exception.Message, $e.InvocationInfo.ScriptLineNumber) }
     $ps.Dispose(); $rs.Dispose()
   }
@@ -2753,7 +3052,8 @@ function Start-TecnoTools {
       }
     } while ($op -ne '0' -and -not $script:TT_Sair)
     Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
-    if ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
+    if ($script:TT_PrecisaReiniciar -and $script:TT_Sair) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }   # a janela ja tem o botao de reiniciar
+    elseif ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
   } finally {
     Set-TTSelecao $true
     Reset-TTTela

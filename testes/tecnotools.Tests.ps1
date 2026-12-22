@@ -398,7 +398,7 @@ Describe 'Janela (opcao J)' {
     }
     It 'tem todas as opcoes do menu, uma vez cada, menos Sair e a propria janela' {
         $menu = @(Get-TTItensMenu | Where-Object { $_.Tecla -and $_.Tecla -notin '0', 'J' } | ForEach-Object Tecla)
-        $jan = @(Get-TTSecoesJanela | ForEach-Object { $_.Itens } | ForEach-Object { $_.Tecla })
+        $jan = @(Get-TTSecoesJanela | ForEach-Object { $_.Itens } | ForEach-Object { $_.Id })
         $jan -join ' ' | Should Be ($menu -join ' ')
     }
     It 'poe acento nas palavras, mas nunca em caminho, e nao muda o alinhamento' {
@@ -451,6 +451,73 @@ Describe 'Janela (opcao J)' {
             $script:aplicados.Count | Should Be 0
             Janela '2,5', 's'; Invoke-TTPrivacidade
             $script:aplicados -join ',' | Should Be (@(Get-TTItensPrivacidade)[1, 4].Id -join ',')
+        }
+        It 'escolha, campo e lista: devolvem o que foi marcado ou digitado, e nada se cancelar' {
+            Janela '2', '0', '=abc', '=', '0'
+            Read-TTUma 'Qual?' @(@{ Id = 1; Nome = 'a' }, @{ Id = 2; Nome = 'b' }) | Should Be '2'
+            Read-TTUma 'Qual?' @(@{ Id = 1; Nome = 'a' }) | Should Be '0'
+            Read-TTCampo 'Valor' | Should Be 'abc'
+            Read-TTCampo 'Valor' | Should Be ''
+            ($null -eq (Read-TTCampo 'Valor')) | Should Be $true
+            $itens = foreach ($n in 'a', 'b', 'c') { [pscustomobject]@{ Nome = $n; Detalhe = ''; Padrao = $n -eq 'a' } }
+            Janela '1,3', '0'
+            @(Read-TTEscolha $itens).Nome -join ',' | Should Be 'a,c'
+            @(Read-TTEscolha $itens).Count | Should Be 0
+            $m = $null; [void]$script:TT_Janela.Fila.TryDequeue([ref]$m)
+            @($m.Itens | Where-Object { $_.Marcado }).Count | Should Be 1
+            $m.Notas | Should BeNullOrEmpty   # sem item de risco nem ligado, a dica do amarelo nao aparece
+        }
+        It 'cancelar no meio nao muda nada (apps, desinstalar, tampa, perfil, recomendado)' {
+            $script:fez = @()
+            Mock Get-TTAppsFabrica { foreach ($n in 'a', 'b') { [pscustomobject]@{ Nome = $n; Versao = '1'; Tipo = 'Programa'; Categoria = 'remover'; Motivo = 'x'; Padrao = $true; Usuario = $false; Desinstalar = 'x.exe' } } }
+            Mock Remove-TTApp { $script:fez += "app $($App.Nome)"; $true }
+            Mock New-TTPontoRestauracao { }
+            Mock Invoke-PowerCfg { $script:fez += "powercfg $args" }
+            Mock Set-TTBios { $script:fez += "bios $Nome"; $true }
+            Mock Get-TTBiosValor { 'UltraPerformance' }
+            Mock Get-TTAtributoBios { [pscustomobject]@{ CurrentValue = 'UltraPerformance'; PossibleValue = @('Optimized', 'UltraPerformance') } }
+            Mock Add-TTLog { }
+            $script:TT_Maq = [pscustomobject]@{ Marca = 'Dell'; Equipamento = 'Teste'; Portatil = $true; BiosWmi = $true }
+            Janela '0'; Invoke-TTAppsFabrica
+            Janela '1,2', '0'; Invoke-TTAppsFabrica
+            Janela '0'; Invoke-TTDesinstalar
+            Janela '1', '0'; Invoke-TTDesinstalar
+            Janela '0'; Set-TTAcaoTampa
+            Janela '1', '0'; Set-TTAcaoTampa
+            Janela '0'; Set-TTPerfilDesempenho | Should Be $false
+            Janela '1', '0'; Set-TTPerfilDesempenho | Should Be $false
+            Janela 's', '0'; Invoke-TTRecomendado
+            $script:fez -join '; ' | Should BeNullOrEmpty
+            Janela '2', 's'; Invoke-TTAppsFabrica
+            $script:fez -join '; ' | Should Be 'app b'
+        }
+        It 'mudanca de rede: so o Sim mantem; Nao ou prazo vencido desfazem' {
+            Mock Add-TTLog { }
+            Janela 's', '0'
+            Confirm-TTMudanca 5 | Should Be $true
+            Confirm-TTMudanca 5 | Should Be $false
+        }
+        It 'programa por tras da janela: cada linha, o codigo de saida e a pergunta do SIM' {
+            $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            $cmd = '-NoProfile -Command "Write-Host um; Write-Host ''##?##Digite SIM''; Write-Host (''leu '' + ([Console]::In.ReadLine() -match ''SIM$'')); exit 7"'
+            $script:lidas = @()
+            Janela 's'; Invoke-TTPrograma $ps $cmd { param($t) $script:lidas += $t } | Should Be 7
+            Janela '0'; [void](Invoke-TTPrograma $ps $cmd { param($t) $script:lidas += $t })
+            ($script:lidas | Where-Object { $_ }) -join '|' | Should Be 'um|leu True|um|leu False'
+        }
+        It 'nenhuma opcao faz pergunta no terminal quando esta na janela' {
+            $a = [Management.Automation.Language.Parser]::ParseFile($arquivo, [ref]$null, [ref]$null)
+            $ruins = foreach ($c in $a.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Read-TT' }, $true)) {
+                $ok = $false; $p = $c.Parent
+                while ($p -and $p -isnot [Management.Automation.Language.FunctionDefinitionAst]) {
+                    if ($p -is [Management.Automation.Language.IfStatementAst] -and "$($p.Clauses[0].Item1)" -match 'TT_Janela') { $ok = $true }
+                    $p = $p.Parent
+                }
+                # ou a funcao ja saiu antes, quando esta na janela
+                $antes = $p.Extent.Text.Substring(0, $c.Extent.StartOffset - $p.Extent.StartOffset)
+                if (-not $ok -and $p.Name -ne 'Start-TecnoTools' -and $antes -notmatch '(?s)if \(\$script:TT_Janela\) \{.*?\breturn\b') { "$($p.Name) linha $($c.Extent.StartLineNumber)" }
+            }
+            $ruins -join '; ' | Should BeNullOrEmpty
         }
     }
     Context 'ao abrir o TecnoTools' {

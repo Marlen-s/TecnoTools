@@ -115,6 +115,25 @@ Describe 'Test-PodeRemoverProdutoInstaller (proteção do Access/ACE)' {
     }
 }
 
+Describe 'Get-MotivoReinicio (só pede para reiniciar quando faz diferença)' {
+    # Fila real de um notebook logo depois de o Office se atualizar
+    $comum = '*1\??\C:\Program Files\Common Files\microsoft shared\ClickToRun\Updates\16.0.20625.20262', '*1\??\C:\Program Files\Common Files\microsoft shared\ClickToRun\Updates',
+             '*2\??\C:\WINDOWS\fonts\OFFSYM.TTF', '*1\??\C:\Windows\System32\spool\V4Dirs\4AE9F0BB\94766af2.BUD', '*1\??\C:\Windows\SystemTemp\984f5ed3.tmp', ''
+    It 'fontes, temporários e drivers na fila não pedem reinício' {
+        Get-MotivoReinicio $comum $false $false | Should BeNullOrEmpty
+        Get-MotivoReinicio $null $false $false | Should BeNullOrEmpty
+    }
+    It 'arquivo do Office na fila pede (o Windows apagaria o do Office novo)' {
+        foreach ($a in 'C:\Program Files\Microsoft Office\root\Office16\msoshext.dll', 'C:\Program Files (x86)\Microsoft Office\Office16\GROOVEEX.DLL', 'C:\Program Files\Microsoft Office 15\root\x.dll',
+                       'C:\Program Files\Common Files\Microsoft Shared\ClickToRun\OfficeClickToRun.exe', 'C:\Program Files\Common Files\microsoft shared\OFFICE16\MSO.DLL') {
+            @(Get-MotivoReinicio ($comum + "\??\$a") $false $false).Count | Should Be 1
+        }
+    }
+    It 'atualização do Windows e serviço preso também pedem' {
+        @(Get-MotivoReinicio $null $true $true).Count | Should Be 2
+    }
+}
+
 Describe 'Get-ExeDoDesinstalador / Get-CodigoMsiDoComando' {
     It 'lê o executável entre aspas' {
         Get-ExeDoDesinstalador '"C:\Program Files\Common Files\Microsoft Shared\ClickToRun\OfficeClickToRun.exe" scenario=install productstoremove=ProPlus2019Retail.16_pt-br_x-none' |
