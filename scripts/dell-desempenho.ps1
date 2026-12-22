@@ -34,6 +34,8 @@ param(
   [switch]$SomenteLer,
   [ValidateSet('Optimized','Cool','Quiet','UltraPerformance')]
   [string]$PerfilTermico = 'Optimized',
+  # Em MHz (2 GHz = 2000; 0 = sem limite). "2" viraria 2 MHz e deixaria o notebook se arrastando na bateria
+  [ValidateScript({ $_ -eq 0 -or ($_ -ge 800 -and $_ -le 9999) })]
   [int]$LimiteBateriaMHz = 2000,
   [switch]$ManterLigarAoAbrirTampa,
   [switch]$ManterHibernacao,

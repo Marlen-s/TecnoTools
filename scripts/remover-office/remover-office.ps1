@@ -80,7 +80,7 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
-$VersaoScript  = '2026-12-19'
+$VersaoScript  = '2026-12-22'
 $CaminhoScript = $PSCommandPath
 
 $OfficeAppId  = '0ff1ce15-a989-479d-af46-f275c6370663'
@@ -248,6 +248,17 @@ function Test-ChaveComValores([string]$Caminho) {
         if ($k.ValueCount) { return $true }
     }
     return $false
+}
+
+function Get-ProgramasRegistro([string[]]$Raizes = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                                                     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall')) {
+    # Programas de "Programas e Recursos", valor por valor. No Windows PowerShell 5.1, um único valor gravado errado por um
+    # instalador faz o Get-ItemProperty abortar a lista inteira (e o script junto), mesmo com SilentlyContinue.
+    foreach ($k in @(Get-ChildItem -LiteralPath $Raizes -ErrorAction SilentlyContinue)) {
+        $p = [ordered]@{ PSPath = $k.PSPath; PSChildName = $k.PSChildName }
+        foreach ($n in 'DisplayName', 'SystemComponent', 'UninstallString') { $p[$n] = $k.GetValue($n) }
+        [pscustomobject]$p
+    }
 }
 
 function Get-ArgsRemocao([bool]$Office, [bool]$Teams, [bool]$OneDrive) {
@@ -516,12 +527,8 @@ function Remover-Valor([string]$Chave, [string]$Nome) {
 
 function Get-EntradasOffice {
     # Entradas visíveis em "Programas e Recursos" que pertencem ao Office
-    $chaves = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    )
     # Access Runtime / Access Database Engine ficam de fora: sistemas (ERP) usam e eles nunca são desinstalados
-    Get-ItemProperty -Path $chaves -ErrorAction SilentlyContinue | Where-Object {
+    Get-ProgramasRegistro | Where-Object {
         $_.SystemComponent -ne 1 -and $_.DisplayName -notmatch $NomesProtegidos -and $_.PSChildName -notmatch '^Office1[2-6]\.ACCESSRT$' -and (
             $_.UninstallString -match 'OfficeClickToRun\.exe' -or
             $_.UninstallString -match 'Office Setup Controller\\setup\.exe' -or
@@ -807,9 +814,7 @@ function Remove-ProdutosInstaller([object[]]$Produtos, [switch]$SoOrfaos) {
 
 function Get-EntradasDesinstalacaoOrfas {
     # Entradas do Office em Aplicativos (visíveis ou ocultas) cujo desinstalador não existe mais
-    $raizes = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    foreach ($e in @(Get-ItemProperty -Path $raizes -ErrorAction SilentlyContinue)) {
+    foreach ($e in @(Get-ProgramasRegistro)) {
         if ($e.PSChildName -match '0000000FF1CE\}$') { continue }   # produtos do Windows Installer: tratados à parte
         $ehOffice = ($e.UninstallString -match 'OfficeClickToRun\.exe|Office Setup Controller') -or
                     ($e.DisplayName -match '^Microsoft (Office|365|Visio|Project)\b') -or
@@ -880,8 +885,7 @@ function Remove-Servico([string]$Nome) {
 # Teams e OneDrive: ficam, a não ser que sejam marcados (-RemoverTeams / -RemoverOneDrive)
 # --------------------------------------------------------------------------------------------------
 function Get-EntradasAppsExtras {
-    Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-                           'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    Get-ProgramasRegistro |
         Where-Object { Get-ClasseAppExtra $_.DisplayName } |
         ForEach-Object { $_ | Add-Member -NotePropertyName Classe -NotePropertyValue (Get-ClasseAppExtra $_.DisplayName) -PassThru -Force }
 }
@@ -1097,6 +1101,9 @@ foreach ($p in $perfis) {
                 $HivesCarregadas.Add($tmp)
                 # para restaurar um .reg desse usuário: reg load HKU\$tmp "<pasta>\NTUSER.DAT" antes do reg import
                 Add-Content -Path (Join-Path $PastaTrabalho 'perfis-carregados.txt') -Value "HKU\$tmp = $(Split-Path $p.LocalPath -Leaf) ($($p.SID)) - $dat"
+            } else {
+                Write-Host "  [FALHA]    Registro do usuario $(Split-Path $p.LocalPath -Leaf) nao abriu: as licencas do Office dele NAO foram verificadas nem limpas. Reinicie e rode de novo." -ForegroundColor Red
+                $script:Pendencias++
             }
         }
     }
@@ -1258,7 +1265,7 @@ try {
     # --- Sobras de ativadores fora do Office (P19): só mostra, porque os nomes variam e é fácil apagar algo legítimo
     $padraoAtivador = 'kmspico|autokms|autopico|kms[_ -]?(vl|emu|tool|auto)|office ?toolkit|activat(or|ion-renewal)'
     $achadosAtivador = @()
-    $achadosAtivador += @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    $achadosAtivador += @(Get-ProgramasRegistro |
                           Where-Object { $_.DisplayName -match $padraoAtivador } | ForEach-Object { "Aplicativos: $($_.DisplayName)" })
     $achadosAtivador += @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
                               $_.TaskName -notlike 'Activation-*' -and ($_.TaskName -match $padraoAtivador -or (($_.Actions | ForEach-Object { $_.Execute }) -join ' ') -match $padraoAtivador)
@@ -1407,6 +1414,7 @@ try {
         Write-Etapa "2. Backup em $PastaTrabalho"
 
         & reg.exe export 'HKLM\SOFTWARE\Microsoft\Office' (Join-Path $PastaTrabalho 'HKLM_Office.reg') /y 2>&1 | Out-Null
+        & reg.exe export 'HKLM\SOFTWARE\WOW6432Node\Microsoft\Office' (Join-Path $PastaTrabalho 'HKLM_Office_32bits.reg') /y 2>&1 | Out-Null
 
         $listaPst = @()
         foreach ($u in $PerfisInfo) {

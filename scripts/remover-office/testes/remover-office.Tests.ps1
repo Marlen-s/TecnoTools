@@ -207,6 +207,21 @@ Describe 'Teams e OneDrive (opcionais)' {
             Test-ChaveComValores "$k\NaoExiste" | Should Be $false
         } finally { Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    It 'um valor gravado errado por um instalador não derruba a lista de programas (Get-ItemProperty aborta no 5.1)' {
+        if (-not ('TTOffTeste.Reg' -as [type])) {
+            Add-Type -Namespace TTOffTeste -Name Reg -MemberDefinition '[DllImport("advapi32.dll", CharSet=CharSet.Unicode)] public static extern int RegSetValueEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle h, string nome, int res, int tipo, byte[] dado, int tam);'
+        }
+        $hkcu = [Microsoft.Win32.Registry]::CurrentUser
+        try {
+            foreach ($n in 'A', 'B', 'C') {
+                $c = $hkcu.CreateSubKey("Software\TecnoTools-Teste-Office\$n"); $c.SetValue('DisplayName', "App $n")
+                if ($n -eq 'B') { [TTOffTeste.Reg]::RegSetValueEx($c.Handle, 'NoModify', 0, 4, [byte[]](1, 0, 0, 0, 0, 0, 0, 0), 8) | Should Be 0 }   # REG_DWORD de 8 bytes
+                $c.Close()
+            }
+            $r = @(Get-ProgramasRegistro 'HKCU:\Software\TecnoTools-Teste-Office')
+            ($r | ForEach-Object { "$($_.PSChildName)=$($_.DisplayName)" }) -join ' ' | Should Be 'A=App A B=App B C=App C'
+        } finally { $hkcu.DeleteSubKeyTree('Software\TecnoTools-Teste-Office', $false) }
+    }
     It 'linha do menu mostra MANTER ou REMOVER' {
         Format-LinhaMarcacao 'T' 'Teams' $false | Should Be '[T] Teams ......... MANTER'
         Format-LinhaMarcacao 'O' 'OneDrive' $true | Should Be '[O] OneDrive ...... REMOVER'

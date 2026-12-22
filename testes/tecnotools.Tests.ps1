@@ -1,5 +1,6 @@
 # Testes do tecnotools.ps1: o proprio arquivo, o catalogo de apps, os comandos de desinstalacao, a leitura da BIOS
-# (com o WMI simulado) e o relatorio HTML. Nada aqui mexe na maquina e nao precisa de administrador.
+# (com o WMI simulado) e o relatorio HTML. Nao precisa de administrador nem muda a maquina: so cria e apaga uma pasta
+# temporaria e a chave HKCU:\Software\TecnoTools-Teste.
 # Rodar no Windows PowerShell 5.1 (Pester 3.4, que ja vem no Windows), na pasta do repositorio:
 #   powershell -NoProfile -Command "Invoke-Pester -Script .\testes\tecnotools.Tests.ps1"
 
@@ -50,7 +51,8 @@ Describe 'Arquivo tecnotools.ps1' {
 Describe 'Catalogo de apps de fabrica (a primeira regra que bate decide)' {
     It 'nunca remove driver, audio, seguranca e ferramentas de TI' {
         foreach ($n in 'Waves MaxxAudio Service Application', 'Realtek Audio Driver', 'AppUp.IntelArcSoftware', 'AppUp.ThunderboltControlCenter',
-                       'Dell Command | Configure', 'Dell Peripheral Manager', 'Dell Encryption', 'Lenovo Hotkeys', 'Intel(R) Chipset Device Software') {
+                       'Dell Command | Configure', 'Dell Peripheral Manager', 'Dell Encryption', 'Lenovo Hotkeys', 'Intel(R) Chipset Device Software',
+                       'ELAN Touchpad 15.8', 'Intel(R) Graphics Driver') {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> nunca"
         }
     }
@@ -72,7 +74,7 @@ Describe 'Catalogo de apps de fabrica (a primeira regra que bate decide)' {
     }
     It 'apps da Store so casam pelo nome exato, e programas comuns ficam fora' {
         foreach ($n in 'Microsoft.BingNewsExtra', 'Microsoft.XboxIdentityProvider', 'Microsoft.WindowsCalculator', 'Google Chrome', 'Zoom Workplace',
-                       'Microsoft 365 Apps for business - pt-br', '7-Zip 24.08 (x64)') {
+                       'Microsoft 365 Apps for business - pt-br', '7-Zip 24.08 (x64)', 'IntelliJ IDEA 2026.1', 'Driver Booster 12', 'Freelancer Desktop App') {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> "
         }
     }
@@ -90,6 +92,126 @@ Describe 'Comando de desinstalacao' {
     }
     It 'sem desinstalador registrado nao devolve comando' {
         Get-TTComandoRemocao ([pscustomobject]@{ Desinstalar = '' }) | Should BeNullOrEmpty
+    }
+}
+
+Describe 'Lista de programas instalados' {
+    It 'um valor gravado errado por um instalador nao derruba a lista (Get-ItemProperty aborta no 5.1)' {
+        if (-not ('TTTeste.Reg' -as [type])) {
+            Add-Type -Namespace TTTeste -Name Reg -MemberDefinition '[DllImport("advapi32.dll", CharSet=CharSet.Unicode)] public static extern int RegSetValueEx(Microsoft.Win32.SafeHandles.SafeRegistryHandle h, string nome, int res, int tipo, byte[] dado, int tam);'
+        }
+        $hkcu = [Microsoft.Win32.Registry]::CurrentUser
+        try {
+            foreach ($n in 'A', 'B', 'C') {
+                $k = $hkcu.CreateSubKey("Software\TecnoTools-Teste\$n"); $k.SetValue('DisplayName', "App $n"); $k.SetValue('UninstallString', "$n.exe")
+                if ($n -eq 'B') { [TTTeste.Reg]::RegSetValueEx($k.Handle, 'NoModify', 0, 4, [byte[]](1, 0, 0, 0, 0, 0, 0, 0), 8) | Should Be 0 }   # REG_DWORD de 8 bytes
+                $k.Close()
+            }
+            $r = @(Get-TTProgramasRegistro 'HKCU:\Software\TecnoTools-Teste')
+            ($r | ForEach-Object { "$($_.DisplayName)=$($_.UninstallString)" }) -join ' ' | Should Be 'App A=A.exe App B=B.exe App C=C.exe'
+            Test-Path -LiteralPath $r[0].PSPath | Should Be $true
+        } finally { $hkcu.DeleteSubKeyTree('Software\TecnoTools-Teste', $false) }
+    }
+    It 'le os programas desta maquina' {
+        @(Get-TTProgramasRegistro | Where-Object { $_.DisplayName }).Count | Should BeGreaterThan 0
+    }
+}
+
+Describe 'Limpeza de disco' {
+    Mock Write-TT {}
+    It 'apaga o conteudo, mas nunca o destino de um atalho (juncao)' {
+        $d = Join-Path ([IO.Path]::GetTempPath()) "tt-teste-$PID"
+        try {
+            foreach ($p in 'pessoal', 'temp\pasta') { New-Item "$d\$p" -ItemType Directory -Force | Out-Null }
+            'dado' | Set-Content "$d\pessoal\importante.txt"; 'lixo' | Set-Content "$d\temp\lixo.txt"; 'lixo' | Set-Content "$d\temp\pasta\lixo2.txt"
+            cmd.exe /c mklink /J "$d\temp\link" "$d\pessoal" | Out-Null
+            cmd.exe /c mklink /J "$d\temp2" "$d\pessoal" | Out-Null   # a propria pasta Temp trocada por um atalho
+            Remove-TTConteudo @("$d\temp", "$d\temp2")
+            Test-Path "$d\pessoal\importante.txt" | Should Be $true
+            @(Get-ChildItem "$d\temp" -Force).Count | Should Be 0
+        } finally {
+            foreach ($l in "$d\temp\link", "$d\temp2") { if ([IO.Directory]::Exists($l)) { [IO.Directory]::Delete($l, $false) } }
+            [IO.Directory]::Delete($d, $true)
+        }
+    }
+}
+
+Describe 'Usuario logado e maquina' {
+    It 'ajuste de usuario vai para quem esta logado, nao para a conta de administrador do PowerShell' {
+        $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Mock Get-TTSidsLogados { 'S-1-5-18' }
+        Get-TTRaizUsuario | Should Be 'Registry::HKEY_USERS\S-1-5-18'
+        Mock Get-TTSidsLogados { $eu }
+        Get-TTRaizUsuario | Should Be 'HKCU:'
+        Mock Get-TTSidsLogados { }
+        Get-TTRaizUsuario | Should Be 'HKCU:'
+    }
+    It 'com dock ou gabinete duplo, a serie e so a do computador' {
+        Mock Get-CimInstance { }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_ComputerSystem' } { [pscustomobject]@{ Manufacturer = 'HP'; Model = 'ProBook' } }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_BIOS' } { [pscustomobject]@{ SerialNumber = 'NOTE123 ' } }
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_SystemEnclosure' } {
+            [pscustomobject]@{ ChassisTypes = @(12); SerialNumber = 'DOCK999' }; [pscustomobject]@{ ChassisTypes = @(10); SerialNumber = 'NOTE123' } }
+        $m = Get-TTMaquina
+        "$($m.Serie)|$($m.Portatil)|$($m.Marca)" | Should Be 'NOTE123|True|HP'
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_BIOS' } { [pscustomobject]@{ SerialNumber = ' ' } }
+        (Get-TTMaquina).Serie | Should Be 'DOCK999'
+    }
+}
+
+Describe 'Menus e perguntas' {
+    Mock Write-TT {}
+    Mock Write-TTSeg {}
+    Mock Add-TTLog {}
+    It 'a saida de um comando nao se mistura com o retorno (o DISM e o SFC sumiam da tela)' {
+        Mock Read-TTSimNao { $true }
+        Mock Out-Host {}
+        $r = @(Invoke-TTItens @([pscustomobject]@{ Nome = 'x'; Ativo = $null; Acao = { param($a) 'texto do comando' } }) 'Teste')
+        $r.Count | Should Be 1
+        $r[0] | Should Be $true
+        Assert-MockCalled Out-Host -Exactly 1 -Scope It
+    }
+    It 'limite de bateria: 2 (GHz) e numero enorme perguntam de novo; Enter = 2000; 0 = sem limite' {
+        $script:resp = New-Object Collections.Generic.Queue[string]
+        Mock Read-TT { $script:resp.Dequeue() }
+        foreach ($c in '2|99999999999|2400 = 2400', ' = 2000', '0 = 0', 'abc|2.4|800 = 800') {
+            $digitado, $esperado = $c -split ' = '
+            foreach ($x in $digitado -split '\|') { $script:resp.Enqueue($x) }
+            "$digitado = $(Read-TTLimiteBateria)" | Should Be $c
+            $script:resp.Count | Should Be 0
+        }
+    }
+    It 'numero enorme na escolha e recusado, sem erro' {
+        Mock Read-TT { '99999999999' }
+        Read-TTEscolha @([pscustomobject]@{ Nome = 'x' }) | Should BeNullOrEmpty
+    }
+    It '"Enter = recomendados" so aparece quando ha recomendado' {
+        $script:perg = @()
+        Mock Read-TT { $script:perg += $Pergunta; '0' }
+        $null = Read-TTEscolha @([pscustomobject]@{ Nome = 'x'; Padrao = $true })
+        $null = Read-TTEscolha @(@{ Nome = 'x' })
+        $script:perg[0] | Should Match 'Enter = recomendados'
+        $script:perg[1] | Should Not Match 'Enter'
+    }
+}
+
+Describe 'Teste de rede' {
+    $script:msg = @()
+    Mock Write-TT { $script:msg += $Msg }
+    Mock Write-TTValor {}
+    Mock Add-TTLog {}
+    Mock Get-NetIPConfiguration { [pscustomobject]@{ IPv4DefaultGateway = [pscustomobject]@{ NextHop = '10.0.0.1' }; NetAdapter = [pscustomobject]@{ Status = 'Up' }; IPv4Address = [pscustomobject]@{ IPAddress = '10.0.0.5' } } }
+    Mock Test-Connection { $false }
+    Mock Invoke-WebRequest { [pscustomobject]@{ Content = 'Microsoft Connect Test' } }
+    It 'roteador que ignora ping nao e defeito se a internet funciona' {
+        Mock Resolve-DnsName { 'ok' }
+        $script:msg = @(); Test-TTRede
+        $script:msg -join ' | ' | Should Match 'Rede e internet funcionando.*ignora ping'
+    }
+    It 'roteador sem resposta e DNS tambem: aponta o roteador' {
+        Mock Resolve-DnsName { throw 'sem resposta' }
+        $script:msg = @(); Test-TTRede
+        $script:msg -join ' | ' | Should Match 'Parou aqui: roteador'
     }
 }
 
@@ -177,6 +299,7 @@ Describe 'Tela azul (BSOD)' {
         (Get-TTDriverBsod 'Netwtw10.sys').Descricao | Should Be 'Wi-Fi Intel'
         (Get-TTDriverBsod 'myfault.sys').Descricao | Should Match 'NotMyFault'
         (Get-TTDriverBsod 'ntoskrnl.exe').Descricao | Should Match 'nucleo do Windows'
+        (Get-TTDriverBsod 'cyvrlpc.sys').Descricao | Should Match 'Cortex'
         Get-TTDriverBsod 'desconhecido123.sys' | Should BeNullOrEmpty
     }
     It 'le o evento 1001 (codigo e arquivo de despejo) e o 41 (codigo decimal)' {
@@ -260,7 +383,13 @@ Describe 'Relatorio e utilitarios' {
     It 'cada item de Privacidade e IA tem caminho, nome e valor numerico, sem Id repetido' {
         $itens = @(Get-TTItensPrivacidade)
         @($itens.Id | Select-Object -Unique).Count | Should Be $itens.Count
-        $ruins = foreach ($it in $itens) { foreach ($r in $it.Reg) { if ($r.Count -ne 3 -or $r[0] -notmatch '^HK(LM|CU):\\' -or $r[2] -isnot [int]) { "$($it.Id): $($r -join ',')" } } }
+        $ruins = foreach ($it in $itens) { foreach ($r in $it.Reg) { if ($r.Count -ne 3 -or $r[0] -notmatch '^(HK(LM|CU):|Registry::HKEY_USERS)\\' -or $r[2] -isnot [int]) { "$($it.Id): $($r -join ',')" } } }
         @($ruins) -join '; ' | Should BeNullOrEmpty
+    }
+    It 'a opcao R desfaz um item mesmo se o app dele voltou ou se ele ganhou valor novo; um valor solto nao conta' {
+        $script:no = 0
+        Mock Test-TTRegAplicado { $script:no-- -gt 0 }
+        $it = [pscustomobject]@{ Reg = @(@('a', 'a', 1), @('b', 'b', 1), @('c', 'c', 1), @('d', 'd', 1)); Appx = @('x'); Win32 = @() }
+        foreach ($c in '4 True', '2 True', '1 False', '0 False') { $script:no = [int]$c.Substring(0, 1); "$($c.Substring(0, 1)) $(Test-TTItemDesfazer $it)" | Should Be $c }
     }
 }
