@@ -110,7 +110,7 @@ Uso do script sem menu (como administrador):
 Quem roda `irm | iex` executa código remoto como administrador. Para proteger os clientes:
 - O repositório deve ficar sob controle da empresa, com 2FA na conta.
 - A conta da Cloudflare que tem o `temlugar.dev` também precisa de 2FA: quem altera a regra de redirecionamento decide o que o link curto entrega.
-- O link curto entrega o ramo `estavel`, e o removedor de Office também é baixado dele. O `main` é onde se trabalha: o que for enviado ao `main` só chega aos clientes depois de promovido.
+- O link curto entrega o ramo `estavel`, e o removedor de Office também é baixado dele. O `main` é onde se trabalha: o que for enviado ao `main` só chega aos clientes depois de promovido. O link `https://tecnotools.temlugar.dev/main` entrega o `main` e serve só para teste: não use em cliente. Na Cloudflare, a regra dele precisa ficar antes da regra geral.
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
@@ -121,7 +121,7 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 
    ```powershell
    $env:TECNOTOOLS_RAMO = 'main'
-   irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | iex
+   irm https://tecnotools.temlugar.dev/main | iex
    ```
 
 3. Deu certo: promova. Os clientes recebem a versão nova em até 5 minutos (cache do GitHub):
