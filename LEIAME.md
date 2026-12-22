@@ -22,7 +22,7 @@ Para rodar localmente:
 powershell -ExecutionPolicy Bypass -File .\tecnotools.ps1
 ```
 
-Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta própria de cores. Em terminais antigos, cai para as 16 cores do console.
+Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta própria de cores. Em terminais antigos, cai para as 16 cores do console. Para copiar texto da tela com o mouse, espere o menu fazer uma pergunta: durante uma tarefa a seleção fica desligada, porque no Windows um clique na janela congela o que está rodando.
 
 ## Opções do menu
 

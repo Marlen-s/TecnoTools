@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.3.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.3.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -66,6 +66,13 @@ function Enable-TTAnsi {
     if ($m -band 4) { return $true }
     return [TT.Con]::SetConsoleMode($h, ($m -bor 4))
   } catch { return $false }
+}
+# Um clique na janela entra em "Selecionar" e congela tudo que escreve nela: o DISM ja parou 17 min assim, e pararia
+# tambem o prazo que desfaz a mudanca de rede. A selecao com o mouse so fica ligada enquanto o menu espera uma resposta.
+function Set-TTSelecao([bool]$Ligada) {
+  if ($null -eq $script:TT_ModoJanela) { return }
+  $m = if ($Ligada) { $script:TT_ModoJanela } else { ($script:TT_ModoJanela -bor 0xC0) -bxor 0x40 }   # 0x40 = selecao; 0x80 tem de ir junto
+  [void][TT.Con]::SetConsoleMode([TT.Con]::GetStdHandle(-10), [uint32]$m)
 }
 $script:TT_Ansi = Enable-TTAnsi
 $TT_Linha = if ($script:TT_Ansi) { [string][char]0x2500 } else { '-' }
@@ -150,17 +157,21 @@ function Write-TTValor([string]$Rotulo, $Valor, [string]$Cor = 'texto') {
 function Test-TTAdmin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
+function Read-TTLinha([switch]$Senha) {
+  Set-TTSelecao $true
+  try { Read-Host -AsSecureString:$Senha } finally { Set-TTSelecao $false }
+}
 function Read-TT([string]$Pergunta) {
   Write-TTSeg "  $Pergunta " ciano -SemQuebra
   Write-TTSeg '> ' destaque -SemQuebra
-  Read-Host
+  Read-TTLinha
 }
 function Read-TTSimNao([string]$Pergunta) {
   Write-TTSeg "  $Pergunta " aviso -SemQuebra
   Write-TTSeg '(s/n) > ' destaque -SemQuebra
-  return ((Read-Host) -match '^(s|sim|y|yes)$')
+  return ((Read-TTLinha) -match '^(s|sim|y|yes)$')
 }
-function Wait-TT { Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-Host | Out-Null }
+function Wait-TT { Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-TTLinha | Out-Null }
 function Invoke-PowerCfg { param([Parameter(ValueFromRemainingArguments)]$a) & powercfg.exe @a 2>$null | Out-Null }
 
 # ---------- maquina ----------
@@ -206,7 +217,7 @@ function Get-TTRaizUsuario {
 $TT_ChavesProgramas = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
 function Get-TTProgramasRegistro([string[]]$Raizes = $TT_ChavesProgramas) {
   foreach ($k in @(Get-ChildItem -LiteralPath $Raizes -ErrorAction SilentlyContinue)) {
-    $p = [ordered]@{ PSPath = $k.PSPath }
+    $p = [ordered]@{ PSPath = $k.PSPath; PSChildName = $k.PSChildName }
     foreach ($n in 'DisplayName', 'DisplayVersion', 'SystemComponent', 'ParentKeyName', 'UninstallString', 'QuietUninstallString') { $p[$n] = $k.GetValue($n) }
     [pscustomobject]$p
   }
@@ -264,7 +275,7 @@ function Read-TTSenhaBios {
   if ($script:TT_SenhaBios) { return $true }
   Write-TT 'BIOS: recusado. A BIOS deste equipamento tem senha de administrador.' aviso
   Write-TTSeg '  Senha da BIOS (Enter para pular) ' ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra
-  $s = Read-Host -AsSecureString
+  $s = Read-TTLinha -Senha
   if ($s.Length -eq 0) { return $false }
   $script:TT_SenhaBios = $s; $true
 }
@@ -1666,9 +1677,10 @@ function Get-TTItensPrivacidade {
       @("$hku\Software\Microsoft\Siuf\Rules", 'NumberOfSIUFInPeriod', 0)) @()
   )
 }
-# Programa (Win32) pelo nome exato no registro de desinstalacao
+# Programa (Win32) pelo nome exato ou pela chave no registro de desinstalacao. A chave muda menos: em dez/2026 o
+# "Microsoft Copilot" passou a aparecer so como "Copilot", mas a chave continuou "Microsoft Copilot".
 function Get-TTProgramaWin32([string]$Nome) {
-  Get-TTProgramasRegistro | Where-Object { $_.DisplayName -eq $Nome -and $_.UninstallString }
+  Get-TTProgramasRegistro | Where-Object { ($_.DisplayName -eq $Nome -or $_.PSChildName -eq $Nome) -and $_.UninstallString }
 }
 function Test-TTRegAplicado($r) { (Get-ItemProperty -Path $r[0] -Name $r[1] -ErrorAction SilentlyContinue).($r[1]) -eq $r[2] }
 # Da para desfazer? Metade ou mais dos valores no lugar. "Aplicado" exige tudo e deixaria de fora o item cujo app
@@ -2329,7 +2341,10 @@ function Start-TecnoTools {
   Write-TTSeg ''; Write-TTSeg '  Lendo o equipamento...' dim
   $script:TT_Maq = Get-TTMaquina
   Write-TT "=== Sessao iniciada: TecnoTools $TT_Versao ($env:USERNAME) em $($script:TT_Maq.Equipamento)" dim
+  $m = [uint32]0
+  $script:TT_ModoJanela = if ([TT.Con]::GetConsoleMode([TT.Con]::GetStdHandle(-10), [ref]$m)) { $m }
   try {
+    Set-TTSelecao $false
     do {
       $itens = Get-TTItensMenu
       Show-TTMenu $itens
@@ -2351,6 +2366,7 @@ function Start-TecnoTools {
     Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
     if ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
   } finally {
+    Set-TTSelecao $true
     Reset-TTTela
     Write-Host "TecnoTools encerrado. Log: $TT_Log"
   }

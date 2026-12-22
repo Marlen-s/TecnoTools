@@ -33,6 +33,21 @@ Describe 'Arquivo tecnotools.ps1' {
         Remove-Item Env:\TECNOTOOLS_RAMO, Env:\TECNOTOOLS_SEM_MENU -ErrorAction SilentlyContinue
         $urls -join ' | ' | Should Be (@("$base/estavel", "$base/main", "$base/estavel", "$base/estavel", "$base/estavel") -join ' | ')
     }
+    It 'toda pergunta passa por Read-TTLinha (um clique na janela congelava o DISM e o prazo que desfaz a mudanca de rede)' {
+        $fora = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Read-Host' }, $true) | ForEach-Object {
+            $p = $_.Parent; while ($p -and $p -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $p = $p.Parent }
+            if (-not $p -or $p.Name -ne 'Read-TTLinha') { "linha $($_.Extent.StartLineNumber)" } })
+        $fora -join '; ' | Should BeNullOrEmpty
+    }
+    It 'a selecao com o mouse so fica ligada enquanto espera a resposta, mesmo se a pergunta falhar' {
+        $script:ordem = @()
+        Mock Set-TTSelecao { $script:ordem += "$Ligada" }
+        Mock Read-Host { $script:ordem += 'pergunta'; 'x' }
+        Read-TTLinha | Should Be 'x'
+        Mock Read-Host { throw 'cancelado' }
+        { Read-TTLinha } | Should Throw
+        $script:ordem -join ' ' | Should Be 'True pergunta False True False'
+    }
     It 'as teclas do menu nao se repetem e toda opcao chama funcao que existe' {
         $script:TT_Maq = [pscustomobject]@{ Marca = 'Dell'; Fabricante = 'Dell Inc.'; BiosWmi = $true; Portatil = $true }
         $itens = @(Get-TTItensMenu | Where-Object { $_.Tecla })
@@ -111,6 +126,15 @@ Describe 'Lista de programas instalados' {
             ($r | ForEach-Object { "$($_.DisplayName)=$($_.UninstallString)" }) -join ' ' | Should Be 'App A=A.exe App B=B.exe App C=C.exe'
             Test-Path -LiteralPath $r[0].PSPath | Should Be $true
         } finally { $hkcu.DeleteSubKeyTree('Software\TecnoTools-Teste', $false) }
+    }
+    It 'acha o programa pela chave quando o nome muda (o Microsoft Copilot virou so Copilot)' {
+        Mock Get-TTProgramasRegistro {
+            [pscustomobject]@{ PSChildName = 'Microsoft Copilot'; DisplayName = 'Copilot'; UninstallString = 'novo.exe' }
+            [pscustomobject]@{ PSChildName = '{1}'; DisplayName = 'Microsoft Copilot'; UninstallString = 'antigo.exe' }
+            [pscustomobject]@{ PSChildName = '{2}'; DisplayName = 'Copilot'; UninstallString = 'outro.exe' }
+            [pscustomobject]@{ PSChildName = 'Microsoft Copilot'; DisplayName = 'Copilot'; UninstallString = $null }
+        }
+        @(Get-TTProgramaWin32 'Microsoft Copilot' | ForEach-Object UninstallString) -join ' ' | Should Be 'novo.exe antigo.exe'
     }
     It 'le os programas desta maquina' {
         @(Get-TTProgramasRegistro | Where-Object { $_.DisplayName }).Count | Should BeGreaterThan 0

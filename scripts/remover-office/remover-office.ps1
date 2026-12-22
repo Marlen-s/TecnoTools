@@ -321,6 +321,19 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     exit 1
 }
 
+# Um clique na janela entra em "Selecionar" e congela a remoção no meio: a seleção com o mouse fica desligada nesta janela.
+if (-not ('TT.Janela' -as [type])) {
+    Add-Type -Namespace TT -Name Janela -MemberDefinition @"
+[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n);
+[DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
+[DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+"@
+}
+$modoJanela = [uint32]0
+if ([TT.Janela]::GetConsoleMode([TT.Janela]::GetStdHandle(-10), [ref]$modoJanela)) {
+    [void][TT.Janela]::SetConsoleMode([TT.Janela]::GetStdHandle(-10), [uint32](($modoJanela -bor 0xC0) -bxor 0x40))   # 0x40 = seleção; 0x80 tem de ir junto
+}
+
 # ==================================================================================================
 # Menu (0-Abrir.bat)
 # ==================================================================================================
