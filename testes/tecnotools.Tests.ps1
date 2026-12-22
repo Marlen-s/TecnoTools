@@ -386,6 +386,34 @@ Describe 'Tela azul (BSOD)' {
     }
 }
 
+Describe 'Tamanho e limpeza do cache da Otimizacao de entrega' {
+    It 'conta o que ocupa no disco, nao o tamanho declarado de um arquivo esparso' {
+        $d = Join-Path $env:TEMP "tt-teste-$PID"; [void][IO.Directory]::CreateDirectory($d)
+        try {
+            [IO.File]::WriteAllBytes("$d\normal.bin", (New-Object byte[] 3MB))
+            [IO.File]::WriteAllBytes("$d\esparso.bin", (New-Object byte[] 0)); [void](fsutil.exe sparse setflag "$d\esparso.bin")
+            $h = [IO.File]::OpenWrite("$d\esparso.bin"); $h.SetLength(500MB); $h.Close()
+            (Get-Item "$d\esparso.bin").Length | Should Be 500MB
+            Get-TTTamanhoCaminhos $d | Should Be 3MB
+            Get-TTTamanhoCaminhos "$d\*.bin" | Should Be 3MB
+        } finally { [IO.Directory]::Delete($d, $true) }
+    }
+    It 'espera o servico terminar de apagar antes de medir, mas nao fica preso se ele parar' {
+        Mock Delete-DeliveryOptimizationCache { }
+        Mock Stop-Service { }
+        Mock Start-Sleep { }
+        $script:vezes = 0; $script:tam = 12GB, 5GB, 2GB, 0
+        Mock Get-TTTamanhoCaminhos { $script:tam[[math]::Min($script:vezes++, $script:tam.Count - 1)] }
+        $alvo = Get-TTAlvosLixo | Where-Object Id -eq 'delivery'
+        Clear-TTAlvo $alvo
+        $script:vezes | Should Be 4
+        $script:vezes = 0; $script:tam = 12GB, 5GB, 5GB
+        Clear-TTAlvo $alvo
+        $script:vezes | Should Be 12   # 12 GB, 5 GB e mais dez medidas iguais
+        Assert-MockCalled Stop-Service -Times 0 -Exactly
+    }
+}
+
 Describe 'Janela (opcao J)' {
     It 'o desenho carrega e tem todos os controles que o codigo usa' {
         Add-Type -AssemblyName PresentationFramework

@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.5.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.5.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -548,6 +548,17 @@ function Get-TTAlvosLixo {
     & $a 'windows-old'   'Windows anterior (Windows.old)'      @("$env:SystemDrive\Windows.old") $false 'impede voltar para a versao anterior do Windows'
   )
 }
+# Arquivo esparso ou comprimido ocupa menos do que o tamanho declarado: a Otimizacao de entrega cria o arquivo
+# ja com o tamanho cheio e so depois baixa (12 GB declarados que no disco eram 1 ou 2).
+function Get-TTTamanhoArquivo([IO.FileInfo]$Arq) {
+  if (-not ([int]$Arq.Attributes -band 0xA00)) { return $Arq.Length }   # 0x200 = esparso, 0x800 = comprimido
+  try {
+    if (-not ('TT.Disco' -as [type])) { Add-Type -Namespace TT -Name Disco -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint GetCompressedFileSizeW(string f, out uint alto);' }
+    $alto = [uint32]0; $baixo = [TT.Disco]::GetCompressedFileSizeW($Arq.FullName, [ref]$alto)
+    if ($baixo -eq [uint32]::MaxValue -and [Runtime.InteropServices.Marshal]::GetLastWin32Error()) { return $Arq.Length }
+    ([int64]$alto -shl 32) + $baixo
+  } catch { $Arq.Length }
+}
 # Percorre na mao: no Windows PowerShell 5.1, o Get-ChildItem -Recurse as vezes lanca erro terminal
 # ("The system cannot find the file specified") quando algo some no meio (cache em uso, link quebrado),
 # e o -ErrorAction nao segura. Aqui cada pasta tem seu try, e links/juncoes nao sao seguidos.
@@ -560,7 +571,7 @@ function Get-TTTamanhoPasta([string]$Pasta) {
     try {
       foreach ($f in (New-Object IO.DirectoryInfo $d).EnumerateFileSystemInfos()) {
         if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-        if ($f -is [IO.DirectoryInfo]) { $pilha.Push($f.FullName) } else { $total += $f.Length }
+        if ($f -is [IO.DirectoryInfo]) { $pilha.Push($f.FullName) } elseif ([int]$f.Attributes -band 0xA00) { $total += Get-TTTamanhoArquivo $f } else { $total += $f.Length }
       }
     } catch {}
   }
@@ -572,7 +583,7 @@ function Get-TTTamanhoCaminhos([string[]]$Caminhos) {
     foreach ($item in @(Get-Item -Path $c -Force -ErrorAction SilentlyContinue)) {
       try {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-        if ($item.PSIsContainer) { $total += Get-TTTamanhoPasta $item.FullName } else { $total += [int64]$item.Length }
+        if ($item.PSIsContainer) { $total += Get-TTTamanhoPasta $item.FullName } else { $total += Get-TTTamanhoArquivo $item }
       } catch {}
     }
   }
@@ -1257,7 +1268,15 @@ function Clear-TTAlvo($Alvo) {
       Start-Service bits, wuauserv -ErrorAction SilentlyContinue
     }
     'delivery' {
-      if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) { Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue }
+      if (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue) {
+        Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue
+        # O comando volta antes de o servico terminar de apagar: espera zerar, ou 5 s sem diminuir (no maximo 1 min)
+        $fim = (Get-Date).AddSeconds(60); $menor = [int64]::MaxValue; $parado = 0
+        while ($parado -lt 10 -and (Get-Date) -lt $fim -and ($t = Get-TTTamanhoCaminhos $Alvo.Caminhos) -ge 1MB) {
+          if ($t -lt $menor) { $menor = $t; $parado = 0 } else { $parado++ }
+          Start-Sleep -Milliseconds 500
+        }
+      }
       else { Stop-Service DoSvc -Force -ErrorAction SilentlyContinue; Remove-TTConteudo $Alvo.Caminhos; Start-Service DoSvc -ErrorAction SilentlyContinue }
     }
     'wu-antigo' {
