@@ -24,6 +24,17 @@ powershell -ExecutionPolicy Bypass -File .\tecnotools.ps1
 
 Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta própria de cores. Em terminais antigos, cai para as 16 cores do console. Para copiar texto da tela com o mouse, espere o menu fazer uma pergunta: durante uma tarefa a seleção fica desligada, porque no Windows um clique na janela congela o que está rodando.
 
+## Janela (beta)
+
+O TecnoTools abre direto em uma janela, com os mesmos grupos do menu à esquerda. Fechar a janela encerra o TecnoTools.
+
+- **Já funcionam dentro da janela:** resumo da máquina, limpeza de disco, privacidade e IA e dados para o chamado.
+- **As outras opções** aparecem com a nota "menu de texto": ao clicar, a janela minimiza, a opção roda no PowerShell e a janela volta quando ela termina.
+- **Menu de texto:** o link no canto de baixo da janela troca para ele, e a tecla `J` volta para a janela. Ele também entra sozinho se a janela não puder abrir (acesso por SSH, por exemplo). Para começar sempre por ele, rode `$env:TECNOTOOLS_TEXTO = '1'` antes do comando.
+- É leve de propósito: sem animação e sem varrer o disco ao abrir. O tamanho do lixo só é calculado ao entrar em Limpeza de disco.
+- Nada muda nas confirmações: a janela usa as mesmas funções do menu. Trocar de grupo, apertar Esc ou fechar a janela com uma pergunta aberta cancela a pergunta. Durante uma tarefa a janela não fecha.
+- O PowerShell fica aberto atrás, porque é ele que faz o trabalho: se for fechado, a janela fecha junto.
+
 ## Opções do menu
 
 | Tecla | Opção | Observação |
@@ -52,6 +63,7 @@ Funciona no Windows PowerShell 5.1 e no PowerShell 7. A tela usa uma paleta pró
 | F | Ferramentas | CrystalDiskInfo, HWiNFO, Autoruns, Process Explorer, Advanced IP Scanner, WinDirStat e BlueScreenView. Abre a que já estiver na máquina; se não, baixa do site oficial (pelo `winget`; Autoruns e Process Explorer direto da Microsoft, com a assinatura conferida). Nada de terceiros fica no repositório. HWiNFO gratuito é só para uso pessoal: em empresa, licença Pro. Para tirar depois: opção D (Autoruns e Process Explorer: apagar `C:\ProgramData\TecnoTools\ferramentas`) |
 | B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS |
 | R | Restaurar padrões | Planos de energia padrão, hibernação ligada e BIOS nos padrões do fabricante. Pergunta à parte se desfaz Privacidade e IA (o app Copilot só volta pela Microsoft Store) |
+| J | Abrir em janela (beta) | Volta do menu de texto para a janela (veja acima) |
 
 ## Segurança das ações
 
@@ -87,10 +99,10 @@ A temperatura da CPU aparece só onde o Windows informa (sensor ACPI, aproximado
 | `scripts/desativar-ia.ps1` | Mesmas políticas de IA da opção C, sem menu. Roda como o usuário e pede administrador para a parte da máquina |
 | `scripts/remover-office/` | Removedor de Office (opção O). O TecnoTools baixa o `remover-office.ps1` do GitHub quando é aberto pelo link curto. Também roda sozinho pelos `.bat`, em máquina sem internet. Testes em `testes/` |
 | `docs/limpeza-pos-formatacao-dell.md` | Roteiro de limpeza depois de formatar um Dell: o que manter, apps de consumo a remover e uso do `desativar-ia.ps1` |
-| `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), telas azuis (eventos, despejos e XML do BlueScreenView simulados), relatório HTML e checagens do próprio `tecnotools.ps1` |
+| `testes/` | Testes do menu: catálogo de apps, desinstaladores, leitura da BIOS (WMI simulado), telas azuis (eventos, despejos e XML do BlueScreenView simulados), janela, relatório HTML e checagens do próprio `tecnotools.ps1` |
 | `assets/` | Logo: só no notebook, fora do GitHub (`.gitignore`) |
 
-Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_CORES=16` força as cores clássicas; `TECNOTOOLS_RAMO=main` baixa o removedor de Office do `main` em vez do `estavel`.
+Variáveis de ambiente para testes: `TECNOTOOLS_SEM_MENU=1` carrega as funções sem abrir o menu; `TECNOTOOLS_TEXTO=1` começa no menu de texto; `TECNOTOOLS_CORES=16` força as cores clássicas; `TECNOTOOLS_RAMO=main` baixa o removedor de Office do `main` em vez do `estavel`.
 
 Testes automáticos (sem administrador, nada muda na máquina). Rode na pasta do repositório antes de cada envio; o esperado é `Failed: 0`:
 

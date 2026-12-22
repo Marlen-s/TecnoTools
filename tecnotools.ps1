@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.3.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.4.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -47,6 +47,7 @@ if (-not ('TT.Con' -as [type])) {
 [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n);
 [DllImport("kernel32.dll")] public static extern bool GetConsoleMode(IntPtr h, out uint m);
 [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m);
+[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int n);
 '@
 }
 if (-not ('TT.Power' -as [type])) {
@@ -75,12 +76,15 @@ function Set-TTSelecao([bool]$Ligada) {
   [void][TT.Con]::SetConsoleMode([TT.Con]::GetStdHandle(-10), [uint32]$m)
 }
 $script:TT_Ansi = Enable-TTAnsi
+$script:TT_Janela = $null   # preenchido enquanto uma opcao roda na janela (opcao J): as funcoes de tela abaixo escrevem nela
 $TT_Linha = if ($script:TT_Ansi) { [string][char]0x2500 } else { '-' }
 
 # Escreve um trecho colorido. Cores: texto, dim, ok, aviso, erro, azul, ciano, destaque.
+# O [K pinta o resto da linha: quando a tela rola, o terminal cria a linha nova em preto.
 function Write-TTSeg([string]$Texto, [string]$Cor = 'texto', [switch]$SemQuebra) {
+  if ($script:TT_Janela) { $script:TT_Janela.Fila.Enqueue(@{ T = 'seg'; Texto = ConvertTo-TTAcento $Texto; Cor = $Cor; Quebra = -not $SemQuebra }); return }
   if ($script:TT_Ansi) {
-    Write-Host ("{0}[48;2;{1}m{0}[38;2;{2}m{3}" -f $E, $TT_Paleta.fundo, $TT_Paleta[$Cor], $Texto) -NoNewline:$SemQuebra
+    Write-Host ("{0}[48;2;{1}m{0}[K{0}[38;2;{2}m{3}" -f $E, $TT_Paleta.fundo, $TT_Paleta[$Cor], $Texto) -NoNewline:$SemQuebra
   } else {
     Write-Host $Texto -ForegroundColor $TT_Cor16[$Cor] -NoNewline:$SemQuebra
   }
@@ -96,13 +100,14 @@ function Reset-TTTela {
 # Linha com tipo (ok/aviso/erro/titulo/texto/dim) e registro no log.
 function Write-TT([string]$Msg, [string]$Tipo = 'texto') {
   $Tipo = switch ($Tipo) { 'Green' {'ok'} 'Yellow' {'aviso'} 'Red' {'erro'} 'Cyan' {'titulo'} 'Gray' {'texto'} default {$Tipo} }
-  switch ($Tipo) {
+  if ($script:TT_Janela) { $script:TT_Janela.Fila.Enqueue(@{ T = 'linha'; Texto = ConvertTo-TTAcento $Msg; Tipo = $Tipo }) }
+  else { switch ($Tipo) {
     'ok'     { Write-TTSeg '  [ OK ] ' ok -SemQuebra;    Write-TTSeg $Msg texto }
     'aviso'  { Write-TTSeg '  [ !! ] ' aviso -SemQuebra; Write-TTSeg $Msg aviso }
     'erro'   { Write-TTSeg '  [ XX ] ' erro -SemQuebra;  Write-TTSeg $Msg erro }
     'titulo' { Write-TTSeg ''; Write-TTSeg '  :: ' azul -SemQuebra; Write-TTSeg $Msg destaque }
     default  { Write-TTSeg "  $Msg" $Tipo }
-  }
+  } }
   # So grava depois que Initialize-TTPasta conferiu a pasta (ver abaixo)
   if ($script:TT_PastaSegura) { try { Add-Content -Path $TT_Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $Msg) -ErrorAction Stop } catch {} }
 }
@@ -158,6 +163,7 @@ function Test-TTAdmin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 function Read-TTLinha([switch]$Senha) {
+  if ($script:TT_Janela) { throw 'esta pergunta ainda nao tem tela na janela; use a opcao no menu de texto' }   # sem isto a janela esperaria para sempre
   Set-TTSelecao $true
   try { Read-Host -AsSecureString:$Senha } finally { Set-TTSelecao $false }
 }
@@ -167,6 +173,7 @@ function Read-TT([string]$Pergunta) {
   Read-TTLinha
 }
 function Read-TTSimNao([string]$Pergunta) {
+  if ($script:TT_Janela) { return ((Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento $Pergunta }) -eq 's') }
   Write-TTSeg "  $Pergunta " aviso -SemQuebra
   Write-TTSeg '(s/n) > ' destaque -SemQuebra
   return ((Read-TTLinha) -match '^(s|sim|y|yes)$')
@@ -425,6 +432,7 @@ function Set-TTLenovoBios([string]$Nome, [string]$Valor) {
 function New-TTPontoRestauracao {
   try {
     Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
+    Write-TT 'Criando ponto de restauracao...' dim
     Checkpoint-Computer -Description "TecnoTools $TT_Versao" -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction SilentlyContinue
     Write-TT 'Ponto de restauracao criado.' ok
   } catch { Write-TT "Ponto de restauracao nao criado ($($_.Exception.Message.Trim())). Seguindo." aviso }
@@ -1234,21 +1242,28 @@ function Invoke-TTLimpeza {
   })
   if ($alvos.Count -eq 0) { Write-TT 'Nada relevante para limpar.' ok }
 
-  Write-TT 'Encontrado' titulo
-  for ($i = 0; $i -lt $alvos.Count; $i++) {
-    $a = $alvos[$i]
-    Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
-    Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
-    Write-TTSeg ("{0,-38}" -f $a.Nome) texto -SemQuebra
-    Write-TTSeg ("{0,10}" -f (Format-TTBytes $a.Tamanho)) $(if ($a.Tamanho -ge 1GB) { 'ciano' } else { 'texto' }) -SemQuebra
-    Write-TTSeg $(if ($a.Aviso) { "   $($a.Aviso)" } else { '' }) $(if ($a.Padrao) { 'dim' } else { 'aviso' })
+  if ($script:TT_Janela) {
+    $n = 0
+    $lista = @($alvos | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Aviso; Risco = -not $_.Padrao; Marcado = $_.Padrao; Estado = Format-TTBytes $_.Tamanho; Cor = $(if ($_.Tamanho -ge 1GB) { 'ciano' } else { 'texto' }) } })
+    $lista += @{ Id = 'D'; Nome = 'Componentes antigos do Windows'; Detalhe = 'pode levar varios minutos'; Estado = 'tamanho so na execucao' }
+    $esc = Read-TTMarcados $lista 'Limpar' 'Nada e apagado antes da sua confirmacao.'
+  } else {
+    Write-TT 'Encontrado' titulo
+    for ($i = 0; $i -lt $alvos.Count; $i++) {
+      $a = $alvos[$i]
+      Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
+      Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
+      Write-TTSeg ("{0,-38}" -f $a.Nome) texto -SemQuebra
+      Write-TTSeg ("{0,10}" -f (Format-TTBytes $a.Tamanho)) $(if ($a.Tamanho -ge 1GB) { 'ciano' } else { 'texto' }) -SemQuebra
+      Write-TTSeg $(if ($a.Aviso) { "   $($a.Aviso)" } else { '' }) $(if ($a.Padrao) { 'dim' } else { 'aviso' })
+    }
+    Write-TTSeg '    D    ' destaque -SemQuebra
+    Write-TTSeg ("{0,-38}" -f 'Componentes antigos do Windows (DISM)') texto -SemQuebra
+    Write-TTSeg '   tamanho so na execucao; pode levar varios minutos' dim
+    Write-TTSeg ''
+    Write-TTSeg '  * = recomendado (entra com Enter)' dim
+    $esc = Read-TT 'Numeros separados por virgula (ex.: 1,3,D), Enter = recomendados, 0 = cancelar'
   }
-  Write-TTSeg '    D    ' destaque -SemQuebra
-  Write-TTSeg ("{0,-38}" -f 'Componentes antigos do Windows (DISM)') texto -SemQuebra
-  Write-TTSeg '   tamanho so na execucao; pode levar varios minutos' dim
-  Write-TTSeg ''
-  Write-TTSeg '  * = recomendado (entra com Enter)' dim
-  $esc = Read-TT 'Numeros separados por virgula (ex.: 1,3,D), Enter = recomendados, 0 = cancelar'
   if ($esc -eq '0') { return }
 
   $sel = @(); $dism = $false
@@ -1264,8 +1279,8 @@ function Invoke-TTLimpeza {
 
   $total = ($sel | Measure-Object Tamanho -Sum).Sum
   Write-TT 'Vai apagar' titulo
-  foreach ($a in $sel) { Write-TTValor $a.Nome (Format-TTBytes $a.Tamanho) $(if ($a.Padrao) { 'texto' } else { 'aviso' }) }
-  if ($dism) { Write-TTValor 'Componentes antigos (DISM)' 'tamanho na execucao' }
+  foreach ($a in $sel) { Write-TTSeg ("     {0,-38}" -f $a.Nome) dim -SemQuebra; Write-TTSeg ("{0,10}" -f (Format-TTBytes $a.Tamanho)) $(if ($a.Padrao) { 'texto' } else { 'aviso' }) }
+  if ($dism) { Write-TTSeg ("     {0,-38}" -f 'Componentes antigos (DISM)') dim -SemQuebra; Write-TTSeg ' tamanho so na execucao' }
   if ($sel | Where-Object Id -eq 'navegadores') {
     $abertos = @(Get-Process msedge, chrome -ErrorAction SilentlyContinue)
     if ($abertos) { Write-TT 'Edge ou Chrome aberto: feche para limpar o cache inteiro (o que estiver em uso fica).' aviso }
@@ -1280,13 +1295,15 @@ function Invoke-TTLimpeza {
     $resto = Get-TTTamanhoCaminhos $a.Caminhos
     $lib = [math]::Max([int64]$a.Tamanho - $resto, 0); $soma += $lib
     Write-TTSeg ("{0,10} liberados" -f (Format-TTBytes $lib)) ok -SemQuebra
-    Write-TTSeg $(if ($resto -ge 1MB) { "   ($(Format-TTBytes $resto) em uso, ficou)" } else { '' }) dim
+    Write-TTSeg $(if ($resto -ge 1MB) { "   ($(Format-TTBytes $resto) em uso)" } else { '' }) dim
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Limpeza: {1} -> {2} liberados" -f (Get-Date), $a.Nome, (Format-TTBytes $lib))
   }
   if ($dism) {
     Write-TT 'DISM: limpando componentes antigos (nao feche a janela)...' dim
     $livreAntes = (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free
-    Dism.exe /Online /Cleanup-Image /StartComponentCleanup
+    if ($script:TT_Janela) { Dism.exe /Online /Cleanup-Image /StartComponentCleanup | ForEach-Object { if ("$_" -match '(\d+)[.,]\d%') { $script:TT_Janela.Fila.Enqueue(@{ T = 'pct'; Valor = $Matches[1] }) } } }
+    else { Dism.exe /Online /Cleanup-Image /StartComponentCleanup }
+    if ($LASTEXITCODE -notin 0, 3010) { Write-TT "O DISM nao terminou (codigo $LASTEXITCODE). O resto da limpeza foi feito." aviso }
     $soma += [math]::Max((Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free - $livreAntes, 0)
   }
   Write-TTSeg ''
@@ -1717,19 +1734,22 @@ function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
 }
 
 function Invoke-TTPrivacidade {
-  $itens = @(Get-TTItensPrivacidade)
+  $itens = @(Get-TTItensPrivacidade); $lista = @()
   Write-TT 'Privacidade e IA' titulo
   for ($i = 0; $i -lt $itens.Count; $i++) {
     $it = $itens[$i]; $ap = Test-TTItemPrivacidade $it
+    $lista += @{ Id = $i + 1; Nome = $it.Nome; Detalhe = $it.Detalhe; Marcado = -not $ap; Estado = $(if ($ap) { 'aplicado' } else { 'padrao' }); Cor = $(if ($ap) { 'ok' } else { 'aviso' }) }
+    if ($script:TT_Janela) { continue }
     Write-TTSeg ("   {0}  " -f ($i + 1)) destaque -SemQuebra
     Write-TTSeg ("{0,-34}" -f $it.Nome) texto -SemQuebra
     Write-TTSeg ("{0,-12}" -f $(if ($ap) { 'aplicado' } else { 'padrao' })) $(if ($ap) { 'ok' } else { 'aviso' }) -SemQuebra
     Write-TTSeg $it.Detalhe dim
   }
-  Write-TT 'Microsoft 365 Copilot (Word, Excel, Outlook) nao e alterado: desligar no Centro de administracao do M365 > Configuracoes > Copilot (vale para o tenant).' dim
-  Write-TT 'Tudo aqui pode ser desfeito pela opcao R (o app Copilot volta so pela Microsoft Store).' dim
-  if ((Get-TTRaizUsuario) -ne 'HKCU:') { Write-TT "Os ajustes de usuario vao para quem esta logado na tela, nao para $env:USERNAME." dim }
-  $esc = Read-TT 'Numeros separados por virgula, Enter = todos, 0 = cancelar'
+  $notas = @('Microsoft 365 Copilot (Word, Excel, Outlook) nao e alterado: desligar no Centro de administracao do M365 > Configuracoes > Copilot (vale para o tenant).'
+    'Tudo aqui pode ser desfeito pela opcao R (o app Copilot volta so pela Microsoft Store).')
+  if ((Get-TTRaizUsuario) -ne 'HKCU:') { $notas += "Os ajustes de usuario vao para quem esta logado na tela, nao para $env:USERNAME." }
+  if ($script:TT_Janela) { $esc = Read-TTMarcados $lista 'Aplicar' $notas }
+  else { $notas | ForEach-Object { Write-TT $_ dim }; $esc = Read-TT 'Numeros separados por virgula, Enter = todos, 0 = cancelar' }
   if ($esc -eq '0') { return }
   $sel = @()
   if (-not $esc) { $sel = $itens }
@@ -2269,7 +2289,7 @@ function Get-TTItensMenu {
   $biosNota = if (-not $m.BiosWmi) { 'indisponivel' } else { '' }
   @(
     @{ Secao = 'DIAGNOSTICO' }
-    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Acao = { Show-TTEstado } }
+    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Janela = $true; Acao = { Show-TTEstado } }
     @{ Tecla = '2'; Texto = 'Diagnostico completo + relatorio HTML'; Acao = { Invoke-TTDiagnostico } }
     @{ Tecla = '3'; Texto = 'Teste de estresse da CPU'; Acao = { Invoke-TTEstresse } }
     @{ Tecla = '4'; Texto = 'Relatorio de bateria do Windows'; Nota = $(if (-not $m.Portatil) { 'sem bateria' }); Acao = { New-TTRelatorioBateria } }
@@ -2280,11 +2300,11 @@ function Get-TTItensMenu {
     @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
     @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
     @{ Secao = 'LIMPEZA E APPS' }
-    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Acao = { Invoke-TTLimpeza } }
+    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Janela = $true; Acao = { Invoke-TTLimpeza } }
     @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
     @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
     @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
-    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
+    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Janela = $true; Acao = { Invoke-TTPrivacidade } }
     @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
     @{ Secao = 'CHAMADOS DO DIA A DIA' }
     @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
@@ -2292,12 +2312,13 @@ function Get-TTItensMenu {
     @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
     @{ Tecla = 'W'; Texto = 'Reparo do Windows (DISM/SFC) e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
-    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Acao = { Show-TTDadosChamado } }
+    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Janela = $true; Acao = { Show-TTDadosChamado } }
     @{ Tecla = 'F'; Texto = 'Ferramentas: CrystalDiskInfo, Autoruns, IP Scanner, WinDirStat...'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Secao = '' }
     @{ Tecla = 'R'; Texto = 'Restaurar padroes'; Acao = { Restore-TTPadroes } }
+    @{ Tecla = 'J'; Texto = 'Abrir em janela (beta)'; Volta = $true; Acao = { Start-TTJanela } }
     @{ Tecla = '0'; Texto = 'Sair' }
   )
 }
@@ -2328,13 +2349,387 @@ function Show-TTMenu([array]$Itens) {
   Write-TTSeg ''
 }
 
+# ---------- janela (abre primeiro; do menu de texto, opcao J; beta) ----------
+# A janela so desenha, em outra thread. Quem trabalha continua sendo este PowerShell, com as mesmas funcoes do menu: por
+# isso ela nao trava durante uma tarefa. Conversam por filas: Fila (o que mostrar), Pedidos (opcao clicada) e Respostas.
+# Opcao com Janela = $true tem tela propria; as outras rodam no menu de texto e a janela espera.
+
+# O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
+$TT_Acentos = @{}
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+function ConvertTo-TTAcento([string]$Texto) {
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\bquem esta\b', ('quem est' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada')
+  [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
+    param($m)
+    $n = $TT_Acentos[$m.Value.ToLower()]
+    if (-not $n) { $m.Value } elseif ([char]::IsUpper($m.Value[0])) { $n.Substring(0, 1).ToUpper() + $n.Substring(1) } else { $n }
+  })
+}
+# Com a primeira letra maiuscula, menos em nomes como 'v1'
+function ConvertTo-TTFrase([string]$Texto) {
+  $t = ConvertTo-TTAcento $Texto
+  if ($t -match '^\w(\s|[^\W\d])') { $t.Substring(0, 1).ToUpper() + $t.Substring(1) } else { $t }
+}
+# 'Impressao: limpar fila...' -> nome e detalhe
+function Split-TTTexto([string]$Texto) {
+  $m = [regex]::Match($Texto, '^(.*?)(?:: (.+)| \((.+)\))?$')
+  @((ConvertTo-TTAcento $m.Groups[1].Value), (ConvertTo-TTFrase "$($m.Groups[2].Value)$($m.Groups[3].Value)"))
+}
+# O menu de sempre, dividido nos grupos da barra lateral.
+function Get-TTSecoesJanela {
+  $nomes = @{ 'DIAGNOSTICO' = 'Diagnostico'; 'OTIMIZACAO' = 'Otimizacao'; 'LIMPEZA E APPS' = 'Limpeza e apps'; 'CHAMADOS DO DIA A DIA' = 'Chamados' }
+  $sec = New-Object Collections.Generic.List[object]
+  foreach ($it in Get-TTItensMenu) {
+    if ($it.ContainsKey('Secao')) {
+      if ($it.Secao) { $n = $nomes[$it.Secao]; if (-not $n) { $n = 'BIOS e padroes' }; $sec.Add(@{ Nome = ConvertTo-TTAcento $n; Itens = New-Object Collections.Generic.List[object] }) }
+    } elseif ($it.Tecla -notin '0', 'J') {
+      $t = Split-TTTexto $it.Texto
+      $sec[$sec.Count - 1].Itens.Add(@{ Tecla = $it.Tecla; Nome = $t[0]; Detalhe = $t[1]; Nota = ConvertTo-TTAcento "$($it.Nota)"; Janela = [bool]$it.Janela })
+    }
+  }
+  $sec.ToArray()
+}
+function Get-TTDadosJanela {
+  $os = Get-CimInstance Win32_OperatingSystem; $c = Get-PSDrive ($env:SystemDrive.TrimEnd(':')); $m = $script:TT_Maq
+  @(
+    , @('Computador', $env:COMPUTERNAME)
+    if ($m.Serie) { , @('Serie', $m.Serie) }
+    , @('Windows', "$($os.Caption -replace '^Microsoft ') (build $($os.BuildNumber))")
+    , @('Processador', "$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)".Trim())
+    , @('Memoria', ('{0} GB' -f [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)))
+    , @("Disco $env:SystemDrive", ('{0} livres de {1}' -f (Format-TTBytes $c.Free), (Format-TTBytes ($c.Free + $c.Used))))
+  ) | ForEach-Object { @{ Rotulo = ConvertTo-TTAcento $_[0]; Valor = "$($_[1])" } }
+}
+
+# Pergunta para a janela e espera. Janela fechada = '0' (cancelar).
+function Read-TTResposta([hashtable]$Pergunta) {
+  $j = $script:TT_Janela; $j.Fila.Enqueue($Pergunta); $r = $null
+  while (-not $j.Respostas.TryTake([ref]$r, 300)) { if ($j.Fechou) { return '0' } }
+  $r
+}
+# Lista com caixas de marcar. Item: Id, Nome, Detalhe, Estado, Cor (do estado), Marcado, Risco. Devolve '1,3,D', como quem digita no menu, ou '0'.
+function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @()) {
+  $l = @(foreach ($i in $Itens) {
+    @{ Id = "$($i.Id)"; Nome = ConvertTo-TTAcento $i.Nome; Detalhe = ConvertTo-TTFrase $i.Detalhe; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
+  })
+  Read-TTResposta @{ T = 'lista'; Itens = $l; Botao = $Botao; Notas = ConvertTo-TTAcento ($Notas -join "`n") }
+}
+
+$TT_JanelaXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="TecnoTools" Width="900" Height="600" MinWidth="700" MinHeight="440" WindowStartupLocation="CenterScreen"
+        Background="#080F1A" Foreground="#D5DBE3" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style x:Key="Botao" TargetType="Button">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="Background" Value="#14203A"/><Setter Property="MinWidth" Value="96"/>
+      <Setter Property="Margin" Value="8,0,0,0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="#2A3A5C" BorderThickness="1" CornerRadius="4" Padding="14,7">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#9AD2EC"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Background" Value="#14203A"/><Setter Property="Foreground" Value="#6C7788"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Linha" TargetType="Button">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="Transparent" BorderBrush="#1C2940" BorderThickness="0,0,0,1" Padding="12,10">
+          <ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Marca" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <Border x:Name="f" Background="Transparent" BorderBrush="#1C2940" BorderThickness="0,0,0,1" Padding="12,9">
+          <DockPanel>
+            <Border x:Name="b" DockPanel.Dock="Left" Width="18" Height="18" CornerRadius="3" BorderBrush="#6C7788" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center">
+              <Path x:Name="v" Data="M 3,8 L 7,12 L 13,4" Stroke="#FFFFFF" StrokeThickness="2" Visibility="Hidden"/></Border>
+            <ContentPresenter/>
+          </DockPanel></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="v" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter TargetName="b" Property="BorderBrush" Value="#3D62E6"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="f" Property="Background" Value="#111C31"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="Background" Value="#111C31"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" Padding="15,9"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#17264A"/><Setter TargetName="b" Property="BorderBrush" Value="#4F75FE"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#6C7788"/></Trigger>
+        </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/><Setter Property="MinWidth" Value="10"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+          <Border Background="#2A3A5C" CornerRadius="4" Margin="2,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+  </Window.Resources>
+  <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <DockPanel Background="#0C1524">
+      <TextBlock DockPanel.Dock="Top" Margin="18,18,12,14" FontSize="18" FontWeight="SemiBold"><Run Foreground="#6D8DFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
+      <TextBlock x:Name="Versao" DockPanel.Dock="Bottom" Margin="18,8,12,14" FontSize="12" Foreground="#8A94A3"/>
+      <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Foreground="#8A94A3" FontSize="12" HorizontalAlignment="Left" Margin="18,10,12,0" FocusVisualStyle="{x:Null}">
+        <Button.Template><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border>
+          <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger><Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
+        </ControlTemplate></Button.Template></Button>
+      <TextBlock x:Name="Aviso" DockPanel.Dock="Bottom" Margin="18,8,12,0" FontSize="12" Foreground="#E3B341" TextWrapping="Wrap" Visibility="Collapsed"/>
+      <ListBox x:Name="Menu"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
+    </DockPanel>
+    <Grid Grid.Column="1" Margin="24,18,24,18">
+      <ScrollViewer x:Name="PagInicio" VerticalScrollBarVisibility="Auto">
+        <StackPanel>
+          <TextBlock x:Name="Equipamento" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap"/>
+          <Grid x:Name="Dados" Margin="0,12,0,20"><Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition/></Grid.ColumnDefinitions></Grid>
+          <TextBlock Text="Mais usados" Foreground="#8A94A3" FontSize="13" Margin="0,0,0,4"/>
+          <StackPanel x:Name="Usados"/>
+        </StackPanel>
+      </ScrollViewer>
+      <ScrollViewer x:Name="PagOpcoes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock x:Name="TituloSecao" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,10"/>
+          <StackPanel x:Name="Opcoes"/>
+        </StackPanel>
+      </ScrollViewer>
+      <DockPanel x:Name="PagTarefa" Visibility="Collapsed">
+        <TextBlock x:Name="TituloTarefa" DockPanel.Dock="Top" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,10"/>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+          <Button x:Name="Principal" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#3D62E6" Foreground="#FFFFFF"/>
+          <Button x:Name="Secundario" DockPanel.Dock="Right" Style="{StaticResource Botao}"/>
+          <TextBlock x:Name="Estado" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#8A94A3" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <Grid>
+          <ScrollViewer x:Name="PagLista" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+            <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#8A94A3" Margin="0,12,8,0"/></StackPanel>
+          </ScrollViewer>
+          <RichTextBox x:Name="Saida" IsReadOnly="True" Background="#0C1524" Foreground="#D5DBE3" BorderThickness="0" Padding="8" FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto"/>
+        </Grid>
+      </DockPanel>
+    </Grid>
+  </Grid>
+</Window>
+'@
+
+# Roda na thread da janela. $Elo = o que as duas pontas compartilham. Textos daqui sem acento de proposito (arquivo ASCII).
+$TT_JanelaCodigo = {
+  function Texto([string]$Txt, [string]$Tom = 'texto', [double]$Tam = 14) {
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $Txt; $t.Foreground = $pincel[$Tom]; $t.FontSize = $Tam; $t.TextWrapping = 'Wrap'; $t
+  }
+  # Nome + detalhe a esquerda e uma nota a direita: o mesmo desenho para opcoes e para itens de marcar
+  function Conteudo($Nome, $Detalhe, $Nota, $TomNota, $TomDetalhe = 'dim') {
+    $d = New-Object Windows.Controls.DockPanel
+    if ($Nota) { $n = Texto $Nota $TomNota 12.5; $n.VerticalAlignment = 'Center'; $n.Margin = '12,0,0,0'; [Windows.Controls.DockPanel]::SetDock($n, 'Right'); [void]$d.Children.Add($n) }
+    $p = New-Object Windows.Controls.StackPanel; [void]$p.Children.Add((Texto $Nome))
+    if ($Detalhe) { [void]$p.Children.Add((Texto $Detalhe $TomDetalhe 12.5)) }
+    [void]$d.Children.Add($p); $d
+  }
+  function Opcao($O) {
+    $b = New-Object Windows.Controls.Button; $b.Style = $w.FindResource('Linha'); $b.Tag = $O.Tecla
+    $b.Content = Conteudo $O.Nome $(if ($O.Nota) { "$($O.Detalhe) ($($O.Nota))".Trim() } else { $O.Detalhe }) $(if (-not $O.Janela) { 'menu de texto' }) 'dim'
+    [Windows.Automation.AutomationProperties]::SetName($b, $O.Nome)
+    $b.Add_Click({ if (-not $st.Ocupado) { $st.Ocupado = $true; $Elo.Pedidos.Add($this.Tag) } })
+    $b
+  }
+  function Pagina([string]$Nome) { foreach ($n in 'PagInicio', 'PagOpcoes', 'PagTarefa') { $c[$n].Visibility = $(if ($n -eq $Nome) { 'Visible' } else { 'Collapsed' }) } }
+  function Area([string]$Nome) { foreach ($n in 'PagLista', 'Saida') { $c[$n].Visibility = $(if ($n -eq $Nome) { 'Visible' } else { 'Collapsed' }) } }
+  # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem.
+  function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
+    $st.Espera = $Espera; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
+    foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; $b.Visibility = $(if ($x[1]) { 'Visible' } else { 'Collapsed' }) }
+    $c.Menu.IsEnabled = [bool]$Espera
+  }
+  function Trabalhando { $st.Inicio = Get-Date; $st.Pct = ''; Barra 'Trabalhando...' dim '' '' '' }
+  # Respondeu: a contagem recomeca e o PowerShell do menu segue
+  function Responder([string]$R) { Trabalhando; $Elo.Respostas.Add($R) }
+  function Secao {
+    if ($st.Espera -in 'lista', 'pergunta') { Responder '0' }
+    if ($st.Ocupado -and -not $st.Espera) { $st.Saiu = $true }
+    $i = $c.Menu.SelectedIndex
+    if ($i -le 0) { Pagina PagInicio; return }
+    $x = $Elo.Secoes[$i - 1]; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
+    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Opcao $o)) }
+    Pagina PagOpcoes
+  }
+  # O Windows pode abrir a janela atras do terminal; ligar e desligar o Topmost traz para a frente
+  function Frente { $w.WindowState = 'Normal'; $w.Topmost = $true; [void]$w.Activate(); $w.Topmost = $false }
+  function Contar {
+    $n = @($c.Lista.Children | Where-Object IsChecked).Count
+    $c.Principal.IsEnabled = $n -gt 0; $c.Principal.Content = $(if ($n) { "$($st.Botao) ($n)" } else { $st.Botao })
+  }
+  function Paragrafo { $p = New-Object Windows.Documents.Paragraph; $p.Margin = '0'; $c.Saida.Document.Blocks.Add($p); $st.Par = $p; $p }
+  function Trecho([string]$Txt, [string]$Tom) { $r = New-Object Windows.Documents.Run $Txt; $r.Foreground = $pincel[$Tom]; $r }
+  function Tratar($m) {
+    switch ($m.T) {
+      'dados' {
+        foreach ($x in $m.Linhas) {
+          $g = $c.Dados; $g.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition)); $l = $g.RowDefinitions.Count - 1; $k = 0
+          foreach ($t in (Texto $x.Rotulo dim), (Texto $x.Valor)) { $t.Margin = '0,3'; [Windows.Controls.Grid]::SetRow($t, $l); [Windows.Controls.Grid]::SetColumn($t, $k); [void]$g.Children.Add($t); $k = 1 }
+        }
+      }
+      'inicio' { $st.Ocupado = $true; $st.Saiu = $false; $c.TituloTarefa.Text = $m.Titulo; $c.Saida.Document.Blocks.Clear(); $st.Par = $null; Area Saida; Trabalhando; Pagina PagTarefa }
+      'seg' {
+        if (-not $st.Par) { [void](Paragrafo) }
+        $st.Par.Inlines.Add((Trecho $m.Texto $m.Cor)); if ($m.Quebra) { $st.Par = $null }
+      }
+      'pct' { $st.Pct = " ($($m.Valor)%)" }
+      'linha' {
+        if ($m.Tipo -eq 'titulo' -and $m.Texto -eq $c.TituloTarefa.Text) { return }   # ja esta escrito no alto
+        $p = Paragrafo; $st.Par = $null
+        if ($m.Tipo -eq 'titulo') { $p.Margin = '0,10,0,4'; $r = Trecho $m.Texto ciano; $r.FontWeight = 'Bold'; $p.Inlines.Add($r) }
+        else {
+          $s = @{ ok = 'OK  '; aviso = '!   '; erro = 'X   ' }[$m.Tipo]
+          if ($s) { $p.Inlines.Add((Trecho $s $m.Tipo)) }
+          $p.Inlines.Add((Trecho $m.Texto $(if ($m.Tipo -eq 'ok') { 'texto' } else { $m.Tipo })))
+        }
+      }
+      'lista' {
+        $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $st.Botao = $m.Botao
+        foreach ($x in $m.Itens) {
+          $k = New-Object Windows.Controls.CheckBox; $k.Style = $w.FindResource('Marca'); $k.Tag = $x.Id; $k.IsChecked = $x.Marcado
+          $k.Content = Conteudo $x.Nome $x.Detalhe $x.Estado $x.Cor $(if ($x.Risco) { 'aviso' } else { 'dim' })
+          [Windows.Automation.AutomationProperties]::SetName($k, $x.Nome)
+          $k.Add_Checked({ Contar }); $k.Add_Unchecked({ Contar }); [void]$c.Lista.Children.Add($k)
+        }
+        $st.Inicio = $null; Area PagLista; Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
+      }
+      'pergunta' { $st.Inicio = $null; Area Saida; Barra $m.Texto aviso 'Cancelar' 'Continuar' 'pergunta'; [void]$c.Secundario.Focus() }
+      'fim' {
+        $s = $(if ($st.Inicio) { [int]((Get-Date) - $st.Inicio).TotalSeconds } else { 0 })
+        $st.Ocupado = $false; $st.Inicio = $null; Barra $(if ($s) { "Terminou em $s s" } else { 'Terminou' }) dim 'Copiar texto' 'Voltar' 'fim'
+        if (-not $st.Saiu -and $c.Saida.Document.Blocks.Count -eq 0) { Secao }
+      }
+      'texto' {
+        $st.Ocupado = $true; $st.Saiu = $false; $c.TituloTarefa.Text = $m.Titulo; $c.Saida.Document.Blocks.Clear(); Area Saida; Pagina PagTarefa
+        $p = Paragrafo; $st.Par = $null; $p.Inlines.Add((Trecho 'Aberta no menu de texto, na janela do PowerShell. Termine por ali para voltar.' texto))
+        $st.Inicio = $null; Barra '' dim '' '' ''; $w.WindowState = 'Minimized'
+      }
+      'volta' {
+        $st.Ocupado = $false; Barra '' dim '' '' 'fim'; Secao; Frente
+        if ($m.Aviso) { $c.Aviso.Text = $m.Aviso; $c.Aviso.Visibility = 'Visible' }
+      }
+    }
+  }
+  try {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $w = [Windows.Markup.XamlReader]::Parse($Elo.Xaml)
+    $c = @{}; foreach ($n in [regex]::Matches($Elo.Xaml, 'x:Name="([A-Z]\w+)"')) { $n = $n.Groups[1].Value; $c[$n] = $w.FindName($n) }
+    $pincel = @{}; foreach ($k in $Elo.Cores.Keys) { $pincel[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($Elo.Cores[$k])); $pincel[$k].Freeze() }
+    $st = @{ Ocupado = $false; Espera = 'fim'; Saiu = $false; Inicio = $null; Par = $null; Botao = ''; Pct = '' }
+    $c.Saida.Document.PagePadding = '0'
+    $w.Height = [math]::Min($w.Height, [Windows.SystemParameters]::WorkArea.Height); $w.Width = [math]::Min($w.Width, [Windows.SystemParameters]::WorkArea.Width)   # tela pequena
+    $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
+    foreach ($n in @($Elo.Inicio) + @($Elo.Secoes | ForEach-Object { $_.Nome })) { [void]$c.Menu.Items.Add($n) }
+    foreach ($o in $Elo.Secoes | ForEach-Object { $_.Itens } | Where-Object { $_.Janela }) { [void]$c.Usados.Children.Add((Opcao $o)) }
+    $c.Menu.SelectedIndex = 0
+    $c.Menu.Add_SelectionChanged({ Secao })
+    $c.Menu.Add_PreviewMouseLeftButtonUp({ if ($c.PagTarefa.Visibility -eq 'Visible') { Secao } })   # clicar no grupo ja marcado tambem volta
+    $c.Principal.Add_Click({
+      switch ($st.Espera) {
+        'lista' { $r = @($c.Lista.Children | Where-Object IsChecked | ForEach-Object Tag) -join ','; Area Saida; Responder $r }
+        'pergunta' { Responder 's' }
+        'fim' { Secao }
+      }
+    })
+    $c.Secundario.Add_Click({
+      if ($st.Espera -ne 'fim') { Secao; return }
+      $d = $c.Saida.Document
+      try { [Windows.Clipboard]::SetText((New-Object Windows.Documents.TextRange $d.ContentStart, $d.ContentEnd).Text); $c.Estado.Text = 'Texto copiado' } catch { $c.Estado.Text = 'Nada copiado. Tente de novo.' }
+    })
+    $c.IrTexto.Add_Click({ $Elo.Texto = $true; $w.Close() })
+    $w.Add_KeyDown({ param($o, $e) if ($e.Key -eq 'Escape' -and $st.Espera -and $c.PagTarefa.Visibility -eq 'Visible') { Secao } })
+    $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
+    $w.Add_Closing({ param($o, $e)
+      if ($Elo.Encerrar) { return }
+      if ($st.Ocupado -and -not $st.Espera) { $e.Cancel = $true; $Elo.Texto = $false; $c.Estado.Text = 'Espere a tarefa terminar para fechar.' }
+    })
+    $tempo = New-Object Windows.Threading.DispatcherTimer; $tempo.Interval = [TimeSpan]::FromMilliseconds(120)
+    $tempo.Add_Tick({
+      if ($Elo.Encerrar) { $w.Close(); return }
+      $m = $null; $n = 0
+      while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
+      if ($n) { $c.Saida.ScrollToEnd() }
+      if ($st.Inicio) { $q = [int]((Get-Date) - $st.Inicio).TotalSeconds; if ($q -ge 2) { $c.Estado.Text = $(if ($q -lt 60) { "Trabalhando... $q s$($st.Pct)" } else { "Trabalhando... $([math]::Floor($q / 60)) min $($q % 60) s$($st.Pct)" }) } }
+    })
+    $w.Add_ContentRendered({ Frente })
+    $tempo.Start()
+    [void]$w.ShowDialog()
+    $tempo.Stop()
+  } catch { $Elo.Erro = "$($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber) da janela)" }
+  finally { $Elo.Fechou = $true }
+}
+
+# Uma opcao do menu, com rede de seguranca: um erro inesperado volta ao menu em vez de fechar o TecnoTools.
+function Invoke-TTOpcao($Item) {
+  $falhou = $false
+  try { & $Item.Acao }
+  catch {
+    $falhou = $true
+    Write-TT ("Erro inesperado em '{0}': {1}" -f $Item.Texto, ($_.Exception.Message -replace '\s+', ' ').Trim()) erro
+    Write-TT ("Local: {0}" -f ($_.InvocationInfo.PositionMessage -split "`n")[0]) dim
+    Write-TT 'O que ja tinha sido feito foi mantido. Volte ao menu e tente de novo; se repetir, mande o log.' aviso
+  }
+  if (-not $script:TT_Janela -and ($falhou -or -not $Item.Volta)) { Wait-TT }
+}
+function Start-TTJanela {
+  $fila = 'Collections.Concurrent.BlockingCollection[object]'
+  $j = [hashtable]::Synchronized(@{
+    Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
+    Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Inicio = ConvertTo-TTAcento 'Inicio'
+    Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
+    Cores = @{ texto = '#D5DBE3'; dim = '#8A94A3'; ok = '#3FB950'; aviso = '#E3B341'; erro = '#F85149'; azul = '#6D8DFF'; ciano = '#9AD2EC'; destaque = '#6D8DFF' }
+    Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null
+  })
+  $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
+  $rs.SessionStateProxy.SetVariable('Elo', $j)
+  $ps = [powershell]::Create(); $ps.Runspace = $rs; [void]$ps.AddScript($TT_JanelaCodigo.ToString())
+  $fim = $ps.BeginInvoke()
+  $aviso = 'TecnoTools aberto em janela. Deixe este PowerShell aberto: e ele que faz o trabalho.'
+  try {
+    Write-TT $aviso dim
+    $j.Fila.Enqueue(@{ T = 'dados'; Linhas = @(Get-TTDadosJanela) })
+    while (-not $fim.IsCompleted) {
+      $tecla = $null
+      if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
+      $it = Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1
+      $nome = (Split-TTTexto $it.Texto)[0]
+      if ($it.Janela) {
+        $j.Fila.Enqueue(@{ T = 'inicio'; Titulo = $nome }); $script:TT_Janela = $j
+        try { Invoke-TTOpcao $it } finally { $script:TT_Janela = $null; $j.Fila.Enqueue(@{ T = 'fim' }) }
+      } else {
+        $j.Fila.Enqueue(@{ T = 'texto'; Titulo = $nome })
+        try { Clear-TTTela; Show-TTCabecalho; Write-TTSeg ''; Invoke-TTOpcao $it } finally { $j.Fila.Enqueue(@{ T = 'volta'; Aviso = $(if ($script:TT_PrecisaReiniciar) { ConvertTo-TTAcento 'Reinicie para as mudancas de BIOS valerem.' }) }) }
+        Clear-TTTela; Write-TT $aviso dim
+      }
+    }
+  } finally {
+    $script:TT_Janela = $null
+    if (-not $fim.IsCompleted) { $j.Encerrar = $true; [void]$fim.AsyncWaitHandle.WaitOne(5000) }   # Ctrl+C no menu de texto fecha a janela
+    foreach ($e in @($ps.Streams.Error) | Select-Object -First 5) { Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Janela: {1} (linha {2})" -f (Get-Date), $e.Exception.Message, $e.InvocationInfo.ScriptLineNumber) }
+    $ps.Dispose(); $rs.Dispose()
+  }
+  $script:TT_Sair = -not ($j.Erro -or $j.Texto)   # fechar a janela encerra; com erro ou pelo link, segue no menu de texto
+  if ($j.Erro) { Write-TT "A janela nao abriu ou fechou com erro: $($j.Erro)" erro; Write-TT 'Use o menu de texto.' aviso; Wait-TT }
+}
+
 function Start-TecnoTools {
   if (-not (Test-TTAdmin)) {
     Write-Host 'Abra o PowerShell como ADMINISTRADOR e rode o comando de novo.' -ForegroundColor Red
     return
   }
   Initialize-TTPasta
-  $script:TT_PrecisaReiniciar = $false
+  $script:TT_PrecisaReiniciar = $false; $script:TT_Sair = $false
   $script:TT_BiosDell = $null; $script:TT_BiosLenovo = $null   # rodar de novo na mesma janela le a BIOS de novo
   try { $Host.UI.RawUI.WindowTitle = "TecnoTools $TT_Versao" } catch {}
   Clear-TTTela
@@ -2345,24 +2740,18 @@ function Start-TecnoTools {
   $script:TT_ModoJanela = if ([TT.Con]::GetConsoleMode([TT.Con]::GetStdHandle(-10), [ref]$m)) { $m }
   try {
     Set-TTSelecao $false
+    # Abre direto na janela. Sem tela (acesso remoto por SSH, servico) ou com TECNOTOOLS_TEXTO=1, comeca no menu de texto.
+    $direto = $env:TECNOTOOLS_TEXTO -ne '1' -and [Environment]::UserInteractive
     do {
       $itens = Get-TTItensMenu
-      Show-TTMenu $itens
-      $op = (Read-TT 'Opcao').Trim().ToUpper()
+      if ($direto) { $op = 'J'; $direto = $false }
+      else { Show-TTMenu $itens; $op = (Read-TT 'Opcao (J = abrir em janela)').Trim().ToUpper() }
       $it = $itens | Where-Object { $_.Tecla -eq $op } | Select-Object -First 1
       if ($it -and $it.Acao) {
         Write-TTSeg ''
-        # Rede de seguranca: um erro inesperado numa opcao volta ao menu em vez de fechar o TecnoTools
-        try { & $it.Acao }
-        catch {
-          Write-TT ("Erro inesperado em '{0}': {1}" -f $it.Texto, ($_.Exception.Message -replace '\s+', ' ').Trim()) erro
-          Write-TT ("Local: {0}" -f ($_.InvocationInfo.PositionMessage -split "`n")[0]) dim
-          Write-TT 'O que ja tinha sido feito foi mantido. Volte ao menu e tente de novo; se repetir, mande o log.' aviso
-          if ($it.Volta) { Wait-TT }
-        }
-        if (-not $it.Volta) { Wait-TT }
+        Invoke-TTOpcao $it
       }
-    } while ($op -ne '0')
+    } while ($op -ne '0' -and -not $script:TT_Sair)
     Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
     if ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
   } finally {

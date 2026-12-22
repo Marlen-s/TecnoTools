@@ -386,6 +386,117 @@ Describe 'Tela azul (BSOD)' {
     }
 }
 
+Describe 'Janela (opcao J)' {
+    It 'o desenho carrega e tem todos os controles que o codigo usa' {
+        Add-Type -AssemblyName PresentationFramework
+        $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
+        $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $w.FindName($_) })
+        $faltam -join ', ' | Should BeNullOrEmpty
+    }
+    It 'o codigo da janela nao chama funcao do menu (roda em outra thread, onde elas nao existem)' {
+        @([regex]::Matches($TT_JanelaCodigo.ToString(), '\w+-TT\w+') | ForEach-Object Value) -join ', ' | Should BeNullOrEmpty
+    }
+    It 'tem todas as opcoes do menu, uma vez cada, menos Sair e a propria janela' {
+        $menu = @(Get-TTItensMenu | Where-Object { $_.Tecla -and $_.Tecla -notin '0', 'J' } | ForEach-Object Tecla)
+        $jan = @(Get-TTSecoesJanela | ForEach-Object { $_.Itens } | ForEach-Object { $_.Tecla })
+        $jan -join ' ' | Should Be ($menu -join ' ')
+    }
+    It 'poe acento nas palavras, mas nunca em caminho, e nao muda o alinhamento' {
+        $a = [char]0xE3
+        ConvertTo-TTAcento 'Nao apagar' | Should Be "N${a}o apagar"
+        ConvertTo-TTAcento 'C:\TecnoTools\relatorios\nao\x.html' | Should Be 'C:\TecnoTools\relatorios\nao\x.html'
+        foreach ($p in 'opcao padrao: nao e so', 'E so colar no chamado', 'Nada e apagado', 'copia guardada') { (ConvertTo-TTAcento $p).Length | Should Be $p.Length }
+        ConvertTo-TTFrase 'v1 (cliente)' | Should Be 'v1 (cliente)'
+        ConvertTo-TTFrase 'o Windows recria' | Should Be 'O Windows recria'
+    }
+    Context 'uma opcao rodando na janela' {
+        # A janela de mentira: guarda o que seria mostrado e ja traz as respostas
+        function Janela([string[]]$Respostas = @(), [bool]$Fechou = $false) {
+            $r = New-Object 'Collections.Concurrent.BlockingCollection[object]'; $Respostas | ForEach-Object { $r.Add($_) }
+            $script:TT_Janela = @{ Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Respostas = $r; Fechou = $Fechou }
+        }
+        AfterEach { $script:TT_Janela = $null }
+
+        It 'so o "s" confirma; janela fechada cancela em vez de esperar para sempre' {
+            Janela 's', '0'
+            Read-TTSimNao 'Apagar?' | Should Be $true
+            Read-TTSimNao 'Apagar?' | Should Be $false
+            Janela @() $true
+            Read-TTSimNao 'Apagar?' | Should Be $false
+        }
+        It 'pergunta sem tela na janela da erro em vez de travar' {
+            Janela
+            { Read-TT 'Nome' } | Should Throw
+        }
+        It 'a limpeza apaga so o que foi marcado, e nada se cancelar na lista ou na confirmacao' {
+            Mock Get-TTAlvosLixo { foreach ($n in 'a', 'b') { [pscustomobject]@{ Id = $n; Nome = $n; Caminhos = @(); Padrao = $true; Aviso = '' } } }
+            Mock Get-TTTamanhoCaminhos { 5MB }
+            Mock Add-TTLog { }
+            $script:limpos = @()
+            Mock Clear-TTAlvo { $script:limpos += $Alvo.Id }
+            Janela '0'; Invoke-TTLimpeza
+            Janela '1,2', '0'; Invoke-TTLimpeza
+            $script:limpos.Count | Should Be 0
+            Janela '2', 's'; Invoke-TTLimpeza
+            $script:limpos -join ',' | Should Be 'b'
+        }
+        It 'privacidade aplica so o que foi marcado' {
+            Mock New-TTPontoRestauracao { }
+            Mock Test-TTItemPrivacidade { $false }
+            $script:aplicados = @()
+            Mock Set-TTItemPrivacidade { $script:aplicados += $Item.Id }
+            Mock Add-TTLog { }
+            Janela '0'; Invoke-TTPrivacidade
+            Janela '2,5', '0'; Invoke-TTPrivacidade
+            $script:aplicados.Count | Should Be 0
+            Janela '2,5', 's'; Invoke-TTPrivacidade
+            $script:aplicados -join ',' | Should Be (@(Get-TTItensPrivacidade)[1, 4].Id -join ',')
+        }
+    }
+    Context 'ao abrir o TecnoTools' {
+        Mock Test-TTAdmin { $true }
+        Mock Initialize-TTPasta { }
+        Mock Get-TTMaquina { [pscustomobject]@{ Marca = 'Dell'; Equipamento = 'Teste'; Portatil = $true; BiosWmi = $false } }
+        Mock Clear-TTTela { }
+        Mock Reset-TTTela { }
+        Mock Set-TTSelecao { }
+        Mock Write-TT { }
+        Mock Write-TTSeg { }
+        Mock Write-Host { }
+        Mock Show-TTMenu { $script:passos += 'menu' }
+        Mock Read-TT { '0' }
+        Mock Start-TTJanela { $script:passos += 'janela'; $script:TT_Sair = $script:fechou }
+        AfterEach { $env:TECNOTOOLS_TEXTO = $null }
+
+        It 'abre direto na janela, e fechar a janela encerra sem passar pelo menu de texto' {
+            $script:passos = @(); $script:fechou = $true
+            Start-TecnoTools
+            $script:passos -join ' ' | Should Be 'janela'
+        }
+        It 'cai no menu de texto se a janela falhar ou pelo link "Menu de texto"' {
+            $script:passos = @(); $script:fechou = $false
+            Start-TecnoTools
+            $script:passos -join ' ' | Should Be 'janela menu'
+        }
+        It 'com TECNOTOOLS_TEXTO=1 comeca no menu de texto' {
+            $script:passos = @(); $env:TECNOTOOLS_TEXTO = '1'
+            Start-TecnoTools
+            $script:passos -join ' ' | Should Be 'menu'
+        }
+    }
+    It 'se a janela nao abrir, avisa e volta ao menu de texto' {
+        $script:TT_Maq = [pscustomobject]@{ Equipamento = 'Teste'; Serie = '' }; $script:ditos = @()
+        Mock Write-TT { $script:ditos += "$Tipo $Msg" }
+        Mock Wait-TT { }
+        Mock Get-TTDadosJanela { }
+        $TT_JanelaXaml = '<Window'
+        Start-TTJanela
+        "$($script:ditos)" | Should Match 'erro A janela nao abriu'
+        $script:TT_Sair | Should Be $false
+        $script:TT_Janela | Should BeNullOrEmpty
+    }
+}
+
 Describe 'Relatorio e utilitarios' {
     It 'o relatorio HTML escapa o texto (nome de impressora, app ou modelo vindo da maquina)' {
         $script:TT_Maq = [pscustomobject]@{ Equipamento = 'Dell <b>teste</b>' }
