@@ -1,6 +1,7 @@
 # Testes do tecnotools.ps1: o proprio arquivo, o catalogo de apps, os comandos de desinstalacao, a leitura da BIOS
-# (com o WMI simulado) e o relatorio HTML. Nao precisa de administrador nem muda a maquina: so cria e apaga uma pasta
-# temporaria e a chave HKCU:\Software\TecnoTools-Teste. Umas janelas pretas abrem e fecham sozinhas (desinstalador de mentira).
+# (com o WMI simulado), as ferramentas e as melhorias (sem baixar nem aplicar nada) e o relatorio HTML. Nao precisa de
+# administrador nem muda a maquina: so cria e apaga uma pasta temporaria e chaves HKCU:\Software\TecnoTools-Teste*.
+# Umas janelas pretas abrem e fecham sozinhas (desinstalador de mentira).
 # Rodar no Windows PowerShell 5.1 (Pester 3.4, que ja vem no Windows), na pasta do repositorio:
 #   powershell -NoProfile -Command "Invoke-Pester -Script .\testes\tecnotools.Tests.ps1"
 
@@ -173,7 +174,7 @@ Describe 'Espera do desinstalador' {
 }
 
 Describe 'Ferramentas (opcao F)' {
-    $d = Join-Path $env:TEMP "tt-teste-$PID"
+    $d = Join-Path (Get-Item $env:TEMP).FullName "tt-teste-$PID"   # a TEMP pode vir no formato curto (TECNOP~1)
     AfterEach { if ([IO.Directory]::Exists($d)) { [IO.Directory]::Delete($d, $true) }; $script:TT_PastaSegura = $false }
     It 'so abre programa de pasta em que apenas administradores gravam: ele roda como administrador' {
         foreach ($a in 'local\Microsoft\WinGet\Packages\x\BlueScreenView.exe', 'pf\WinGet\Packages\x\DiskInfo64.exe', 'tt\ferramentas\Autoruns\Autoruns64.exe') {
@@ -185,15 +186,212 @@ Describe 'Ferramentas (opcao F)' {
             $script:TT_PastaSegura = $true;  $com = @((Find-TTFerramentas).Keys | Sort-Object) -join ' '
             $script:TT_PastaSegura = $false; $sem = @((Find-TTFerramentas).Keys | Sort-Object) -join ' '
         } finally { $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} = $antes }
-        "$com | $sem" | Should Be 'Autoruns64.exe DiskInfo64.exe | DiskInfo64.exe'
+        "$com | $sem" | Should Be 'Autoruns CrystalDiskInfo | CrystalDiskInfo'
     }
-    It 'o zip baixado fica na pasta protegida, nunca na TEMP, e some se algo falhar' {
-        Mock Write-TT { }
-        Mock Invoke-WebRequest { $script:zip = $OutFile; [IO.File]::WriteAllText($OutFile, 'isto nao e um zip') }
-        $TT_Dir = $d; $script:TT_PastaSegura = $true
-        Install-TTFerramenta @{ Nome = 'Autoruns'; Url = 'https://exemplo.invalid/Autoruns.zip'; Exe = 'Autoruns64.exe' } | Should BeNullOrEmpty
-        Split-Path $script:zip | Should Be "$d\ferramentas\Autoruns"
-        Test-Path "$d\ferramentas\Autoruns" | Should Be $false
+    It 'toda ferramenta vem por https e tem uma conferencia so: SHA256 (link com versao) ou assinatura (link da ultima)' {
+        $l = @(Get-TTListaFerramentas)
+        $ruins = foreach ($f in $l) {
+            $com = [regex]::IsMatch((Split-Path $f.Url -Leaf), '\d[._]\d|hwi_\d')   # versao no nome do arquivo
+            if ($f.Url -notlike 'https://*' -or $f.Url -notmatch '\.(zip|exe)$|LinkId=\d+$') { "$($f.Nome): link" }
+            if ($f.Exe -match '\.\.|^\\|:' -or $f.Exe -notlike '*.exe' -or $f.Nome.Length -gt 40 -or -not $f.Detalhe) { "$($f.Nome): dados" }
+            if ([bool]$f.Sha -eq [bool]$f.Assina -or ($f.Sha -and $f.Sha -cnotmatch '^[0-9a-f]{64}$')) { "$($f.Nome): conferencia" }
+            if ($com -and -not $f.Sha) { "$($f.Nome): link com versao pede Sha" }
+        }
+        @($ruins) -join '; ' | Should BeNullOrEmpty
+        foreach ($c in { $_.Nome }, { Get-TTPastaFerramenta $_ }, { Split-Path $_.Exe -Leaf }) { @($l | ForEach-Object $c | Select-Object -Unique).Count | Should Be $l.Count }
+        $g = @($l | ForEach-Object { $_.Grupo }); $n = 1; for ($i = 1; $i -lt $g.Count; $i++) { if ($g[$i] -ne $g[$i - 1]) { $n++ } }
+        $n | Should Be @($g | Select-Object -Unique).Count   # cada grupo num bloco so
+    }
+    Context 'baixar e abrir' {
+        Mock Write-TT { $script:msg += "$Tipo $Msg" }
+        Mock Write-TTEspera { }
+        Mock Add-TTLog { }
+        Mock Protect-TTPasta { [void][IO.Directory]::CreateDirectory($Caminho) }   # a de verdade pede administrador
+        Mock Invoke-WebRequest { $script:baixado = $OutFile; [IO.File]::Copy($script:origem, $OutFile) }
+        $TT_Dir = $d; $w = "$env:SystemRoot\System32\where.exe"
+        BeforeEach {
+            $script:TT_PastaSegura = $true; $script:msg = @(); $script:origem = $w
+            [void][IO.Directory]::CreateDirectory("$d\zip\x64"); [IO.File]::WriteAllText("$d\zip\x64\a.exe", 'programa')
+            Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory("$d\zip", "$d\a.zip")
+        }
+        It 'zip com o SHA certo: extrai na pasta protegida e nao deixa o zip para tras' {
+            $script:origem = "$d\a.zip"; $sha = (Get-FileHash "$d\a.zip").Hash.ToLower()
+            Save-TTFerramenta @{ Nome = 'A 1'; Url = 'https://exemplo.invalid/a.zip'; Exe = 'x64\a.exe'; Sha = $sha } | Should Be "$d\ferramentas\A1\x64\a.exe"
+            Split-Path $script:baixado | Should Be "$d\ferramentas\A1"
+            @(Get-ChildItem "$d\ferramentas\A1").Name -join ' ' | Should Be 'x64'
+        }
+        It 'executavel unico assinado: fica com o nome do programa' {
+            Save-TTFerramenta @{ Nome = 'W'; Url = 'https://exemplo.invalid/latest'; Exe = 'w.exe'; Assina = 'Microsoft Windows'; Ini = 'a=1' } | Should Be "$d\ferramentas\W\w.exe"
+            [IO.File]::ReadAllText("$d\ferramentas\W\w.ini") | Should Be 'a=1'
+        }
+        It 'SHA diferente, outra assinatura, zip estragado ou sem o programa: nada fica na maquina nem e aberto' {
+            $zip = (Get-FileHash "$d\a.zip").Hash
+            foreach ($f in @{ Exe = 'w.exe'; Url = 'https://exemplo.invalid/w'; Sha = '0' * 64 }, @{ Exe = 'w.exe'; Url = 'https://exemplo.invalid/w'; Assina = 'Outra Empresa' },
+                @{ Exe = 'w.exe'; Url = 'https://exemplo.invalid/w.zip'; Assina = 'Microsoft Windows' }, @{ Exe = 'b.exe'; Url = 'https://exemplo.invalid/a.zip'; Sha = $zip; De = "$d\a.zip" },
+                @{ Exe = 'x64\a.exe'; Url = 'https://exemplo.invalid/a.zip'; Assina = 'Microsoft Windows'; De = "$d\a.zip" }) {
+                $script:origem = if ($f.De) { $f.De } else { $w }; $f.Nome = 'T'
+                Save-TTFerramenta $f | Should BeNullOrEmpty
+                Test-Path "$d\ferramentas\T" | Should Be $false
+            }
+            @($script:msg -like 'erro T: nao foi possivel baixar*').Count | Should Be 5
+        }
+        It 'sem a pasta protegida nao baixa nada' {
+            $script:TT_PastaSegura = $false
+            Save-TTFerramenta @{ Nome = 'W'; Url = 'https://exemplo.invalid/w'; Exe = 'w.exe'; Assina = 'Microsoft Windows' } | Should BeNullOrEmpty
+            Assert-MockCalled Invoke-WebRequest -Exactly 0 -Scope It
+        }
+        It 'a que vence e baixada de novo' {
+            [void][IO.Directory]::CreateDirectory("$d\ferramentas\MicrosoftSafetyScanner"); $a = "$d\ferramentas\MicrosoftSafetyScanner\msert.exe"; [IO.File]::WriteAllText($a, 'x')
+            (Find-TTFerramentas)['Microsoft Safety Scanner'] | Should Be $a
+            [IO.File]::SetLastWriteTime($a, (Get-Date).AddDays(-11))
+            (Find-TTFerramentas)['Microsoft Safety Scanner'] | Should BeNullOrEmpty
+        }
+        It 'abre com a TEMP na pasta protegida e devolve a TEMP, mesmo com erro; argumento e dica so na copia baixada' {
+            $antes = "$env:TEMP|$env:TMP"; $script:abriu = @()
+            Mock Start-Process { $script:abriu += "$(Split-Path $FilePath -Leaf) [$ArgumentList] $($env:TEMP -eq "$d\ferramentas\temp" -and $env:TMP -eq $env:TEMP)"; if ($FilePath -like '*ruim*') { throw 'nao abriu' } }
+            $f = @{ Nome = 'IP'; Exe = 'ip.exe'; Arg = '/X'; Dica = 'marque Executar' }
+            Start-TTFerramenta $f "$d\ferramentas\IP\ip.exe"; "$env:TEMP|$env:TMP" | Should Be $antes
+            Start-TTFerramenta $f 'C:\Program Files\IP\ip.exe'
+            Start-TTFerramenta $f 'C:\Program Files\IP\ruim.exe'; "$env:TEMP|$env:TMP" | Should Be $antes
+            $script:abriu -join '; ' | Should Be 'ip.exe [/X] True; ip.exe [] True; ruim.exe [] True'
+            @($script:msg -like '*marque Executar').Count | Should Be 1
+        }
+        It 'a lista abre a que ja esta na maquina, baixa a que falta e so apaga as baixadas com o Sim' {
+            [void][IO.Directory]::CreateDirectory("$d\ferramentas\Autoruns"); [IO.File]::WriteAllText("$d\ferramentas\Autoruns\Autoruns64.exe", 'x')
+            Mock Save-TTFerramenta { $script:fez += "baixou $($F.Nome)"; if ($F.Nome -ne 'TCPView') { 'C:\x.exe' } }
+            Mock Start-TTFerramenta { $script:fez += "abriu $($F.Nome)" }
+            Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+            $script:fez = @(); $script:quero = 'Autoruns', 'TCPView', 'PuTTY'; Invoke-TTFerramentas
+            $script:fez -join '; ' | Should Be 'baixou TCPView; baixou PuTTY; abriu PuTTY; abriu Autoruns'
+            $script:itens[-1].Nome | Should Be 'Apagar as ferramentas baixadas'
+            $script:quero = 'Apagar as ferramentas baixadas'
+            Mock Read-TTSimNao { $false }; Invoke-TTFerramentas; Test-Path "$d\ferramentas\Autoruns" | Should Be $true
+            Mock Read-TTSimNao { $true };  Invoke-TTFerramentas; Test-Path "$d\ferramentas" | Should Be $false
+            Invoke-TTFerramentas; $script:itens[-1].Nome | Should Not Match 'Apagar'
+        }
+        It 'a tela azul (opcao E) so baixa o BlueScreenView se o tecnico aceitar' {
+            Mock Find-TTFerramentas { @{} }; Mock Save-TTFerramenta { "novo $($F.Nome)" }
+            Get-TTBlueScreenView | Should BeNullOrEmpty
+            Get-TTBlueScreenView -Baixar | Should Be 'novo BlueScreenView'
+        }
+    }
+    It 'pasta de dono estranho, com atalho dentro ou que nao existe nao e confiavel' {
+        [void][IO.Directory]::CreateDirectory("$d\sub")
+        $adm = (Get-Acl -LiteralPath $d).GetOwner([Security.Principal.SecurityIdentifier]).Value -in 'S-1-5-32-544', 'S-1-5-18'   # depende de rodar como administrador
+        Test-TTPastaConfiavel $d | Should Be $adm
+        cmd.exe /c mklink /J "$d\sub\atalho" "$env:SystemRoot" | Out-Null
+        try { Test-TTPastaConfiavel $d | Should Be $false } finally { [IO.Directory]::Delete("$d\sub\atalho") }
+        Test-TTPastaConfiavel "$d\nao-existe" | Should Be $false
+    }
+}
+
+Describe 'Melhorias do Windows (opcao M)' {
+    $k = "HKCU:\Software\TecnoTools-Teste-$PID"
+    AfterEach { if (Test-Path $k) { Remove-Item $k -Recurse -Force }; $script:TT_Janela = $null }
+    Mock Write-TT { $script:msg += $Msg }
+    Mock Write-TTSeg { $script:seg += $Texto }
+    Mock Write-TTEspera { }
+    Mock Add-TTLog { }
+    Mock Get-TTTarefa { if ($script:tar.Contains($Caminho)) { $script:tar[$Caminho] } }   # agenda de mentira
+    $script:tar = @{}
+
+    It 'aplica e desfaz numero, texto, binario e valor padrao da chave; o que o Windows traz volta ao valor dele, o resto e apagado' {
+        $it = [pscustomobject]@{ Reg = @("$k\a", 'num', 0), @("$k\a", 'comPadrao', 0, 1), @("$k\a", 'texto', '0', '1'), @("$k\a", 'bin', [byte[]](144, 18), [byte[]](158, 30)), @("$k\b\c", '(default)', '') }
+        Test-TTItemPrivacidade $it | Should Be $false
+        Set-TTItemPrivacidade $it
+        Test-TTItemPrivacidade $it | Should Be $true
+        $r = Get-Item "$k\a"; @('num', 'comPadrao', 'texto', 'bin' | ForEach-Object { $r.GetValueKind($_) }) -join ' ' | Should Be 'DWord DWord String Binary'
+        Set-TTItemPrivacidade $it -Desfazer
+        @(Get-TTPartesItem $it) -contains $true | Should Be $false
+        $r = Get-Item "$k\a"; "$($r.GetValueNames() -join ' ') = $($r.GetValue('comPadrao')) $($r.GetValue('texto')) $($r.GetValue('bin') -join ',')" | Should Be 'comPadrao texto bin = 1 1 158,30'
+        Test-Path "$k\b\c" | Should Be $false
+    }
+    It 'servicos: desliga e para; desfazer volta ao inicio de fabrica e religa so o automatico; recusa do Windows vira erro' {
+        $script:sc = @(); $script:cod = 0
+        function sc.exe { $script:sc += "$args"; $global:LASTEXITCODE = $script:cod }
+        Mock Get-Service { if ($Name -ne 'naoexiste') { 'x' } }
+        Mock Stop-Service { $script:sc += "para $Name" }
+        Mock Start-Service { $script:sc += "liga $Name" }
+        $it = [pscustomobject]@{ Servicos = 'a demand', 'b delayed-auto', 'naoexiste auto' }
+        Set-TTItemPrivacidade $it; Set-TTItemPrivacidade $it -Desfazer
+        $script:sc -join '; ' | Should Be 'config a start= disabled; para a; config b start= disabled; para b; config a start= demand; config b start= delayed-auto; liga b'
+        $script:cod = 5
+        $(try { Set-TTServico 'a demand' } catch { "$_" }) | Should Match 'codigo 5'
+    }
+    It 'tarefas: desliga e religa; a que nao existe nesta maquina nao conta' {
+        $script:tar = @{ '\x' = [pscustomobject]@{ Enabled = $true } }
+        $it = [pscustomobject]@{ Tarefas = '\x', '\nao-existe' }
+        "$(@(Get-TTPartesItem $it))" | Should Be 'False'
+        Set-TTItemPrivacidade $it; "$(@(Get-TTPartesItem $it)) $(Test-TTItemDesfazer $it)" | Should Be 'True True'
+        Set-TTItemPrivacidade $it -Desfazer; "$(@(Get-TTPartesItem $it)) $(Test-TTItemDesfazer $it)" | Should Be 'False False'
+    }
+    It 'servico: le o inicio no registro; o que nao existe nao conta, e item sem nenhuma parte nao da para desfazer' {
+        "$(@(Get-TTPartesItem ([pscustomobject]@{ Servicos = 'EventLog auto', 'tt-nao-existe auto' })))" | Should Be 'False'
+        Test-TTItemDesfazer ([pscustomobject]@{ Servicos = 'tt-nao-existe auto' }) | Should Be $false
+    }
+    Context 'a lista' {
+        Mock Get-TTHiberfil { 'ligada' }
+        # Funcao em vez de Mock: o Pester 3.4 nao simula os comandos de disco. A lista procura estes primeiro
+        function Get-PhysicalDisk { [pscustomobject]@{ DeviceId = '0'; MediaType = $script:disco } }
+        function Get-Partition { [pscustomobject]@{ DiskNumber = 0 } }
+        BeforeEach { $script:disco = 'HDD' }
+        $script:TT_Maq = [pscustomobject]@{ Portatil = $true }
+        It 'todo item cabe na tela, tem caminho e valor validos e volta para um valor diferente do que aplica' {
+            Mock Get-TTPartesItem { $true }   # ja aplicadas aparecem todas, mesmo as que nao servem para esta maquina
+            $l = @(Get-TTItensMelhorias); $l.Count | Should Be 19
+            $ruins = foreach ($i in $l) {
+                if ($i.Nome.Length -gt 40 -or -not $i.Detalhe) { "$($i.Nome): texto" }
+                foreach ($r in $i.Reg) {
+                    if ($r.Count -notin 3, 4 -or $r[0] -notmatch '^(HK(LM|CU):|Registry::HKEY_USERS)\\' -or $r[0] -match '\\\\|\\$' -or ($r[2] -isnot [int] -and $r[2] -isnot [string] -and $r[2] -isnot [byte[]])) { "$($i.Nome): $($r -join ',')" }
+                    if ($r.Count -eq 4 -and ("$($r[2])" -eq "$($r[3])" -or $r[2].GetType() -ne $r[3].GetType())) { "$($i.Nome): padrao de $($r[1])" }
+                }
+                foreach ($x in $i.Servicos) { if ($x -cnotmatch '^\w+ (demand|auto|delayed-auto)$') { "$($i.Nome): $x" } }
+                foreach ($x in $i.Tarefas) { if ($x -notlike '\Microsoft\*') { "$($i.Nome): $x" } }
+            }
+            @($ruins) -join '; ' | Should BeNullOrEmpty
+            @($l.Nome | Select-Object -Unique).Count | Should Be $l.Count
+            ($l.Servicos | Where-Object { $_ }) -join ' ' | Should Not Match 'WSearch|dmwappush|wuauserv|BITS|UsoSvc|DoSvc|Spooler|WinDefend|SecurityHealth|mpssvc|EventLog|Schedule'
+            (@(foreach ($i in $l) { foreach ($r in $i.Reg) { "$($r[0])\$($r[1])" } }) -join ' ') | Should Not Match 'DisableAntiSpyware|DisableRealtime|Tamper|EnableLUA|FeatureSettings|HypervisorEnforced|DisabledComponents|WindowsUpdate'
+        }
+        It 'so os recomendados vem marcados, e menos os ja aplicados; pela metade, aparece "em parte"' {
+            Mock Get-TTPartesItem { $script:n++; if ($script:n -eq 1) { $true } elseif ($script:n -eq 2) { $true, $false } else { $false } }; $script:n = 0
+            $l = @(Get-TTItensMelhorias)
+            "$($l[0].Estado) $($l[0].Ativo) $($l[0].Padrao) | $($l[1].Estado) $($l[1].Ativo) $($l[1].Padrao) | $($l[2].Estado) $($l[2].Ativo) $($l[2].Padrao)" | Should Be 'aplicado True False | em parte False True | padrao False True'
+            @($l | Where-Object { $_.Padrao -and ($_.Risco -or $_.Grupo -notlike 'Recomendados*') }).Count | Should Be 0
+            @($l | Where-Object { $_.Grupo -like 'Recomendados*' }).Count | Should Be 7
+        }
+        It 'o que nao serve para a maquina some (computador de mesa com SSD, sem hibernacao); o que nao existe tambem' {
+            Mock Get-TTPartesItem { $false }
+            Mock Get-TTHiberfil { }
+            $script:disco = 'SSD'; $script:TT_Maq = [pscustomobject]@{ Portatil = $false }
+            $n = @(Get-TTItensMelhorias).Nome -join ';'
+            $n | Should Not Match 'Inicializacao|Suspender|tomada|SysMain'
+            $n | Should Match 'widgets.*DiagTrack'
+            Mock Get-TTPartesItem { }
+            @(Get-TTItensMelhorias).Count | Should Be 0
+        }
+    }
+    Context 'aplicar e desfazer' {
+        $script:lista = @(foreach ($n in 'a', 'b') { [pscustomobject]@{ Grupo = "grupo $n"; Nome = $n; Detalhe = 'x'; Reg = , @("$k\m", $n, 1); Ativo = $n -eq 'b'; Estado = 'padrao'; Padrao = $n -eq 'a'
+            Acao = { param($a) Set-TTItemPrivacidade $a -Desfazer:$a.Ativo } } })
+        Mock Get-TTItensMelhorias { $script:lista }
+        Mock New-TTPontoRestauracao { $script:fez += 'ponto' }
+        Mock Set-TTItemPrivacidade { $script:fez += "$(if ($Desfazer) { 'desfaz' } else { 'aplica' }) $($Item.Nome)" }
+        BeforeEach { $script:fez = @(); $script:msg = @(); $script:seg = @() }
+        It 'cancelar nao muda nada; com o Sim, cria o ponto de restauracao e so entao aplica ou desfaz' {
+            Mock Read-TTEscolha { $script:lista }
+            Mock Read-TTSimNao { $false }; Invoke-TTMelhorias; $script:fez.Count | Should Be 0
+            Mock Read-TTSimNao { $true };  Invoke-TTMelhorias; $script:fez -join '; ' | Should Be 'ponto; aplica a; desfaz b'
+            @($script:seg -match '^\s+(aplicar|desfazer) ').Count | Should Be 4
+        }
+        It 'a opcao R lista as aplicadas, pergunta e desfaz so elas; um erro numa nao impede as outras' {
+            Mock Test-TTItemDesfazer { $script:desf }
+            Mock Read-TTSimNao { $script:resp }
+            $script:desf = $false; $script:resp = $true;  Undo-TTMelhorias; $script:msg.Count + $script:fez.Count | Should Be 0
+            $script:desf = $true;  $script:resp = $false; Undo-TTMelhorias; $script:fez.Count | Should Be 0; $script:msg[0] | Should Match 'aplicadas: a, b\.'
+            Mock Set-TTItemPrivacidade { if ($Item.Nome -eq 'a') { throw 'recusado' }; $script:fez += "desfaz $($Item.Nome) $Desfazer" }
+            $script:resp = $true; Undo-TTMelhorias; $script:fez -join '; ' | Should Be 'desfaz b True'; $script:msg -join '|' | Should Match 'a: recusado'
+        }
     }
 }
 
@@ -303,6 +501,16 @@ Describe 'Menus e perguntas' {
         $null = Read-TTEscolha @(@{ Nome = 'x' })
         $script:perg[0] | Should Match 'Enter = recomendados'
         $script:perg[1] | Should Not Match 'Enter'
+    }
+    It 'o titulo de cada grupo aparece uma vez no menu de texto e vai para a janela' {
+        Mock Read-TT { '0' }
+        Mock Write-TTSeg { $script:seg += $Texto }
+        $script:seg = @(); $l = foreach ($g in 'Um', 'Um', 'Dois', '') { [pscustomobject]@{ Nome = 'n'; Grupo = $g } }
+        $null = Read-TTEscolha $l
+        @($script:seg -match '^  (Um|Dois)$') -join ',' | Should Be '  Um,  Dois'
+        Mock Read-TTResposta { $script:enviado = $Pergunta; '0' }
+        $script:TT_Janela = @{}; try { $null = Read-TTEscolha $l } finally { $script:TT_Janela = $null }
+        @($script:enviado.Itens | ForEach-Object { $_.Grupo }) -join ',' | Should Be 'Um,Um,Dois,'
     }
 }
 

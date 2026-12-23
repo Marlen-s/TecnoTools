@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.5.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.6.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -121,16 +121,32 @@ function Write-TTEspera([string]$Texto) {
 # ProgramData deixa qualquer usuario criar pastas. Se alguem sem administrador criou C:\ProgramData\TecnoTools
 # antes (ou colocou um atalho/juncao dentro dela), o log e os relatorios poderiam ser gravados em outro lugar.
 # Por isso: dono tem de ser Administradores ou SYSTEM, nada dentro pode ser juncao/link, e so administradores gravam.
-# Percorre na mao (sem -Recurse) para nunca entrar numa juncao.
+# Percorre na mao (sem -Recurse) para nunca entrar numa juncao. Direto no .NET: as ferramentas portateis passam de mil
+# arquivos, e com o Get-Acl isto levaria 2 s a mais em cada abertura.
 function Test-TTPastaConfiavel([string]$Caminho) {
-  $i = Get-Item -LiteralPath $Caminho -Force -ErrorAction SilentlyContinue
-  if (-not $i -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
-  try { $dono = (Get-Acl -LiteralPath $i.FullName -ErrorAction Stop).GetOwner([Security.Principal.SecurityIdentifier]).Value } catch { return $false }
-  if ($dono -notin 'S-1-5-32-544', 'S-1-5-18') { return $false }
-  if ($i.PSIsContainer) {
-    foreach ($f in @(Get-ChildItem -LiteralPath $i.FullName -Force -ErrorAction SilentlyContinue)) { if (-not (Test-TTPastaConfiavel $f.FullName)) { return $false } }
+  $fila = New-Object Collections.Generic.Stack[object]; $fila.Push((Get-Item -LiteralPath $Caminho -Force -ErrorAction SilentlyContinue))
+  while ($fila.Count) {
+    $i = $fila.Pop()
+    if (-not $i -or ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    try {
+      $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl($i, 'Owner') } else { $i.GetAccessControl('Owner') }
+      if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-32-544', 'S-1-5-18') { return $false }
+      if ($i -is [IO.DirectoryInfo]) { foreach ($f in $i.GetFileSystemInfos()) { $fila.Push($f) } }
+    } catch { $i.Refresh(); if ($i.Exists) { return $false } }   # sumiu no meio (temporario de uma ferramenta aberta): nao e suspeito
   }
   $true
+}
+# Cria a pasta, ou acerta a que existe: so administradores gravam. Sem $Leitura, usuario comum nem ve o que tem dentro.
+function Protect-TTPasta([string]$Caminho, [switch]$Leitura) {
+  New-Item -ItemType Directory -Path $Caminho -Force -ErrorAction Stop | Out-Null
+  $acl = New-Object Security.AccessControl.DirectorySecurity
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+  $regras = @{ 'S-1-5-32-544' = 'FullControl'; 'S-1-5-18' = 'FullControl' }; if ($Leitura) { $regras['S-1-5-32-545'] = 'ReadAndExecute' }
+  foreach ($s in $regras.Keys) {
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (New-Object Security.Principal.SecurityIdentifier $s), $regras[$s], 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+  }
+  Set-Acl -LiteralPath $Caminho -AclObject $acl -ErrorAction Stop
 }
 function Add-TTLog([string]$Linha) {
   if ($script:TT_PastaSegura) { Add-Content -Path $TT_Log -Value $Linha -ErrorAction SilentlyContinue }
@@ -146,18 +162,8 @@ function Initialize-TTPasta {
       Write-TT "A pasta $TT_Dir tinha dono ou atalho estranho e foi movida para $novo (confira o conteudo)." aviso
     }
   }
-  try {
-    New-Item -ItemType Directory -Path $TT_Dir -Force -ErrorAction Stop | Out-Null
-    $acl = New-Object Security.AccessControl.DirectorySecurity
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
-    $heranca = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-    foreach ($r in @(@('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
-      $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule (New-Object Security.Principal.SecurityIdentifier $r[0]), $r[1], $heranca, 'None', 'Allow'))
-    }
-    Set-Acl -LiteralPath $TT_Dir -AclObject $acl -ErrorAction Stop
-    $script:TT_PastaSegura = $true
-  } catch { Write-TT "Nao foi possivel proteger $TT_Dir ($($_.Exception.Message)). Log e relatorios desativados nesta sessao." aviso }
+  try { Protect-TTPasta $TT_Dir -Leitura; $script:TT_PastaSegura = $true }
+  catch { Write-TT "Nao foi possivel proteger $TT_Dir ($($_.Exception.Message)). Log e relatorios desativados nesta sessao." aviso }
 }
 # Linha "rotulo ..... valor" com o valor colorido.
 function Write-TTValor([string]$Rotulo, $Valor, [string]$Cor = 'texto') {
@@ -1015,13 +1021,12 @@ function Merge-TTTelasAzuis([array]$Eventos, [array]$Dumps, [array]$Arquivos) {
   @($telas | Sort-Object Hora -Descending)
 }
 
-function Get-TTBlueScreenView([switch]$Instalar) {
-  $f = Get-TTListaFerramentas | Where-Object Nome -eq 'BlueScreenView'
-  $exe = (Find-TTFerramentas)[$f.Exe]
-  if (-not $exe -and $Instalar) { $exe = Install-TTFerramenta $f }
+function Get-TTBlueScreenView([switch]$Baixar) {
+  $exe = (Find-TTFerramentas)['BlueScreenView']
+  if (-not $exe -and $Baixar) { $exe = Save-TTFerramenta (Get-TTListaFerramentas | Where-Object { $_.Nome -eq 'BlueScreenView' }) }
   $exe
 }
-# Tudo junto: eventos + minidumps (com o BlueScreenView, se ja estiver na maquina ou se $Instalar).
+# Tudo junto: eventos + minidumps (com o BlueScreenView, se ja estiver na maquina ou se o tecnico aceitar baixar).
 function Get-TTTelasAzuis([switch]$Perguntar) {
   $ev = @(Get-TTEventosBsod)
   $pasta = "$env:SystemRoot\Minidump"
@@ -1031,7 +1036,7 @@ function Get-TTTelasAzuis([switch]$Perguntar) {
     $exe = Get-TTBlueScreenView
     if (-not $exe -and $Perguntar) {
       Write-TT "Ha $($arqs.Count) arquivo(s) de despejo. O BlueScreenView (NirSoft, gratuito) le esses arquivos e aponta o driver provavel." texto
-      if (Read-TTSimNao 'Baixar e instalar o BlueScreenView pelo winget?') { $exe = Get-TTBlueScreenView -Instalar }
+      if (Read-TTSimNao 'Baixar o BlueScreenView? Ele nao e instalado.') { $exe = Get-TTBlueScreenView -Baixar }
     }
     if ($exe) { Write-TT 'Lendo os despejos com o BlueScreenView...' dim; $dumps = @(Read-TTBlueScreenView $exe $pasta) }
   }
@@ -1652,93 +1657,159 @@ function Get-TTScriptOffice {
   [IO.File]::WriteAllText($dest, "$txt", (New-Object Text.UTF8Encoding $true))
   $dest
 }
+# ---------- ferramentas (opcao F) ----------
+# Todas portateis: um zip ou um executavel so, baixado do fabricante para a pasta protegida e aberto de la. Nada e instalado.
+# Como rodam de administrador, cada uma e conferida antes. Assina = nome no certificado, para o link que sempre entrega a
+# ultima versao. Sha = SHA256 do arquivo testado, para o link com versao (para atualizar, trocar o link e o Sha juntos).
+# Dias = vence e e baixada de novo. Risco (amarelo) = pede licenca paga em empresa ou pode deixar aparelho sem driver.
+# Ini = configuracao gravada ao lado do programa.
+# Ficaram de fora: WizTree (pago em empresa) e as de senha da NirSoft (o antivirus bloqueia).
 function Get-TTListaFerramentas {
-  # So ferramentas que a empresa pode usar sem pagar, ou com o aviso da licenca (WizTree ficou de fora: pago em empresa).
-  # Sysinternals vem direto da Microsoft: o arquivo muda sem mudar o endereco e o winget recusa (hash nao confere).
+  $ms = 'Microsoft Corporation'; $sys = 'https://download.sysinternals.com/files'; $sf = 'https://downloads.sourceforge.net/project'; $gh = 'https://github.com'
   @(
-    @{ Nome = 'CrystalDiskInfo'; Id = 'CrystalDewWorld.CrystalDiskInfo'; Exe = 'DiskInfo64.exe'; Detalhe = 'saude do disco (SMART)' }
-    @{ Nome = 'HWiNFO'; Id = 'REALiX.HWiNFO'; Exe = 'HWiNFO64.exe'; Detalhe = 'sensores e hardware (empresa: licenca Pro)'; Risco = $true }
-    @{ Nome = 'Autoruns'; Url = 'https://download.sysinternals.com/files/Autoruns.zip'; Exe = 'Autoruns64.exe'; Detalhe = 'tudo o que inicia com o Windows' }
-    @{ Nome = 'Process Explorer'; Url = 'https://download.sysinternals.com/files/ProcessExplorer.zip'; Exe = 'procexp64.exe'; Detalhe = 'processos em detalhe (quem trava o arquivo)' }
-    @{ Nome = 'Advanced IP Scanner'; Id = 'Famatech.AdvancedIPScanner'; Exe = 'advanced_ip_scanner.exe'; Detalhe = 'aparelhos na rede' }
-    @{ Nome = 'WinDirStat'; Id = 'WinDirStat.WinDirStat'; Exe = 'WinDirStat.exe'; Detalhe = 'o que ocupa o disco, em mapa' }
-    @{ Nome = 'BlueScreenView'; Id = 'NirSoft.BlueScreenView'; Exe = 'BlueScreenView.exe'; Detalhe = 'telas azuis em detalhe (a opcao E ja le sozinha)' }
+    @{ Grupo = 'Disco e arquivos'; Nome = 'CrystalDiskInfo'; Detalhe = 'saude do disco (SMART)'; Exe = 'DiskInfo64.exe'
+      Url = "$sf/crystaldiskinfo/9.9.5/CrystalDiskInfo9_9_5.zip"; Sha = '1a4cb60b54f721acd878046fd248e911718662450ec843c717d2608a7b5ce4d7' }
+    @{ Grupo = 'Disco e arquivos'; Nome = 'CrystalDiskMark'; Detalhe = 'velocidade do disco'; Exe = 'DiskMark64.exe'
+      Url = "$sf/crystaldiskmark/9.0.3/CrystalDiskMark9_0_3.zip"; Sha = 'e0c1e76a8ca5df524ffb83b4553cc8f27e539feb3c2a692cc41189783c494b78' }
+    @{ Grupo = 'Disco e arquivos'; Nome = 'WinDirStat'; Detalhe = 'o que ocupa o disco, em mapa'; Exe = 'x64\WinDirStat.exe'
+      Url = "$gh/windirstat/windirstat/releases/latest/download/WinDirStat.zip"; Assina = 'Open Source Developer Bryan Berns' }
+    # Sem o Ini ele continuaria na bandeja depois de fechado, como administrador, ao alcance de quem usa a maquina
+    @{ Grupo = 'Disco e arquivos'; Nome = 'Everything'; Detalhe = 'acha qualquer arquivo pelo nome, na hora'; Exe = 'everything.exe'; Ini = "[Everything]`r`nrun_in_background=0"
+      Url = 'https://www.voidtools.com/Everything-1.4.1.1032.x64.zip'; Sha = '698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c' }
+    @{ Grupo = 'Disco e arquivos'; Nome = 'PhotoRec'; Detalhe = 'recupera arquivos apagados; salve o resultado em outro disco'; Exe = 'testdisk-7.2\qphotorec_win.exe'
+      Url = 'https://www.cgsecurity.org/testdisk-7.2.win64.zip'; Sha = 'e97e203ce77b6b1a3a37d01beccf069dc6c4632b579ffbb82ae739cdda229f38' }
+    @{ Grupo = 'Hardware'; Nome = 'HWMonitor'; Detalhe = 'temperaturas, ventoinhas e bateria'; Exe = 'HWMonitor_x64.exe'
+      Url = 'https://download.cpuid.com/hwmonitor/hwmonitor_1.68.zip'; Sha = '8888216170042c9be33771728521df046f6ceecbba397945c976e899570743a6' }
+    @{ Grupo = 'Hardware'; Nome = 'CPU-Z'; Detalhe = 'processador, memoria e placa-mae'; Exe = 'cpuz_x64.exe'
+      Url = 'https://download.cpuid.com/cpu-z/cpu-z_3.02.1-en.zip'; Sha = 'eed42dab7b8bd8a9b27ab7aedf4ab14d313bd6c9bbeed370b2eb0555b34faf18' }
+    @{ Grupo = 'Hardware'; Nome = 'HWiNFO'; Detalhe = 'todos os sensores, em detalhe (empresa: licenca Pro)'; Exe = 'HWiNFO64.exe'; Risco = $true
+      Url = "$sf/hwinfo/Windows_Portable/hwi_834.zip"; Sha = '42ee4be4d90be1e297228893dbc049a87daf99f3eb26f0a2ab0b7b666f45c85e' }
+    # O fabricante nao tem zip portatil: o executavel dele pergunta entre instalar e so executar
+    @{ Grupo = 'Rede'; Nome = 'Advanced IP Scanner'; Detalhe = 'aparelhos na rede; na tela dele, marque "Executar"'; Exe = 'advanced_ip_scanner.exe'; Arg = '/LANG=pt_br'
+      Dica = 'Na tela do Advanced IP Scanner, marque "Executar" e clique em Avancar: assim ele abre sem instalar.'
+      Url = 'https://download.advanced-ip-scanner.com/download/files/Advanced_IP_Scanner_2.5.4594.1.exe'; Sha = '26d5748ffe6bd95e3fee6ce184d388a1a681006dc23a0f08d53c083c593c193b' }
+    @{ Grupo = 'Rede'; Nome = 'WinMTR'; Detalhe = 'em que ponto do caminho a conexao falha'; Exe = 'WinMTR.exe'
+      Url = "$gh/leeter/WinMTR-refresh/releases/download/v0.99/WinMTR_x64.zip"; Sha = '384205137226365e0ea58481779d07aba88e1fcd16fe2cb39b7f419cfdf92252' }
+    @{ Grupo = 'Rede'; Nome = 'TCPView'; Detalhe = 'que programa esta usando a rede'; Exe = 'tcpview64.exe'; Url = "$sys/TCPView.zip"; Assina = $ms }
+    @{ Grupo = 'Rede'; Nome = 'PuTTY'; Detalhe = 'acesso a switch e roteador (SSH, Telnet, serial)'; Exe = 'putty.exe'
+      Url = 'https://the.earth.li/~sgtatham/putty/latest/w64/putty.exe'; Assina = 'Simon Tatham' }
+    @{ Grupo = 'Windows'; Nome = 'Autoruns'; Detalhe = 'tudo o que inicia com o Windows'; Exe = 'Autoruns64.exe'; Url = "$sys/Autoruns.zip"; Assina = $ms }
+    @{ Grupo = 'Windows'; Nome = 'Process Explorer'; Detalhe = 'processos em detalhe (quem trava o arquivo)'; Exe = 'procexp64.exe'; Url = "$sys/ProcessExplorer.zip"; Assina = $ms }
+    @{ Grupo = 'Windows'; Nome = 'Process Monitor'; Detalhe = 'grava o que cada programa le e muda, para achar erro'; Exe = 'Procmon64.exe'; Url = "$sys/ProcessMonitor.zip"; Assina = $ms }
+    @{ Grupo = 'Windows'; Nome = 'ShellExView'; Detalhe = 'desliga extensoes que travam o Explorador e o botao direito'; Exe = 'shexview.exe'
+      Url = 'https://www.nirsoft.net/utils/shexview-x64.zip'; Assina = 'Nir Sofer' }
+    @{ Grupo = 'Windows'; Nome = 'BlueScreenView'; Detalhe = 'telas azuis em detalhe (a opcao E ja le sozinha)'; Exe = 'BlueScreenView.exe'
+      Url = 'https://www.nirsoft.net/utils/bluescreenview-x64.zip'; Assina = 'Nir Sofer' }
+    @{ Grupo = 'Windows'; Nome = 'Microsoft Safety Scanner'; Detalhe = 'procura virus sem instalar nada (230 MB; vence em 10 dias)'; Exe = 'msert.exe'; Dias = 10
+      Url = 'https://go.microsoft.com/fwlink/?LinkId=212732'; Assina = $ms }
+    @{ Grupo = 'Windows'; Nome = 'Rufus'; Detalhe = 'pendrive para instalar o Windows (apaga o pendrive)'; Exe = 'rufus-4.16p.exe'   # o "p" no fim liga o modo portatil dele
+      Url = "$gh/pbatard/rufus/releases/download/v4.16/rufus-4.16p.exe"; Sha = '8351a56c134aa6dd26a930d702cc3fd57f11ef90b17e55a8de960d5a73d46cfc' }
+    @{ Grupo = 'Windows'; Nome = 'DriverStore Explorer'; Detalhe = 'drivers antigos guardados; tirar o errado deixa aparelho sem driver'; Exe = 'Rapr.exe'; Risco = $true
+      Url = "$gh/lostindark/DriverStoreExplorer/releases/download/v1.0.75/DriverStoreExplorer-v1.0.75.zip"; Sha = 'a3c4a37a27b07981187f5932db48ddc4299eebe5a102a90f95d04aeb8afc2047' }
   )
 }
+function Get-TTPastaFerramenta([hashtable]$F) { Join-Path $TT_Dir "ferramentas\$($F.Nome -replace '\W')" }
 
 function Find-TTFerramentas {
-  # Procura os programas ja instalados (instalador comum, pacote do winget ou baixado pelo TecnoTools). Devolve nome do exe -> caminho.
-  # So olha pastas em que apenas administradores gravam, porque o que for achado roda como administrador: a pasta do winget
-  # no perfil do usuario fica de fora, e a do TecnoTools so entra depois de conferida.
-  $nomes = @(Get-TTListaFerramentas | ForEach-Object { $_.Exe })
-  $achados = @{}
-  foreach ($r in @(@($env:ProgramFiles, 3), @(${env:ProgramFiles(x86)}, 2), @($(if ($script:TT_PastaSegura) { "$TT_Dir\ferramentas" }), 1))) {
-    if (-not $r[0] -or -not (Test-Path -LiteralPath $r[0])) { continue }
-    foreach ($a in @(Get-ChildItem -Path $r[0] -Include $nomes -Recurse -Depth $r[1] -File -ErrorAction SilentlyContinue)) {
-      if (-not $achados.ContainsKey($a.Name)) { $achados[$a.Name] = $a.FullName }
+  # O que ja esta na maquina, baixado pelo TecnoTools ou instalado: nome da ferramenta -> caminho do programa.
+  # So olha pastas em que apenas administradores gravam, porque o que for achado roda como administrador.
+  $lista = @(Get-TTListaFerramentas); $achados = @{}
+  if ($script:TT_PastaSegura) {
+    foreach ($f in $lista) {
+      $a = Get-Item -LiteralPath (Join-Path (Get-TTPastaFerramenta $f) $f.Exe) -ErrorAction SilentlyContinue
+      if ($a -and (-not $f.Dias -or $a.LastWriteTime -gt (Get-Date).AddDays(-$f.Dias))) { $achados[$f.Nome] = $a.FullName }
+    }
+  }
+  $nomes = @{}; foreach ($f in $lista) { $nomes[(Split-Path $f.Exe -Leaf)] = $f.Nome }
+  foreach ($r in @(@($env:ProgramFiles, 3), @(${env:ProgramFiles(x86)}, 2))) {
+    $pastas = @($r[0])   # um nivel de cada vez, direto no .NET: com o Get-ChildItem isto levava 2,5 s no 5.1
+    for ($n = 0; $n -le $r[1]; $n++) {
+      $pastas = @(foreach ($p in $pastas) {
+        try {
+          foreach ($a in [IO.Directory]::GetFiles($p, '*.exe')) { $q = $nomes[[IO.Path]::GetFileName($a)]; if ($q -and -not $achados[$q]) { $achados[$q] = $a } }
+          [IO.Directory]::GetDirectories($p)
+        } catch {}   # pasta sem acesso
+      })
     }
   }
   $achados
 }
 
-function Install-TTFerramenta([hashtable]$F) {
-  # Devolve o caminho do programa instalado, ou $null
-  if ($F.Url) {
-    if (-not $script:TT_PastaSegura) { Write-TT "A pasta $TT_Dir nao pode ser protegida: $($F.Nome) nao sera baixado." erro; return $null }
-    $dest = Join-Path $TT_Dir ("ferramentas\" + ($F.Nome -replace '\s', ''))
-    Write-TT "Baixando $($F.Nome) do site da Microsoft..." texto
-    try {
-      New-Item $dest -ItemType Directory -Force | Out-Null
-      $zip = Join-Path $dest 'baixado.zip'   # na pasta protegida: na TEMP, um programa do usuario poderia trocar o zip antes da extracao
-      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-      Invoke-WebRequest -Uri $F.Url -OutFile $zip -UseBasicParsing -ErrorAction Stop
+# Baixa, confere e devolve o caminho do programa ($null se algo falhar). Vai direto para a pasta protegida: na TEMP, um
+# programa do usuario poderia trocar o arquivo entre a conferencia e o uso.
+function Save-TTFerramenta([hashtable]$F) {
+  if (-not $script:TT_PastaSegura) { Write-TT "A pasta $TT_Dir nao pode ser protegida: $($F.Nome) nao sera baixado." erro; return }
+  $dest = Get-TTPastaFerramenta $F; $exe = Join-Path $dest $F.Exe
+  Write-TTEspera "Baixando $($F.Nome)..."
+  try {
+    Protect-TTPasta "$TT_Dir\ferramentas"
+    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction Stop }   # vencida, ou download que parou no meio
+    New-Item $dest -ItemType Directory -ErrorAction Stop | Out-Null
+    $arq = Join-Path $dest 'baixado.tmp'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $ProgressPreference = 'SilentlyContinue'   # no 5.1 a barra de progresso deixa o download muito mais lento
+    # O 5.1 se apresenta como navegador, e para navegador o SourceForge manda uma pagina em vez do arquivo
+    Invoke-WebRequest -Uri $F.Url -OutFile $arq -UserAgent 'PowerShell' -UseBasicParsing -ErrorAction Stop
+    if ($F.Sha -and (Get-FileHash -LiteralPath $arq -Algorithm SHA256).Hash -ne $F.Sha) { throw 'o arquivo mudou desde que foi testado (SHA256 diferente)' }
+    if ($F.Url -match '\.zip$') {
       Add-Type -AssemblyName System.IO.Compression.FileSystem   # Expand-Archive falha em alguns PowerShell 5.1
-      [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dest)
-      Remove-Item -LiteralPath $zip -Force
-      $exe = Join-Path $dest $F.Exe
+      [IO.Compression.ZipFile]::ExtractToDirectory($arq, $dest)
+      Remove-Item -LiteralPath $arq -Force
+    } else { Move-Item -LiteralPath $arq -Destination $exe }
+    if (-not (Test-Path -LiteralPath $exe)) { throw "o pacote veio sem o $($F.Exe)" }
+    if ($F.Assina) {
       $sig = Get-AuthenticodeSignature -LiteralPath $exe
-      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "assinatura da Microsoft nao confere ($($sig.Status))" }
-      Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: {1} baixado de {2}" -f (Get-Date), $F.Nome, $F.Url)
-      return $exe
-    } catch {
-      Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
-      Write-TT "$($F.Nome): nao foi possivel baixar ($($_.Exception.Message)). Nada foi aberto." erro
-      return $null
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $F.Assina) { throw "a assinatura de $($F.Assina) nao confere ($($sig.Status))" }
     }
+    if ($F.Ini) { [IO.File]::WriteAllText([IO.Path]::ChangeExtension($exe, 'ini'), $F.Ini) }
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: {1} baixado de {2}" -f (Get-Date), $F.Nome, $F.Url)
+    $exe
+  } catch {
+    Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
+    Write-TT "$($F.Nome): nao foi possivel baixar ($($_.Exception.Message)). Nada foi aberto." erro
   }
-  $winget = (Get-Command winget.exe -ErrorAction SilentlyContinue).Source
-  if (-not $winget) { Write-TT 'winget nao encontrado: instale o "Instalador de Aplicativo" pela Microsoft Store e tente de novo.' erro; return $null }
-  Write-TT "Baixando e instalando $($F.Nome) pelo winget (pode levar alguns minutos)..." texto
-  $argW = @('install', '--id', $F.Id, '-e', '--source', 'winget', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
-  # Para a maquina: como administrador o winget recusa pacote instalado so para o usuario
-  $saida = & $winget @argW --scope machine 2>&1
-  $cod = $LASTEXITCODE
-  if ($cod -eq -1978335216) { $saida = & $winget @argW 2>&1; $cod = $LASTEXITCODE }   # pacote sem opcao "maquina"
-  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: winget install {1} -> {2}" -f (Get-Date), $F.Id, $cod)
-  $exe = (Find-TTFerramentas)[$F.Exe]
-  if (-not $exe) {
-    $ultima = @($saida | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '\w{3}' }) | Select-Object -Last 1
-    Write-TT "$($F.Nome): nao instalou (codigo $cod). $ultima" erro
-  }
-  $exe
+}
+
+function Start-TTFerramenta([hashtable]$F, [string]$Exe) {
+  # TEMP na pasta protegida: algumas se extraem na TEMP e rodam de la, onde um programa do usuario poderia deixar uma DLL pronta
+  $baixada = $Exe -like "$TT_Dir\*"; $antes = $env:TEMP, $env:TMP
+  try {
+    if ($script:TT_PastaSegura) {
+      Protect-TTPasta "$TT_Dir\ferramentas"
+      $env:TEMP = $env:TMP = (New-Item "$TT_Dir\ferramentas\temp" -ItemType Directory -Force -ErrorAction Stop).FullName
+    }
+    $p = @{ FilePath = $Exe; WorkingDirectory = Split-Path $Exe; ErrorAction = 'Stop' }
+    if ($F.Arg -and $baixada) { $p.ArgumentList = $F.Arg }
+    Start-Process @p
+    Write-TT "$($F.Nome) aberto." ok
+    if ($F.Dica -and $baixada) { Write-TT $F.Dica aviso }
+  } catch { Write-TT "$($F.Nome) nao abriu: $($_.Exception.Message)" erro }
+  finally { $env:TEMP, $env:TMP = $antes }
+}
+
+function Remove-TTFerramentas {
+  $pasta = "$TT_Dir\ferramentas"
+  if (-not (Read-TTSimNao 'Apagar todas as ferramentas baixadas?')) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
+  Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue
+  $ok = -not (Test-Path -LiteralPath $pasta)
+  if ($ok) { Write-TT 'Ferramentas baixadas apagadas.' ok } else { Write-TT 'Sobrou alguma que continua aberta: feche e apague de novo.' aviso }
+  Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: apagar as baixadas -> {1}" -f (Get-Date), $(if ($ok) { 'feito' } else { 'em parte' }))
 }
 
 function Invoke-TTFerramentas {
-  Write-TT 'Ferramentas' titulo
-  $achados = Find-TTFerramentas
-  $itens = @(foreach ($f in Get-TTListaFerramentas) {
-    $f.Caminho = $achados[$f.Exe]
-    $f.Ativo = [bool]$f.Caminho
-    $f.Estado = if ($f.Caminho) { 'na maquina' } else { 'baixar' }
-    $f
-  })
-  $sel = @(Read-TTEscolha $itens @('Abre a ferramenta; se nao estiver na maquina, baixa antes do site oficial. Em amarelo: pede licenca paga em empresa.'
-    "Para tirar depois: opcao D (Desinstalar aplicativos). Autoruns e Process Explorer ficam em $TT_Dir\ferramentas.") 'Abrir')
-  foreach ($f in $sel) {
-    if (-not $f.Caminho) { $f.Caminho = Install-TTFerramenta $f }
-    if (-not $f.Caminho) { continue }
-    Start-Process -FilePath $f.Caminho
-    Write-TT "$($f.Nome) aberto." ok
+  Write-TT 'Ferramentas portateis' titulo
+  $achados = Find-TTFerramentas; $pasta = "$TT_Dir\ferramentas"
+  $itens = @(foreach ($f in Get-TTListaFerramentas) { $f.Ativo = $achados.ContainsKey($f.Nome); $f.Estado = if ($f.Ativo) { 'na maquina' } else { 'baixar' }; $f })
+  if ($script:TT_PastaSegura -and (Test-Path -LiteralPath $pasta)) {
+    $itens += @{ Grupo = 'Ao terminar'; Nome = 'Apagar as ferramentas baixadas'; Detalhe = "$(Format-TTBytes (Get-TTTamanhoCaminhos $pasta)) em $pasta"; Apagar = $true }
+  }
+  $sel = @(Read-TTEscolha $itens @('Nada e instalado: baixa do site do fabricante, confere e abre. Ao abrir, voce aceita a licenca de cada uma.'
+    'Em amarelo: leia o detalhe antes.'))
+  if ($sel | Where-Object { $_.Apagar }) { Remove-TTFerramentas; $achados = Find-TTFerramentas }
+  foreach ($f in @($sel | Where-Object { $_.Exe })) {
+    $exe = $achados[$f.Nome]
+    if (-not $exe) { $exe = Save-TTFerramenta $f }
+    if ($exe) { Start-TTFerramenta $f $exe }
   }
 }
 
@@ -1841,22 +1912,60 @@ function Get-TTItensPrivacidade {
 function Get-TTProgramaWin32([string]$Nome) {
   Get-TTProgramasRegistro | Where-Object { ($_.DisplayName -eq $Nome -or $_.PSChildName -eq $Nome) -and $_.UninstallString }
 }
-function Test-TTRegAplicado($r) { (Get-ItemProperty -Path $r[0] -Name $r[1] -ErrorAction SilentlyContinue).($r[1]) -eq $r[2] }
-# Da para desfazer? Metade ou mais dos valores no lugar. "Aplicado" exige tudo e deixaria de fora o item cujo app
+# Valor de registro = @(caminho, nome, valor, padrao). O tipo sai do valor: numero = DWORD, texto = texto, bytes = binario.
+# Sem o quarto, o Windows nao traz esse valor, e desfazer apaga.
+function Test-TTRegAplicado($r) {
+  $k = Get-ItemProperty -LiteralPath $r[0] -Name $r[1] -ErrorAction SilentlyContinue
+  $null -ne $k -and "$($k.($r[1]))" -eq "$($r[2])"   # como texto: serve tambem para binario
+}
+# Tarefa agendada pelo caminho, ou nada. Pelo COM: o Get-ScheduledTask leva ate 1 s em cada uma.
+function Get-TTTarefa([string]$Caminho) {
+  try {
+    if (-not $script:TT_Agenda) { $a = New-Object -ComObject Schedule.Service; $a.Connect(); $script:TT_Agenda = $a }
+    $script:TT_Agenda.GetFolder('\').GetTask($Caminho)
+  } catch {}
+}
+# 'nome inicio-de-fabrica'. sc.exe em vez de Set-Service: o do 5.1 nao conhece o automatico atrasado (delayed-auto).
+function Set-TTServico([string]$Servico, [switch]$Desfazer) {
+  $nome, $inicio = $Servico -split ' '
+  if (-not (Get-Service $nome -ErrorAction SilentlyContinue)) { return }
+  if (-not $Desfazer) { $inicio = 'disabled' }
+  sc.exe config $nome start= $inicio | Out-Null
+  if ($LASTEXITCODE) { throw "servico ${nome}: o Windows recusou (codigo $LASTEXITCODE)" }
+  if ($inicio -eq 'disabled') { Stop-Service $nome -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+  elseif ($inicio -ne 'demand') { Start-Service $nome -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
+}
+# Um $true ou $false para cada parte do item que existe nesta maquina: ja esta aplicada?
+function Get-TTPartesItem($Item) {
+  foreach ($r in $Item.Reg) { Test-TTRegAplicado $r }
+  foreach ($s in $Item.Servicos) {
+    $i = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$(($s -split ' ')[0])" -ErrorAction SilentlyContinue).Start
+    if ($null -ne $i) { $i -eq 4 }
+  }
+  foreach ($t in $Item.Tarefas) { $x = Get-TTTarefa $t; if ($x) { -not $x.Enabled } }
+}
+# Da para desfazer? Metade ou mais das partes no lugar. "Aplicado" exige tudo e deixaria de fora o item cujo app
 # voltou (o Windows Update reinstala o Copilot) ou que ganhou um valor novo numa versao mais nova do TecnoTools.
-function Test-TTItemDesfazer($Item) { @($Item.Reg | Where-Object { Test-TTRegAplicado $_ }).Count * 2 -ge @($Item.Reg).Count }
+function Test-TTItemDesfazer($Item) { $p = @(Get-TTPartesItem $Item); $p.Count -and @($p -eq $true).Count * 2 -ge $p.Count }
 function Test-TTItemPrivacidade($Item) {
-  foreach ($r in $Item.Reg) { if (-not (Test-TTRegAplicado $r)) { return $false } }
+  if (@(Get-TTPartesItem $Item) -contains $false) { return $false }
   foreach ($n in $Item.Appx) { if (Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue) { return $false } }
   foreach ($n in ($Item.Win32 | Where-Object { $_ })) { if (Get-TTProgramaWin32 $n) { return $false } }
   $true
 }
 function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
   foreach ($r in $Item.Reg) {
-    if ($Desfazer) { Remove-ItemProperty -Path $r[0] -Name $r[1] -ErrorAction SilentlyContinue; continue }
-    if (-not (Test-Path $r[0])) { New-Item -Path $r[0] -Force | Out-Null }
-    Set-ItemProperty -Path $r[0] -Name $r[1] -Value $r[2] -Type DWord
+    $v = $r[$(if ($Desfazer) { 3 } else { 2 })]
+    if ($null -eq $v) {
+      if ($r[1] -eq '(default)') { Remove-Item -LiteralPath $r[0] -ErrorAction SilentlyContinue }   # esse so sai com a chave
+      else { Remove-ItemProperty -LiteralPath $r[0] -Name $r[1] -ErrorAction SilentlyContinue }
+      continue
+    }
+    if (-not (Test-Path -LiteralPath $r[0])) { New-Item -Path $r[0] -Force | Out-Null }
+    Set-ItemProperty -LiteralPath $r[0] -Name $r[1] -Value $v -Type $(if ($v -is [string]) { 'String' } elseif ($v -is [byte[]]) { 'Binary' } else { 'DWord' })
   }
+  foreach ($s in $Item.Servicos) { Set-TTServico $s -Desfazer:$Desfazer }
+  foreach ($t in $Item.Tarefas) { $x = Get-TTTarefa $t; if ($x) { $x.Enabled = [bool]$Desfazer } }
   if ($Desfazer) { return }
   $prov = if ($Item.Appx) { @(try { Get-TTProvisionados } catch {}) }
   foreach ($n in $Item.Appx) {
@@ -1912,6 +2021,91 @@ function Invoke-TTPrivacidade {
   Write-TT 'Algumas mudancas so aparecem depois de sair e entrar no Windows (ou reiniciar).' aviso
 }
 
+# ---------- melhorias do Windows (tweaks, opcao M) ----------
+# Mesmo motor da Privacidade: cada item alterna, e desfazer volta ao padrao do Windows. Entra politica documentada da Microsoft,
+# opcao das Configuracoes ou servico sem uso em empresa, mais dois atalhos conhecidos do Explorador (menu classico e tipo de pasta).
+# De fora de proposito: Windows Search (a busca do Outlook piora), dmwappushservice (quebra o Intune), protecoes de seguranca
+# e do processador, IPv6, servicos de atualizacao e os ajustes "magicos" de rede e de jogo, que nao mudam nada na pratica.
+# Se = so aparece onde faz sentido. O que ja esta aplicado aparece sempre, senao nao daria para desfazer (ex.: HD trocado por SSD).
+function Get-TTItensMelhorias {
+  $hku = Get-TTRaizUsuario; $U = "$hku\Software\Microsoft\Windows\CurrentVersion"; $X = "$U\Explorer\Advanced"; $P = 'HKLM:\SOFTWARE\Policies\Microsoft'
+  $build = [Environment]::OSVersion.Version.Build; $note = $script:TT_Maq.Portatil
+  $rec = @(
+    @{ Nome = 'Desligar widgets e noticias'; Detalhe = 'na barra de tarefas e na pesquisa; libera memoria'
+      Reg = @("$P\Dsh", 'AllowNewsAndInterests', 0), @("$P\Windows\Windows Feeds", 'EnableFeeds', 0), @("$P\Windows\Windows Search", 'EnableDynamicContentInWSB', 0) }
+    @{ Nome = 'Desligar gravacao de jogos e Xbox'; Detalhe = 'Game Bar e os servicos do Xbox'
+      Reg = @("$P\Windows\GameDVR", 'AllowGameDVR', 0), @("$hku\System\GameConfigStore", 'GameDVR_Enabled', 0, 1), @("$U\GameDVR", 'AppCaptureEnabled', 0)
+      Servicos = 'XblAuthManager demand', 'XblGameSave demand', 'XboxGipSvc demand', 'XboxNetApiSvc demand'; Tarefas = '\Microsoft\XblGameSave\XblGameSaveTask' }
+    @{ Nome = 'Fechar Edge e Chrome de verdade'; Detalhe = 'saem da memoria ao fechar; passam a mostrar "gerenciado pela organizacao"'
+      Reg = @("$P\Edge", 'StartupBoostEnabled', 0), @("$P\Edge", 'BackgroundModeEnabled', 0), @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'BackgroundModeEnabled', 0) }
+    @{ Nome = 'Menos telas "terminar de configurar"'; Detalhe = 'as que o Windows mostra ao entrar, depois de atualizar'
+      Reg = @("$U\UserProfileEngagement", 'ScoobeSystemSettingEnabled', 0), @("$U\ContentDeliveryManager", 'SubscribedContent-310093Enabled', 0) }
+    @{ Nome = 'Desligar a Inicializacao Rapida'; Detalhe = 'o "Desligar" desliga por completo; evita erro que so some reiniciando'; Se = [bool](Get-TTHiberfil)   # sem hibernacao ela ja nao funciona
+      Reg = , @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power', 'HiberbootEnabled', 0, 1) }
+    @{ Nome = 'Desligar servicos sem uso'; Detalhe = 'mapas baixados, demonstracao de loja e compartilhamento do Media Player'
+      Servicos = 'MapsBroker delayed-auto', 'RetailDemo demand', 'WMPNetworkSvc demand' }
+    # S0 = suspensao moderna, com a rede ligada. O primeiro bloco do powercfg /a e o dos estados disponiveis
+    @{ Nome = 'Suspender sem rede na bateria'; Detalhe = 'fechado, o notebook gasta menos; as mensagens chegam ao abrir'
+      Se = $note -and (((powercfg.exe /a) -join "`n") -split "`n(?=\S)")[0] -match 'S0'
+      Reg = , @("$P\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9", 'DCSettingIndex', 0) })
+  $adi = @(
+    @{ Nome = 'Reduzir efeitos visuais'; Detalhe = 'menos animacao, sombra e transparencia; ajuda em computador fraco'
+      Reg = @("$U\Explorer\VisualEffects", 'VisualFXSetting', 3), @("$X", 'TaskbarAnimations', 0), @("$U\Themes\Personalize", 'EnableTransparency', 0, 1),
+        @("$hku\Control Panel\Desktop\WindowMetrics", 'MinAnimate', '0', '1'),
+        @("$hku\Control Panel\Desktop", 'UserPreferencesMask', [byte[]](144, 18, 3, 128, 16, 0, 0, 0), [byte[]](158, 30, 7, 128, 18, 0, 0, 0)) }
+    @{ Nome = 'Menu do botao direito classico'; Detalhe = 'completo, sem o "Mostrar mais opcoes"'; Se = $build -ge 22000
+      Reg = , @("$hku\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32", '(default)', '') }
+    @{ Nome = 'Explorador abre em Este Computador'; Detalhe = 'mais rapido que a tela inicial dele quando a rede esta lenta'; Reg = , @($X, 'LaunchTo', 1) }
+    @{ Nome = 'Pastas cheias abrem mais rapido'; Detalhe = 'o Explorador para de adivinhar o tipo de cada pasta (Downloads, fotos)'
+      Reg = , @("$hku\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell", 'FolderType', 'NotSpecified') }
+    @{ Nome = 'Mostrar a extensao dos arquivos'; Detalhe = 'ajuda a perceber golpe como "boleto.pdf.exe"'; Reg = , @($X, 'HideFileExt', 0, 1) }
+    @{ Nome = '"Finalizar tarefa" na barra de tarefas'; Detalhe = 'no botao direito do programa travado'; Se = $build -ge 22621; Reg = , @("$X\TaskbarDeveloperSettings", 'TaskbarEndTask', 1) }
+    @{ Nome = 'Antivirus mais leve nas varreduras'; Detalhe = 'a agendada usa ate 20% do processador; a protecao continua igual'
+      Reg = @("$P\Windows Defender\Scan", 'LowCpuPriority', 1), @("$P\Windows Defender\Scan", 'AvgCPULoadFactor', 20) }
+    @{ Nome = 'Indexar so na tomada'; Detalhe = 'a pesquisa do Windows para de trabalhar na bateria'; Se = $note; Reg = , @("$P\Windows\Windows Search", 'PreventIndexOnBattery', 1) }
+    @{ Nome = 'Desligar Vincular ao Celular'; Detalhe = 'e o "Retomar" do celular, que fica sempre aberto'
+      Reg = @("$P\Windows\System", 'EnableMmx', 0), @("$U\CrossDeviceResume\Configuration", 'IsResumeAllowed', 0, 1) }
+    @{ Nome = 'Barrar apps da Store em segundo plano'; Detalhe = 'pode calar os avisos de apps fechados, como o WhatsApp'; Risco = $true
+      Reg = , @("$P\Windows\AppPrivacy", 'LetAppsRunInBackground', 2) }
+    @{ Nome = 'Desligar coleta de dados (DiagTrack)'; Detalhe = 'e o CompatTelRunner, que pesa no disco; nao use em maquina com Intune'; Risco = $true; Servicos = 'DiagTrack auto'
+      Se = (Get-Service Sense -ErrorAction SilentlyContinue).Status -ne 'Running'   # Sense = Defender for Endpoint, que depende do DiagTrack
+      Tarefas = @('Application Experience\Microsoft Compatibility Appraiser', 'Application Experience\Microsoft Compatibility Appraiser Exp', 'Application Experience\ProgramDataUpdater',
+        'Customer Experience Improvement Program\Consolidator', 'Customer Experience Improvement Program\UsbCeip' | ForEach-Object { "\Microsoft\Windows\$_" }) }
+    @{ Nome = 'Desligar SysMain (Superfetch)'; Detalhe = 'so quando o disco HD vive em 100%; com pouca memoria pode piorar'; Risco = $true; Servicos = 'SysMain auto'
+      Se = (Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object DeviceId -eq (Get-Partition -DriveLetter $env:SystemDrive[0] -ErrorAction SilentlyContinue).DiskNumber).MediaType -eq 'HDD' })
+  foreach ($g in @{ Nome = 'Recomendados para a empresa'; Itens = $rec; Padrao = $true }, @{ Nome = 'Adicionais, conforme o caso'; Itens = $adi; Padrao = $false }) {
+    foreach ($i in $g.Itens) {
+      $partes = @(Get-TTPartesItem $i); $n = @($partes -eq $true).Count
+      if ($partes.Count -eq 0 -or ($i.ContainsKey('Se') -and -not $i.Se -and -not $n)) { continue }   # sem partes: nada disso existe nesta maquina
+      [pscustomobject]@{ Grupo = $g.Nome; Nome = $i.Nome; Detalhe = $i.Detalhe; Reg = $i.Reg; Servicos = $i.Servicos; Tarefas = $i.Tarefas; Risco = $i.Risco
+        Ativo = $n -eq $partes.Count; Estado = $(if ($n -eq $partes.Count) { 'aplicado' } elseif ($n) { 'em parte' } else { 'padrao' }); Padrao = $g.Padrao -and $n -lt $partes.Count
+        Acao = { param($a)
+          Set-TTItemPrivacidade $a -Desfazer:$a.Ativo
+          if (-not $a.Ativo -and -not (Test-TTItemPrivacidade $a)) { throw 'uma parte nao ficou como pedido (politica da empresa ou Intune?)' } } }
+    }
+  }
+}
+
+function Invoke-TTMelhorias {
+  Write-TT 'Melhorias do Windows' titulo
+  Write-TTEspera 'Lendo os ajustes...'
+  $notas = @('Escolher um item ja aplicado desfaz; a opcao R desfaz todos. Em amarelo: tem efeito colateral, leia o detalhe antes.'
+    'Copilot, propaganda e telemetria ficam na opcao C; programas que abrem com o Windows, na opcao P.')
+  if ((Get-TTRaizUsuario) -ne 'HKCU:') { $notas += "Os ajustes de usuario vao para quem esta logado na tela, nao para $env:USERNAME." }
+  $sel = @(Read-TTEscolha @(Get-TTItensMelhorias) $notas)
+  if (Invoke-TTItens $sel 'Melhorias' 'aplicar', 'desfazer' -Ponto) { Write-TT 'Para valer tudo: sair e entrar no Windows, ou reiniciar.' aviso }
+}
+
+# Parte da opcao R
+function Undo-TTMelhorias {
+  $sel = @(Get-TTItensMelhorias | Where-Object { Test-TTItemDesfazer $_ })
+  if (-not $sel) { return }
+  Write-TT "Melhorias do Windows aplicadas: $($sel.Nome -join ', ')." dim
+  if (-not (Read-TTSimNao "Desfazer tambem as melhorias do Windows ($($sel.Count))?")) { return }
+  foreach ($i in $sel) { try { Set-TTItemPrivacidade $i -Desfazer } catch { Write-TT "$($i.Nome): $($_.Exception.Message)" erro } }
+  Write-TT 'Melhorias desfeitas. Para valer tudo: sair e entrar no Windows, ou reiniciar.' ok
+}
+
 function New-TTRelatorioBateria {
   $dest = Join-Path ([Environment]::GetFolderPath('Desktop')) ("bateria-{0}.html" -f $env:COMPUTERNAME)
   powercfg /batteryreport /output "$dest" | Out-Null
@@ -1956,6 +2150,7 @@ function Restore-TTPadroes {
     foreach ($it in $priv) { Set-TTItemPrivacidade $it -Desfazer }
     Write-TT 'Privacidade e IA de volta ao padrao do Windows (o app Copilot volta so pela Microsoft Store).' ok
   }
+  Undo-TTMelhorias
   Write-TT 'Padroes restaurados.' ok
 }
 
@@ -2087,18 +2282,21 @@ function Show-TTMenuBios {
 # ---------- menu ----------
 
 # ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
-# Item: Nome, Detalhe, Padrao (entra com Enter), Risco (amarelo), Estado (texto), Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
+# Item: Nome, Detalhe, Grupo (titulo acima dele, quando muda), Padrao (entra com Enter), Risco (amarelo), Estado (texto),
+# Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
 function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando precisar. Escolher um item ja ligado desliga.', [string]$Botao = 'Prosseguir') {
   $tem = [bool]($Itens | Where-Object Padrao)
   if ($script:TT_Janela) {
     if ($Dica -like 'Em amarelo*' -and -not ($Itens | Where-Object { $_.Risco -or $_.Ativo })) { $Dica = '' }
     $n = 0
-    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco } }) $Botao $Dica
+    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco } }) $Botao $Dica
     if ($esc -eq '0') { return }
     return @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
   }
+  $grupo = ''
   for ($i = 0; $i -lt $Itens.Count; $i++) {
     $a = $Itens[$i]
+    if ($a.Grupo -and $a.Grupo -ne $grupo) { $grupo = $a.Grupo; Write-TTSeg ''; Write-TTSeg "  $grupo" azul }
     Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
     Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
     Write-TTSeg ("{0,-40}" -f $a.Nome) $(if ($a.Risco) { 'aviso' } else { 'texto' }) -SemQuebra
@@ -2119,11 +2317,12 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
   $sel
 }
 # Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
-function Invoke-TTItens([array]$Sel, [string]$Area) {
+function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar', 'desligar'), [switch]$Ponto) {
   if (-not $Sel) { Write-TT 'Nada selecionado. Nada foi alterado.' dim; return $false }
   Write-TT 'Vai fazer' titulo
-  foreach ($a in $Sel) { Write-TTValor $(if ($null -eq $a.Ativo) { 'executar' } elseif ($a.Ativo) { 'desligar' } else { 'ligar' }) $a.Nome $(if ($a.Risco) { 'aviso' } else { 'texto' }) }
+  foreach ($a in $Sel) { Write-TTValor $(if ($null -eq $a.Ativo) { 'executar' } else { $Verbos[[int]$a.Ativo] }) $a.Nome $(if ($a.Risco) { 'aviso' } else { 'texto' }) }
   if (-not (Read-TTSimNao ("Confirmar {0} item(ns)?" -f $Sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  if ($Ponto) { New-TTPontoRestauracao }
   foreach ($a in $Sel) {
     Write-TT $a.Nome titulo
     try {
@@ -2523,6 +2722,7 @@ function Get-TTItensMenu {
     @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
     @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
     @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
+    @{ Tecla = 'M'; Texto = 'Melhorias do Windows (tweaks: recomendados para a empresa e adicionais)'; Acao = { Invoke-TTMelhorias } }
     @{ Secao = 'LIMPEZA E APPS' }
     @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Usado = $true; Acao = { Invoke-TTLimpeza } }
     @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
@@ -2537,7 +2737,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
     @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
-    @{ Tecla = 'F'; Texto = 'Ferramentas: CrystalDiskInfo, Autoruns, IP Scanner, WinDirStat...'; Acao = { Invoke-TTFerramentas } }
+    @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, IP Scanner, Autoruns, WinDirStat...)'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Secao = '' }
@@ -2581,9 +2781,9 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
-  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado|usando|lenta)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
     param($m)
     $n = $TT_Acentos[$m.Value.ToLower()]
@@ -2633,11 +2833,11 @@ function Read-TTResposta([hashtable]$Pergunta) {
   while (-not $j.Respostas.TryTake([ref]$r, 300)) { if ($j.Fechou -or ($lim -and (Get-Date) -gt $lim)) { return '0' } }
   $r
 }
-# Itens das listas: Id, Nome, Detalhe, Estado, Cor (do estado), Marcado, Risco. $Literal = o nome vem da maquina: nao mexe nele.
+# Itens das listas: Id, Nome, Detalhe, Grupo, Estado, Cor (do estado), Marcado, Risco. $Literal = o nome vem da maquina: nao mexe nele.
 function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
   foreach ($i in $Itens) {
     @{ Id = "$($i.Id)"; Nome = $(if ($Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
-      Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
+      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
   }
 }
 # Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
@@ -2894,9 +3094,13 @@ $TT_JanelaCodigo = {
       }
       'lista' {
         Montar $m; $st.Botao = $m.Botao
-        foreach ($x in $m.Itens) { $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k) }
+        $g = ''
+        foreach ($x in $m.Itens) {
+          if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; $t = Texto $g ciano 13; $t.Margin = '0,12,0,4'; [void]$c.Lista.Children.Add($t) }
+          $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k)
+        }
         Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
-        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]$c.Lista.Children[0].Focus() }
+        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }   # o primeiro pode ser um titulo
       }
       'escolha' {
         Montar $m
@@ -2946,7 +3150,7 @@ $TT_JanelaCodigo = {
     $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($st.Espera -eq 'escolha') { Responder $e.Source.Tag } })
     $c.Marcados.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $e.Source.Tag.IsChecked = $false })
     foreach ($n in 'Checked', 'Unchecked') { $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::"${n}Event", [Windows.RoutedEventHandler]{ Contar }) }
-    $c.Desmarcar.Add_Click({ $st.Quieto = $true; foreach ($x in $c.Lista.Children) { $x.IsChecked = $false }; $st.Quieto = $false; Contar })
+    $c.Desmarcar.Add_Click({ $st.Quieto = $true; foreach ($x in @($c.Lista.Children | Where-Object IsChecked)) { $x.IsChecked = $false }; $st.Quieto = $false; Contar })
     $c.Campo.Add_TextChanged({
       if ($st.Espera -notin 'lista', 'escolha') { return }
       $comp = [Globalization.CultureInfo]::InvariantCulture.CompareInfo; $q = $c.Campo.Text.Trim(); $n = 0
