@@ -956,6 +956,97 @@ Describe 'Teste de rede' {
     }
 }
 
+Describe 'Compartilhamento de arquivos (opcao S)' {
+    # DISM de mentira e um Windows de mentira: $on = SMBv1 ligado, $ac/$as = assinatura exigida (acessar/servir), $conv = convidado
+    function Dism.exe { $script:fez += ($args | Where-Object { $_ -match 'able-Feature|FeatureName' }) -replace '/|FeatureName:|-Feature|SMB1Protocol' -join ' '; $global:LASTEXITCODE = 0 }
+    function Preparar([string[]]$On = @(), $Ac = $true, $As = $true, $Conv = $false, $V2 = $true, $Fabrica = $true) {
+        $script:on = $On; $script:ac = $Ac; $script:as = $As; $script:conv = $Conv; $script:v2 = $V2; $script:fabrica = $Fabrica
+        $script:fez = @(); $script:dito = @(); $script:itens = @(); $script:TT_PrecisaReiniciar = $false
+    }
+    function Marcar([string[]]$Nomes) { $script:marca = $Nomes; Invoke-TTSmb }
+    function Fora([string]$Nome) { $a = $script:itens | Where-Object Nome -eq $Nome; @($script:itens | Where-Object { $_ -ne $a -and (Test-TTConflito $a $_) }).Nome -join ', ' }
+    $velhoC = 'Aparelho antigo (SMBv1 cliente)'; $velhoS = 'Aparelho antigo (SMBv1 servidor)'; $semSenha = 'Pasta sem senha (convidado)'
+    $assC = 'Sem assinatura (este PC acessa)'; $assS = 'Sem assinatura (outros acessam)'; $auto = 'Remocao automatica do SMBv1'; $tudo = 'Voltar tudo ao padrao'
+    Mock Write-TT { $script:dito += $Msg }
+    Mock Write-TTSeg { }
+    Mock Write-TTValor { }
+    Mock Write-TTEspera { }
+    Mock Add-TTLog { }
+    Mock Read-TTSimNao { $true }
+    Mock Read-TTEscolha { $script:itens = $Itens; $Itens | Where-Object { $_.Nome -in $script:marca } }
+    Mock Get-CimInstance { [pscustomobject]@{ InstallState = $(if (($Filter -replace ".*-|'") -in $script:on) { 1 } else { 2 }) } }
+    Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $script:v2; RequireSecuritySignature = $script:as } }
+    Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $script:ac } }
+    Mock Set-SmbServerConfiguration { $script:fez += $(if ($EnableSMB2Protocol) { 'liga v2' } else { "servidor exige=$RequireSecuritySignature" }) }
+    Mock Set-SmbClientConfiguration { $script:fez += "cliente exige=$RequireSecuritySignature" }
+    Mock Get-SmbShare { }
+    Mock Get-TTAssinaturaPadrao { @{ Cliente = $script:fabrica; Servidor = $script:fabrica } }
+    Mock Test-TTItemPrivacidade { $script:conv }
+    Mock Set-TTItemPrivacidade { $script:fez += "convidado=$(-not $Desfazer)" }
+    AfterEach { $script:TT_PrecisaReiniciar = $false }
+
+    It 'PC no padrao: itens separados por quem abre a pasta de quem, nada marcado e sem "Voltar tudo"' {
+        Preparar; Marcar @()
+        @($script:itens | ForEach-Object { $_.Nome }) -join ' | ' | Should Be ($velhoC, $semSenha, $assC, $velhoS, $assS, $auto -join ' | ')
+        @($script:itens | Where-Object { $_.Padrao -or $_.Ativo }).Count | Should Be 0
+        $script:fez.Count | Should Be 0
+    }
+    It 'cada lado mexe so no seu: assinatura de quem acessa e de quem compartilha' {
+        Preparar; Marcar $assC; $script:fez -join ', ' | Should Be 'cliente exige=False'
+        Preparar; Marcar $assS; $script:fez -join ', ' | Should Be 'servidor exige=False'
+        Preparar -As $false; Marcar $assS; $script:fez -join ', ' | Should Be 'servidor exige=True'
+    }
+    It 'convidado dispensa a assinatura junto, porque com ela o Windows recusa; desligar devolve as duas coisas' {
+        Preparar; Marcar $semSenha; $script:fez -join ', ' | Should Be 'cliente exige=False, convidado=True'
+        Fora $semSenha | Should Be $assC
+        Preparar -Ac $false -Conv $true; Marcar $semSenha; $script:fez -join ', ' | Should Be 'cliente exige=True, convidado=False'
+        @($script:itens.Nome) -contains $assC | Should Be $false
+    }
+    It 'convidado liberado por versao antiga, com a assinatura ainda exigida: aparece incompleto e marcar completa' {
+        Preparar -Conv $true; Marcar $semSenha
+        ($script:itens | Where-Object Nome -eq $semSenha).Estado | Should Be 'incompleto'
+        $script:fez -join ', ' | Should Be 'cliente exige=False, convidado=True'
+    }
+    It 'Windows que nao exige assinatura de fabrica: nao oferece dispensar, nem passa a exigir ao desfazer' {
+        Preparar -Ac $false -As $false -Fabrica $false; Marcar @()
+        @($script:itens.Nome) -join ' | ' | Should Be ($velhoC, $semSenha, $velhoS, $auto -join ' | ')
+        Preparar -Ac $false -As $false -Fabrica $false -Conv $true; Marcar $semSenha
+        $script:fez -join ', ' | Should Be 'convidado=False'
+    }
+    It 'SMBv1: liga so o lado pedido e, ao tirar o ultimo, tira o SMBv1 inteiro' {
+        Preparar; Marcar $velhoS
+        $script:fez[0] | Should Be 'Enable -Server'
+        ($script:fez[1..9] | Sort-Object) -join ', ' | Should Be 'Disable -Client, Disable -Deprecation'
+        Preparar -On Client, Server; Marcar $velhoC; $script:fez -join ', ' | Should Be 'Disable -Client'
+        $script:TT_PrecisaReiniciar | Should Be $true
+        Preparar -On Client, Deprecation; Marcar $velhoC, $auto; $script:fez -join ', ' | Should Be 'Disable -Client, Disable '
+    }
+    It 'cliente e servidor juntos: o segundo nao desliga o primeiro' {
+        Preparar; Marcar $velhoC, $velhoS
+        $script:fez -contains 'Enable -Client' | Should Be $true
+        $script:fez[-2..-1] -join ', ' | Should Be 'Enable -Server, Disable -Deprecation'
+    }
+    It 'remocao automatica: sozinha, sem SMBv1, nao muda nada; e nao combina com desligar o SMBv1' {
+        Preparar; Marcar $auto; $script:fez.Count | Should Be 0
+        $script:dito -join ' ' | Should Match 'falhou: sem o SMBv1 ligado'
+        Preparar; Marcar $velhoC, $auto; @($script:fez) -contains 'Enable -Deprecation' | Should Be $true
+        Preparar -On Client; Marcar @(); Fora $auto | Should Be "$velhoC, $tudo"
+    }
+    It '"Voltar tudo ao padrao" vai sozinho e desfaz so o que mudou' {
+        Preparar -On Client -Ac $false -As $false -Conv $true -V2 $false; Marcar $tudo
+        $script:fez -join ', ' | Should Be 'Disable -Client, Disable , cliente exige=True, convidado=False, servidor exige=True, liga v2'
+        (Fora $tudo) -split ', ' | Measure-Object | ForEach-Object Count | Should Be ($script:itens.Count - 1)
+    }
+    Context 'com erro' {
+        It 'um item que falha nao impede os outros' {
+            Mock Set-SmbClientConfiguration { throw 'negado' }
+            Preparar -Conv $true -Ac $false -As $false; Marcar $tudo
+            $script:fez -join ', ' | Should Be 'servidor exige=True'
+            $script:dito -join ' ' | Should Match 'falhou: Pasta sem senha \(convidado\): negado'
+        }
+    }
+}
+
 Describe 'Reinicio pendente' {
     # netsh e DISM de mentira: uma funcao passa na frente do programa de mesmo nome
     function netsh.exe { $script:rodou += "netsh $args" }
@@ -982,13 +1073,13 @@ Describe 'Reinicio pendente' {
         $script:TT_PrecisaReiniciar | Should Be $true
     }
     It 'o SMBv1 tambem, com um aviso so; se o DISM falhar, nem um nem outro' {
-        $script:escolha = 'SMBv1 cliente', 'SMBv1 remocao automatica'; $script:codigo = 3010; Invoke-TTSmb
+        $script:escolha = 'Aparelho antigo (SMBv1 cliente)', 'Remocao automatica do SMBv1'; $script:codigo = 3010; Invoke-TTSmb
         $script:rodou[0] | Should Match '^dism /Online /Enable-Feature .*SMB1Protocol-Client'
         $script:TT_PrecisaReiniciar | Should Be $true
-        @($script:ditos -match 'para o SMBv1 valer').Count | Should Be 1
+        @($script:ditos -match 'mudanca no SMBv1 valer').Count | Should Be 1
         $script:TT_PrecisaReiniciar = $false; $script:ditos = @(); $script:codigo = 5; Invoke-TTSmb
         $script:TT_PrecisaReiniciar | Should Be $false
-        @($script:ditos -match 'para o SMBv1 valer').Count | Should Be 0
+        @($script:ditos -match 'mudanca no SMBv1 valer').Count | Should Be 0
     }
     It 'o aviso geral nao fala em BIOS: o motivo pode ser um desinstalador, o Office, o SMBv1 ou a rede' {
         $script:TT_PrecisaReiniciar = $true; Show-TTMenu @()

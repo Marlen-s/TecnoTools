@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.7.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.8.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2444,7 +2444,8 @@ function Show-TTMenuBios {
 # Item: Nome, Detalhe, Grupo (titulo acima dele, quando muda), Padrao (entra com Enter), Risco (amarelo), Estado (texto),
 # Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
 # Exclui = 'grupo' (so um deste grupo por vez) ou '*' (so sozinho). Na janela, marcar um desmarca na hora os que nao combinam.
-function Test-TTConflito($A, $B) { $A.Exclui -eq '*' -or $B.Exclui -eq '*' -or ($A.Exclui -eq 'grupo' -and $A.Grupo -eq $B.Grupo) }
+# NaoCom = nomes de outros itens que nao combinam com este (basta um dos dois dizer).
+function Test-TTConflito($A, $B) { $A.Exclui -eq '*' -or $B.Exclui -eq '*' -or ($A.Exclui -eq 'grupo' -and $A.Grupo -eq $B.Grupo) -or $B.Nome -in $A.NaoCom -or $A.Nome -in $B.NaoCom }
 function Get-TTConflito([array]$Sel) {
   for ($i = 0; $i -lt $Sel.Count; $i++) { for ($k = $i + 1; $k -lt $Sel.Count; $k++) {
     if (Test-TTConflito $Sel[$i] $Sel[$k]) { return "'$($Sel[$i].Nome)' nao combina com '$($Sel[$k].Nome)'" } } }
@@ -2673,53 +2674,92 @@ function Invoke-TTImpressao {
   }
 }
 
+# Assinatura exigida de fabrica: so do Windows 11 24H2 em diante, menos no Home; no Windows Server, so quando ele acessa os outros.
+function Get-TTAssinaturaPadrao {
+  $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+  $sim = [int]$cv.CurrentBuildNumber -ge 26100 -and $cv.EditionID -notlike 'Core*'
+  @{ Cliente = $sim; Servidor = ($sim -and $cv.InstallationType -eq 'Client') }
+}
+# A tela segue o chamado: quem abre a pasta de quem. Item ligado: marcar desliga.
 function Invoke-TTSmb {
   Write-TT 'Compartilhamento de arquivos (SMB)' titulo
-  $rec = { param($Feat, $Nome, $Detalhe, $Padrao)
-    # CIM e dism.exe em vez do modulo Dism: no PowerShell 7 ele da "Classe nao registrada". InstallState 1 = ativo, 2 = desativado.
-    $st = switch ((Get-CimInstance Win32_OptionalFeature -Filter "Name='$Feat'" -ErrorAction SilentlyContinue).InstallState) { 1 { 'Enabled' } 2 { 'Disabled' } default { '' } }
-    [pscustomobject]@{ Nome = $Nome; Detalhe = $Detalhe; Feat = $Feat; Risco = $true; Ativo = ($st -like 'Enable*')
-      Padrao = ($Padrao -and $st -and $st -notlike 'Enable*')
-      Estado = switch ($st) { 'Enabled' { 'ativo' } 'EnablePending' { 'ativo*' } 'DisablePending' { 'desativado*' } '' { 'indisponivel' } default { 'desativado' } }
-      Acao = { param($a)
-        if ($a.Estado -eq 'indisponivel') { throw 'esta versao do Windows nao tem o SMBv1' }
-        $dism = { param($op, $f) Dism.exe /Online $op "/FeatureName:$f" /NoRestart /Quiet; if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" } }
-        $filhos = 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'SMB1Protocol-Deprecation'
-        $ligados = { @($filhos | Where-Object { (Get-CimInstance Win32_OptionalFeature -Filter "Name='$_'").InstallState -eq 1 }) }
-        $antes = & $ligados
-        if ($a.Ativo) { & $dism '/Disable-Feature' $a.Feat }
-        else {
-          Dism.exe /Online /Enable-Feature /All "/FeatureName:$($a.Feat)" /NoRestart /Quiet
-          if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" }
-          # /All liga o SMB1Protocol e com ele os tres filhos: desliga de novo os que nao foram escolhidos
-          foreach ($f in $filhos) { if ($f -ne $a.Feat -and $antes -notcontains $f) { & $dism '/Disable-Feature' $f } }
-        }
-        if (-not (& $ligados)) { & $dism '/Disable-Feature' 'SMB1Protocol' }   # nenhum filho ligado: tira o pai
-        $script:TT_PrecisaReiniciar = $true } }
-  }
   Write-TTEspera 'Lendo os recursos do Windows (pode levar alguns segundos)...'
   $srv = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
   $cli = Get-SmbClientConfiguration -ErrorAction SilentlyContinue
-  $sel = Read-TTEscolha @(
-    (& $rec 'SMB1Protocol-Client' 'SMBv1 cliente' 'acessar pasta/NAS antigo (o caso mais comum)' $true)
-    (& $rec 'SMB1Protocol-Server' 'SMBv1 servidor' 'impressora/scanner antigo que envia para este PC' $false)
-    (& $rec 'SMB1Protocol-Deprecation' 'SMBv1 remocao automatica' 'o Windows tira o SMBv1 se ficar 15 dias sem uso' $false)
-    [pscustomobject]@{ Nome = 'SMB v2/v3'; Detalhe = 'padrao do Windows; so liga se alguem desligou'; Padrao = ($srv -and -not $srv.EnableSMB2Protocol)
-      Estado = $(if ($srv.EnableSMB2Protocol) { 'ativo' } else { 'desativado' }); Ativo = $null
-      Acao = { param($a) Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force -ErrorAction Stop } }
-    (New-TTItemReg 'Acesso convidado (sem senha)' 'NAS/pasta sem senha bloqueado no Windows 11 24H2' @(
-      @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation', 'AllowInsecureGuestAuth', 1),
-      @('HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters', 'AllowInsecureGuestAuth', 1)))
-    [pscustomobject]@{ Nome = 'Nao exigir assinatura SMB'; Detalhe = 'NAS/scanner antigo que falha no Windows 11 24H2'; Risco = $true
-      Ativo = [bool]($cli -and -not $cli.RequireSecuritySignature -and -not $srv.RequireSecuritySignature)
-      Estado = $(if ($cli -and -not $cli.RequireSecuritySignature -and -not $srv.RequireSecuritySignature) { 'liberado' } else { 'exigida' })
+  $exige = Get-TTAssinaturaPadrao
+  $desliga = 'ligado agora: marcar desliga'
+  # SMBv1: lido uma vez e anotado a cada mudanca, porque ate reiniciar o Windows pode mostrar o estado antigo.
+  # CIM e dism.exe em vez do modulo Dism: no PowerShell 7 ele da "Classe nao registrada". InstallState 1 = ativo, 2 = desativado.
+  $smb1 = @{}; $mudou = @{}
+  foreach ($f in 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'SMB1Protocol-Deprecation') {
+    $smb1[$f] = switch ((Get-CimInstance Win32_OptionalFeature -Filter "Name='$f'" -ErrorAction SilentlyContinue).InstallState) { 1 { $true } 2 { $false } default { $null } }
+  }
+  $dism = { param($Op, $Feat, $Tudo) Dism.exe /Online $Op $Tudo "/FeatureName:$Feat" /NoRestart /Quiet; if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" }; $mudou.Smb1 = $script:TT_PrecisaReiniciar = $true }
+  $rec = { param($Feat, $Nome, $Detalhe, $Grupo)
+    [pscustomobject]@{ Nome = $Nome; Detalhe = $(if ($smb1[$Feat]) { $desliga } else { $Detalhe }); Grupo = $Grupo; Feat = $Feat; Risco = $true; Ativo = [bool]$smb1[$Feat]; NaoCom = @()
+      Estado = $(if ($null -eq $smb1[$Feat]) { 'indisponivel' } elseif ($smb1[$Feat]) { 'ligado' } else { 'desligado' })
       Acao = { param($a)
-        Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop
-        Set-SmbServerConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop } }
+        if ($a.Estado -eq 'indisponivel') { throw 'esta versao do Windows nao tem o SMBv1' }
+        if ($a.Ativo) {
+          if (-not $smb1[$a.Feat]) { return }   # ja saiu junto com o ultimo
+          & $dism '/Disable-Feature' $a.Feat; $smb1[$a.Feat] = $false
+          # sem cliente nem servidor nao sobra nada para usar: tira o SMBv1 inteiro
+          if (-not ($smb1['SMB1Protocol-Client'] -or $smb1['SMB1Protocol-Server'])) { & $dism '/Disable-Feature' 'SMB1Protocol'; foreach ($f in @($smb1.Keys)) { $smb1[$f] = $false } }
+          return
+        }
+        if ($a.Feat -like '*Deprecation' -and -not ($smb1['SMB1Protocol-Client'] -or $smb1['SMB1Protocol-Server'])) { throw 'sem o SMBv1 ligado, nao tem o que remover: marque junto com um dos itens de aparelho antigo' }
+        & $dism '/Enable-Feature' $a.Feat '/All'; $smb1[$a.Feat] = $true
+        # /All liga o SMB1Protocol e com ele os tres filhos: desliga de novo os que nao foram escolhidos
+        foreach ($f in @($smb1.Keys)) { if (-not $smb1[$f]) { & $dism '/Disable-Feature' $f } } } }
+  }
+  $ass = { param($Lado, $Cfg, $Nome, $Detalhe, $Grupo)
+    $solta = [bool]($Cfg -and -not $Cfg.RequireSecuritySignature)
+    if ($solta -and -not $exige[$Lado]) { return }   # este Windows ja nao exige: nada a dispensar
+    [pscustomobject]@{ Nome = $Nome; Detalhe = $(if ($solta) { 'dispensada agora: marcar volta a exigir' } else { $Detalhe }); Grupo = $Grupo; Lado = $Lado; Risco = $true; Ativo = $solta
+      Estado = $(if ($solta) { 'ligado' } elseif ($Cfg) { 'desligado' } else { 'nao lido' })
+      Acao = { param($a) if ($a.Lado -eq 'Cliente') { Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop } else { Set-SmbServerConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop } } }
+  }
+  $abre = 'Este PC abre pasta de outro aparelho'; $serve = 'Outro aparelho abre pasta deste PC'
+  $c1 = & $rec 'SMB1Protocol-Client' 'Aparelho antigo (SMBv1 cliente)' 'NAS ou PC antigo que so fala SMBv1' $abre
+  $s1 = & $rec 'SMB1Protocol-Server' 'Aparelho antigo (SMBv1 servidor)' 'scanner ou PC antigo que usa pasta compartilhada neste PC' $serve
+  $rem = & $rec 'SMB1Protocol-Deprecation' 'Remocao automatica do SMBv1' 'o Windows tira o SMBv1 depois de 15 dias sem uso; marque junto com o SMBv1' 'Seguranca'
+  $rem.Risco = $false
+  if (-not $rem.Ativo) { $rem.NaoCom = @(@($c1, $s1) | Where-Object Ativo | ForEach-Object Nome) }   # ligar a remocao enquanto desliga o SMBv1
+  # Convidado nao funciona com assinatura exigida (documentacao da Microsoft): os dois andam juntos, na ida e na volta
+  $conv = New-TTItemReg 'Pasta sem senha (convidado)' 'NAS ou PC que abre sem pedir usuario; tambem dispensa a assinatura' @(
+    @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation', 'AllowInsecureGuestAuth', 1),
+    @('HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters', 'AllowInsecureGuestAuth', 1))
+  $meio = $conv.Ativo -and $cli.RequireSecuritySignature
+  if ($meio) { $conv.Ativo = $false; $conv.Detalhe = 'liberado, mas a assinatura ainda bloqueia: marque para completar' }
+  elseif ($conv.Ativo) { $conv.Detalhe = "$desliga$(if ($exige.Cliente) { ' e volta a exigir assinatura' })" }
+  $conv.Estado = $(if ($meio) { 'incompleto' } elseif ($conv.Ativo) { 'ligado' } else { 'desligado' })
+  $conv.Acao = { param($a)
+    if (-not $a.Ativo -or $exige.Cliente) { Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop }
+    Set-TTItemPrivacidade $a -Desfazer:$a.Ativo }
+  $conv | Add-Member @{ Grupo = $abre; NaoCom = @('Sem assinatura (este PC acessa)') }
+  $itens = @(
+    $c1
+    $conv
+    if (-not $conv.Ativo) { & $ass 'Cliente' $cli 'Sem assinatura (este PC acessa)' 'NAS com usuario e senha que falha no Windows 11 24H2 ou mais novo' $abre }
+    $s1
+    & $ass 'Servidor' $srv 'Sem assinatura (outros acessam)' 'scanner que parou de gravar aqui no Windows 11 24H2 ou mais novo' $serve
+    if ($srv -and -not $srv.EnableSMB2Protocol) { [pscustomobject]@{ Nome = 'Religar o SMB v2/v3'; Detalhe = 'alguem desligou: sem ele, PC atual nao abre pasta deste PC'; Grupo = $serve; Padrao = $true; Estado = 'desligado'; Ativo = $null
+      Acao = { Set-SmbServerConfiguration -EnableSMB2Protocol $true -Force -ErrorAction Stop } } }
+    $rem
   )
-  if ($sel) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
+  $fora = @($itens | Where-Object { $_.Ativo -or $_.Nome -like 'Religar*' })
+  if ($fora) {
+    $itens += [pscustomobject]@{ Nome = 'Voltar tudo ao padrao'; Detalhe = 'desfaz de uma vez o que foi mudado acima, por isso vai sozinho'; Grupo = 'Seguranca'; Exclui = '*'; Ativo = $null
+      Acao = { $erros = @(foreach ($x in $fora) { try { [void](& $x.Acao $x) } catch { "$($x.Nome): $($_.Exception.Message.Trim())" } }); if ($erros) { throw ($erros -join '; ') } } }
+  }
+  if ($srv) { Write-TTValor 'SMB v2/v3 (o normal)' $(if ($srv.EnableSMB2Protocol) { 'ligado' } else { 'desligado' }) $(if ($srv.EnableSMB2Protocol) { 'ok' } else { 'erro' }) }
+  $pastas = @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { -not $_.Special -and $_.Name -notlike '*$' }).Name
+  Write-TTValor 'Pastas deste PC na rede' $(if ($pastas) { $pastas -join ', ' } else { 'nenhuma' })
+  Write-TT 'Entre PCs com Windows atual, nao precisa de nada em amarelo: confira o compartilhamento e a permissao da pasta.' dim
+  $sel = Read-TTEscolha $itens 'Em amarelo: deixa a rede menos segura; marque so o que o chamado pede. Item ligado: marcar desliga.'
+  if ($sel | Where-Object { $_.Risco -and -not $_.Ativo }) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
   if (-not (Invoke-TTItens $sel 'SMB')) { return }
-  if ($script:TT_PrecisaReiniciar -and ($sel | Where-Object Feat)) { Write-TT 'Reinicie o computador para o SMBv1 valer.' aviso }
+  if ($mudou.Smb1) { Write-TT 'Reinicie o computador para a mudanca no SMBv1 valer.' aviso }
 }
 
 # Mudanca de rede com prazo, como a troca de resolucao do Windows: se ela derrubou o acesso remoto,
@@ -3083,7 +3123,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
     @{ Secao = 'CHAMADOS DO DIA A DIA' }
     @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
-    @{ Tecla = 'S'; Texto = 'SMB: v1 (cliente/servidor), v2/v3, convidado, assinatura'; Acao = { Invoke-TTSmb } }
+    @{ Tecla = 'S'; Texto = 'SMB: pasta de rede com NAS, scanner ou PC antigo'; Acao = { Invoke-TTSmb } }
     @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
