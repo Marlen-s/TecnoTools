@@ -173,6 +173,39 @@ Describe 'Espera do desinstalador' {
     }
 }
 
+Describe 'Apps da Store' {
+    # Funcoes no lugar dos comandos do Windows: nada e removido de verdade
+    function Get-AppxPackage { }
+    function Remove-AppxPackage { param($Package, [switch]$AllUsers) $script:tirou += $Package }
+    function Remove-AppxProvisionedPackage { param([switch]$Online, $PackageName) $script:tirou += "prov $PackageName"; throw 'O sistema nao pode encontrar o arquivo especificado.' }
+    BeforeEach { $script:tirou = @(); $script:dito = @() }
+    Mock Write-TT { $script:dito += "$Tipo $Msg" }
+    Mock Write-TTSeg { $script:dito += "$Texto" }
+    Mock Add-TTLog { }
+    It 'o Windows ja tirou o app da lista de usuario novo: conta como removido e segue para o proximo' {
+        Mock New-TTPontoRestauracao { }
+        Mock Read-TTSimNao { $true }
+        Mock Read-TT { '' }
+        Mock Get-TTProvisionados { }
+        Mock Get-TTAppsFabrica { foreach ($n in 'a', 'b') { [pscustomobject]@{ Nome = $n; Tipo = 'App da Store'; Categoria = 'remover'; Motivo = 'x'; Padrao = $true; Pacotes = @("$n.1"); Provisionado = "$n.p" } } }
+        Invoke-TTAppsFabrica
+        $script:tirou -join ' | ' | Should Be 'a.1 | prov a.p | b.1 | prov b.p'
+        @($script:dito | Where-Object { $_ -eq 'removido' }).Count | Should Be 2
+    }
+    It 'se o app continua na lista de usuario novo, nao diz que removeu e mostra o motivo' {
+        Mock Get-TTProvisionados { [pscustomobject]@{ PackageName = 'a.p' } }
+        Remove-TTApp ([pscustomobject]@{ Nome = 'a'; Tipo = 'App da Store'; Pacotes = @('a.1'); Provisionado = 'a.p' }) | Should Be $false
+        $script:dito -join ' ' | Should Match 'aviso Ainda se instala em usuario novo \(O sistema'
+    }
+    It 'o Copilot (opcao C) tambem nao para nesse erro' {
+        function Get-AppxPackage { [pscustomobject]@{ PackageFullName = 'c.1' } }
+        $script:lidas = 0
+        Mock Get-TTProvisionados { if (++$script:lidas -eq 1) { [pscustomobject]@{ DisplayName = 'c'; PackageName = 'c.p' } } }
+        { Set-TTItemPrivacidade ([pscustomobject]@{ Reg = @(); Appx = @('c'); Win32 = @() }) } | Should Not Throw
+        $script:tirou -join ' | ' | Should Be 'c.1 | prov c.p'
+    }
+}
+
 Describe 'Ferramentas (opcao F)' {
     $d = Join-Path (Get-Item $env:TEMP).FullName "tt-teste-$PID"   # a TEMP pode vir no formato curto (TECNOP~1)
     AfterEach { if ([IO.Directory]::Exists($d)) { [IO.Directory]::Delete($d, $true) }; $script:TT_PastaSegura = $false }

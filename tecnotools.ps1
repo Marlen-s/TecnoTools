@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.6.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.6.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1519,12 +1519,30 @@ function Start-TTDesinstalador([string]$Exe, [string]$Argumentos, [string]$Chave
     if ($saida.Count) { $saida[0].ExitCode }
   } finally { $ps.Dispose() }
 }
+# Tira o app da Store de todos os usuarios e da lista dos que se instalam sozinhos em usuario novo (provisionados).
+# O Remove-AppxPackage -AllUsers ja costuma tirar dessa lista; ai o segundo comando para com "nao pode encontrar o arquivo",
+# que o SilentlyContinue nao segura. So e falha se o app continuar na lista. Devolve $false nesse caso.
+function Remove-TTAppx([string[]]$Pacotes, [string[]]$Provisionados) {
+  $ok = $true
+  foreach ($p in $Pacotes | Where-Object { $_ }) {
+    try { Remove-AppxPackage -Package $p -AllUsers -ErrorAction SilentlyContinue }
+    catch { Write-TT "${p}: $(($_.Exception.Message -replace '\s+', ' ').Trim())" aviso }
+  }
+  foreach ($p in $Provisionados | Where-Object { $_ }) {
+    try { Remove-AppxProvisionedPackage -Online -PackageName $p -ErrorAction SilentlyContinue | Out-Null }
+    catch {
+      $erro = ($_.Exception.Message -replace '\s+', ' ').Trim()
+      $fica = try { @(Get-TTProvisionados | Where-Object PackageName -eq $p).Count -gt 0 } catch { $true }
+      if ($fica) { $ok = $false; Write-TT "Ainda se instala em usuario novo ($erro)" aviso }
+    }
+  }
+  $ok
+}
 function Remove-TTApp($App) {
   if ($App.Tipo -eq 'App da Store') {
-    foreach ($p in $App.Pacotes) { Remove-AppxPackage -Package $p -AllUsers -ErrorAction SilentlyContinue }
-    if ($App.Provisionado) { Remove-AppxProvisionedPackage -Online -PackageName $App.Provisionado -ErrorAction SilentlyContinue | Out-Null }
+    $ok = Remove-TTAppx $App.Pacotes $App.Provisionado
     $resta = @(Get-AppxPackage -AllUsers -Name $App.Nome -ErrorAction SilentlyContinue).Count
-    return ($resta -eq 0)
+    return ($ok -and $resta -eq 0)
   }
   $cmd = Get-TTComandoRemocao $App
   if (-not $cmd) { Write-TT "Sem desinstalador registrado: $($App.Nome)" aviso; return $false }
@@ -1997,8 +2015,7 @@ function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
   if ($Desfazer) { return }
   $prov = if ($Item.Appx) { @(try { Get-TTProvisionados } catch {}) }
   foreach ($n in $Item.Appx) {
-    Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue }
-    $prov | Where-Object DisplayName -eq $n | ForEach-Object { Remove-AppxProvisionedPackage -Online -PackageName $_.PackageName -ErrorAction SilentlyContinue | Out-Null }
+    [void](Remove-TTAppx @(Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue).PackageFullName @($prov | Where-Object DisplayName -eq $n).PackageName)
   }
   # Instaladores no estilo do Edge (setup.exe --uninstall ...) pedem confirmacao sem --force-uninstall
   foreach ($n in ($Item.Win32 | Where-Object { $_ })) {
