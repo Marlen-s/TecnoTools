@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.6.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.6.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1935,9 +1935,36 @@ function Set-TTServico([string]$Servico, [switch]$Desfazer) {
   if ($inicio -eq 'disabled') { Stop-Service $nome -Force -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
   elseif ($inicio -ne 'demand') { Start-Service $nome -ErrorAction SilentlyContinue -WarningAction SilentlyContinue }
 }
+# Politica local, a mesma do gpedit.msc: quem grava no registro e o proprio Windows. E para o que a protecao dele (UCPD) nao
+# deixa o PowerShell, o reg.exe nem o Editor do Registro mudarem, como a politica dos widgets.
+# Registry.pol = "PReg", versao 1 e um [chave;nome;tipo;tamanho;dado] por valor, em UTF-16. Latin1 le e grava byte por byte:
+# as politicas que ja estavam la ficam intactas.
+function Set-TTPolitica([array]$Valores, [switch]$Desfazer, [string]$Pasta = "$env:SystemRoot\System32\GroupPolicy") {
+  $pol = "$Pasta\Machine\Registry.pol"; $ini = "$Pasta\gpt.ini"; $l = [Text.Encoding]::GetEncoding(28591); $cab = "PReg$([char]1)`0`0`0"
+  $t = if (Test-Path -LiteralPath $pol) { $l.GetString([IO.File]::ReadAllBytes($pol)) } else { $cab }
+  if (-not $t.StartsWith($cab, [StringComparison]::Ordinal)) { throw 'a politica local desta maquina esta em um formato desconhecido; nada foi alterado' }
+  foreach ($v in $Valores) {
+    $nome = $l.GetString([Text.Encoding]::Unicode.GetBytes("[$($v[0] -replace '^HKLM:\\')`0;$($v[1])`0;"))
+    $t = [regex]::Replace($t, "(?is)$([regex]::Escape($nome)).{4};`0.{4};`0.{4}\]`0", '')
+    if (-not $Desfazer) { $t += $nome + $l.GetString([byte[]]([byte[]](4, 0, 0, 0, 59, 0, 4, 0, 0, 0, 59, 0) + [BitConverter]::GetBytes([int]$v[2]) + [byte[]](93, 0))) }   # tipo 4 (DWORD), 4 bytes
+  }
+  # O Windows so rele a politica se a versao mudar, e so aplica o Registry.pol se a extensao de registro estiver na lista
+  $g = if (Test-Path -LiteralPath $ini) { [IO.File]::ReadAllText($ini) } else { '[General]' }
+  $versao = if ($g -match '(?im)^Version=(\d+)') { [long]$Matches[1] } else { 0 }
+  $ext = @([regex]::Matches("$(if ($g -match '(?im)^gPCMachineExtensionNames=(.+)$') { $Matches[1] })", '\[.+?\]') | ForEach-Object { $_.Value })
+  if (-not ($ext -match '35378EAC-683F-11D2-A89A-00C04FBBCFA2')) { $ext = @($ext + '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]' | Sort-Object) }
+  $g = ($g -replace '(?im)^(Version|gPCMachineExtensionNames)=.*$' -replace '(\r?\n)+', "`r`n").TrimEnd() + "`r`ngPCMachineExtensionNames=$($ext -join '')`r`nVersion=$($versao + 1)`r`n"
+  [void][IO.Directory]::CreateDirectory("$Pasta\Machine")
+  [IO.File]::WriteAllBytes($pol, $l.GetBytes($t)); [IO.File]::WriteAllText($ini, $g)
+  Write-TTEspera 'Aplicando a politica local (pode levar um minuto)...'
+  'n' | gpupdate.exe /target:computer /wait:60 | Out-Null   # n = nao sair do Windows, se ele perguntar
+  if ($Desfazer) { foreach ($v in $Valores) { Remove-ItemProperty -LiteralPath $v[0] -Name $v[1] -ErrorAction SilentlyContinue } }   # gravado direto, em Windows sem a protecao
+  if (@($Valores | Where-Object { (Test-TTRegAplicado $_) -eq [bool]$Desfazer }).Count) { throw 'a politica local foi gravada, mas o Windows ainda nao aplicou: reinicie e confira' }
+}
 # Um $true ou $false para cada parte do item que existe nesta maquina: ja esta aplicada?
 function Get-TTPartesItem($Item) {
   foreach ($r in $Item.Reg) { Test-TTRegAplicado $r }
+  foreach ($r in $Item.Politica) { Test-TTRegAplicado $r }
   foreach ($s in $Item.Servicos) {
     $i = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$(($s -split ' ')[0])" -ErrorAction SilentlyContinue).Start
     if ($null -ne $i) { $i -eq 4 }
@@ -1966,6 +1993,7 @@ function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
   }
   foreach ($s in $Item.Servicos) { Set-TTServico $s -Desfazer:$Desfazer }
   foreach ($t in $Item.Tarefas) { $x = Get-TTTarefa $t; if ($x) { $x.Enabled = [bool]$Desfazer } }
+  if ($Item.Politica) { Set-TTPolitica $Item.Politica -Desfazer:$Desfazer }
   if ($Desfazer) { return }
   $prov = if ($Item.Appx) { @(try { Get-TTProvisionados } catch {}) }
   foreach ($n in $Item.Appx) {
@@ -2032,7 +2060,8 @@ function Get-TTItensMelhorias {
   $build = [Environment]::OSVersion.Version.Build; $note = $script:TT_Maq.Portatil
   $rec = @(
     @{ Nome = 'Desligar widgets e noticias'; Detalhe = 'na barra de tarefas e na pesquisa; libera memoria'
-      Reg = @("$P\Dsh", 'AllowNewsAndInterests', 0), @("$P\Windows\Windows Feeds", 'EnableFeeds', 0), @("$P\Windows\Windows Search", 'EnableDynamicContentInWSB', 0) }
+      Reg = , @("$P\Windows\Windows Search", 'EnableDynamicContentInWSB', 0)
+      Politica = @("$P\Dsh", 'AllowNewsAndInterests', 0), @("$P\Windows\Windows Feeds", 'EnableFeeds', 0) }
     @{ Nome = 'Desligar gravacao de jogos e Xbox'; Detalhe = 'Game Bar e os servicos do Xbox'
       Reg = @("$P\Windows\GameDVR", 'AllowGameDVR', 0), @("$hku\System\GameConfigStore", 'GameDVR_Enabled', 0, 1), @("$U\GameDVR", 'AppCaptureEnabled', 0)
       Servicos = 'XblAuthManager demand', 'XblGameSave demand', 'XboxGipSvc demand', 'XboxNetApiSvc demand'; Tarefas = '\Microsoft\XblGameSave\XblGameSaveTask' }
@@ -2077,7 +2106,7 @@ function Get-TTItensMelhorias {
     foreach ($i in $g.Itens) {
       $partes = @(Get-TTPartesItem $i); $n = @($partes -eq $true).Count
       if ($partes.Count -eq 0 -or ($i.ContainsKey('Se') -and -not $i.Se -and -not $n)) { continue }   # sem partes: nada disso existe nesta maquina
-      [pscustomobject]@{ Grupo = $g.Nome; Nome = $i.Nome; Detalhe = $i.Detalhe; Reg = $i.Reg; Servicos = $i.Servicos; Tarefas = $i.Tarefas; Risco = $i.Risco
+      [pscustomobject]@{ Grupo = $g.Nome; Nome = $i.Nome; Detalhe = $i.Detalhe; Reg = $i.Reg; Politica = $i.Politica; Servicos = $i.Servicos; Tarefas = $i.Tarefas; Risco = $i.Risco
         Ativo = $n -eq $partes.Count; Estado = $(if ($n -eq $partes.Count) { 'aplicado' } elseif ($n) { 'em parte' } else { 'padrao' }); Padrao = $g.Padrao -and $n -lt $partes.Count
         Acao = { param($a)
           Set-TTItemPrivacidade $a -Desfazer:$a.Ativo

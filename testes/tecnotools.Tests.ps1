@@ -329,6 +329,62 @@ Describe 'Melhorias do Windows (opcao M)' {
         "$(@(Get-TTPartesItem ([pscustomobject]@{ Servicos = 'EventLog auto', 'tt-nao-existe auto' })))" | Should Be 'False'
         Test-TTItemDesfazer ([pscustomobject]@{ Servicos = 'tt-nao-existe auto' }) | Should Be $false
     }
+    Context 'politica local (o que o Windows nao deixa o PowerShell gravar, como os widgets)' {
+        function gpupdate.exe { $script:gp += "$args" }
+        Mock Test-TTRegAplicado { $script:leu }   # o que o Windows mostraria depois de aplicar
+        BeforeEach { $script:gp = @(); $script:leu = $true }
+        $v = @('HKLM:\SOFTWARE\Policies\TT', 'a', 0), @('HKLM:\SOFTWARE\Policies\TT b', 'c', 5)
+        $cse = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'; $seg = '[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]'
+        # Le o arquivo campo por campo, sem usar nada do TecnoTools: "PReg", versao 1 e um [chave;nome;tipo;tamanho;dado] por valor
+        function Ler([string]$Arq) {
+            $r = New-Object IO.BinaryReader ([IO.File]::OpenRead($Arq)), ([Text.Encoding]::Unicode)
+            $texto = { $t = ''; while (($c = $r.ReadChar()) -ne [char]0) { $t += $c }; $t }
+            $sep = { param($e) $c = $r.ReadChar(); if ($c -cne $e) { throw "esperava $e, veio $c" } }
+            try {
+                if ([Text.Encoding]::ASCII.GetString($r.ReadBytes(4)) -cne 'PReg' -or $r.ReadInt32() -ne 1) { throw 'cabecalho' }
+                while ($r.BaseStream.Position -lt $r.BaseStream.Length) {
+                    & $sep '['; $k = & $texto; & $sep ';'; $n = & $texto; & $sep ';'; $tipo = $r.ReadInt32(); & $sep ';'; $tam = $r.ReadInt32(); & $sep ';'; $d = $r.ReadBytes($tam); & $sep ']'
+                    "$k|$n|$tipo|$($d -join ',')"
+                }
+            } finally { $r.Close() }
+        }
+        It 'cria do zero no formato do Windows e pede para ele aplicar; desfazer tira os valores e muda a versao de novo' {
+            $d = "$TestDrive\zero"
+            Set-TTPolitica $v -Pasta $d
+            @(Ler "$d\Machine\Registry.pol") -join ' / ' | Should Be 'SOFTWARE\Policies\TT|a|4|0,0,0,0 / SOFTWARE\Policies\TT b|c|4|5,0,0,0'
+            [IO.File]::ReadAllText("$d\gpt.ini") | Should Be "[General]`r`ngPCMachineExtensionNames=$cse`r`nVersion=1`r`n"
+            $script:leu = $false; Set-TTPolitica $v -Desfazer -Pasta $d
+            @(Ler "$d\Machine\Registry.pol").Count | Should Be 0
+            [IO.File]::ReadAllText("$d\gpt.ini") | Should Match '\r\nVersion=2\r\n$'
+            $script:gp -join ' ' | Should Be '/target:computer /wait:60 /target:computer /wait:60'
+        }
+        It 'as politicas que a maquina ja tinha ficam iguais, byte por byte, mesmo com dado de tamanho impar; aplicar duas vezes nao repete' {
+            $d = "$TestDrive\outras"; [void][IO.Directory]::CreateDirectory("$d\Machine"); $u = [Text.Encoding]::Unicode
+            $outra = { param($k, $n, $tipo, [byte[]]$dado) $u.GetBytes("[$k`0;$n`0;") + [BitConverter]::GetBytes([int]$tipo) + $u.GetBytes(';') + [BitConverter]::GetBytes($dado.Length) + $u.GetBytes(';') + $dado + $u.GetBytes(']') }
+            $x = & $outra 'Software\Policies\Outra' 'bin' 3 (200, 0, 255); $y = & $outra 'software\policies\tt' 'A' 4 (1, 0, 0, 0); $z = & $outra 'Software\Policies\Outra' 'texto' 1 $u.GetBytes("ol$([char]0xE1)]`0")
+            $cab = [Text.Encoding]::ASCII.GetBytes('PReg') + [byte[]](1, 0, 0, 0)
+            [IO.File]::WriteAllBytes("$d\Machine\Registry.pol", [byte[]]($cab + $x + $y + $z))
+            [IO.File]::WriteAllText("$d\gpt.ini", "[General]`r`ngPCUserExtensionNames=[{U}]`r`ngPCMachineExtensionNames=$seg`r`nVersion=65540`r`ndisplayName=x`r`n")
+            Set-TTPolitica $v -Pasta $d; Set-TTPolitica $v -Pasta $d
+            @(Ler "$d\Machine\Registry.pol" | ForEach-Object { ($_ -split '\|')[1] }) -join ' ' | Should Be 'bin texto a c'   # o "A" antigo saiu: vale o novo
+            [IO.File]::ReadAllText("$d\gpt.ini") | Should Be "[General]`r`ngPCUserExtensionNames=[{U}]`r`ndisplayName=x`r`ngPCMachineExtensionNames=$cse$seg`r`nVersion=65542`r`n"
+            $script:leu = $false; Set-TTPolitica $v -Desfazer -Pasta $d
+            [IO.File]::ReadAllBytes("$d\Machine\Registry.pol") -join ',' | Should Be (($cab + $x + $z) -join ',')
+        }
+        It 'avisa se o Windows nao aplicou; arquivo em outro formato nao e tocado' {
+            $script:leu = $false; $(try { Set-TTPolitica $v -Pasta "$TestDrive\nao" } catch { "$_" }) | Should Match 'reinicie'
+            $script:leu = $true;  $(try { Set-TTPolitica $v -Desfazer -Pasta "$TestDrive\nao" } catch { "$_" }) | Should Match 'reinicie'
+            $d = "$TestDrive\ruim"; [void][IO.Directory]::CreateDirectory("$d\Machine"); [IO.File]::WriteAllText("$d\Machine\Registry.pol", 'outra coisa'); $script:gp = @()
+            $(try { Set-TTPolitica $v -Pasta $d } catch { "$_" }) | Should Match 'desconhecido'
+            "$([IO.File]::ReadAllText("$d\Machine\Registry.pol")) $(Test-Path "$d\gpt.ini") $($script:gp.Count)" | Should Be 'outra coisa False 0'
+        }
+        It 'o item usa a politica ao aplicar e ao desfazer, e ela conta como parte dele' {
+            Mock Set-TTPolitica { $script:gp += "$($Valores.Count) $Desfazer" }
+            $it = [pscustomobject]@{ Politica = $v }
+            Set-TTItemPrivacidade $it; Set-TTItemPrivacidade $it -Desfazer
+            "$($script:gp -join ' ') | $(@(Get-TTPartesItem $it))" | Should Be '2 False 2 True | True True'
+        }
+    }
     Context 'a lista' {
         Mock Get-TTHiberfil { 'ligada' }
         # Funcao em vez de Mock: o Pester 3.4 nao simula os comandos de disco. A lista procura estes primeiro
@@ -345,6 +401,7 @@ Describe 'Melhorias do Windows (opcao M)' {
                     if ($r.Count -notin 3, 4 -or $r[0] -notmatch '^(HK(LM|CU):|Registry::HKEY_USERS)\\' -or $r[0] -match '\\\\|\\$' -or ($r[2] -isnot [int] -and $r[2] -isnot [string] -and $r[2] -isnot [byte[]])) { "$($i.Nome): $($r -join ',')" }
                     if ($r.Count -eq 4 -and ("$($r[2])" -eq "$($r[3])" -or $r[2].GetType() -ne $r[3].GetType())) { "$($i.Nome): padrao de $($r[1])" }
                 }
+                foreach ($r in $i.Politica) { if ($r.Count -ne 3 -or $r[0] -notlike 'HKLM:\SOFTWARE\Policies\*' -or $r[2] -isnot [int]) { "$($i.Nome): $($r -join ',')" } }
                 foreach ($x in $i.Servicos) { if ($x -cnotmatch '^\w+ (demand|auto|delayed-auto)$') { "$($i.Nome): $x" } }
                 foreach ($x in $i.Tarefas) { if ($x -notlike '\Microsoft\*') { "$($i.Nome): $x" } }
             }
@@ -352,6 +409,13 @@ Describe 'Melhorias do Windows (opcao M)' {
             @($l.Nome | Select-Object -Unique).Count | Should Be $l.Count
             ($l.Servicos | Where-Object { $_ }) -join ' ' | Should Not Match 'WSearch|dmwappush|wuauserv|BITS|UsoSvc|DoSvc|Spooler|WinDefend|SecurityHealth|mpssvc|EventLog|Schedule'
             (@(foreach ($i in $l) { foreach ($r in $i.Reg) { "$($r[0])\$($r[1])" } }) -join ' ') | Should Not Match 'DisableAntiSpyware|DisableRealtime|Tamper|EnableLUA|FeatureSettings|HypervisorEnforced|DisabledComponents|WindowsUpdate'
+        }
+        It 'o que a protecao do Windows (UCPD) barra para o PowerShell nunca vai direto para o registro' {
+            Mock Get-TTPartesItem { $true }
+            $barra = '\\Policies\\Microsoft\\Dsh$|\\Windows Feeds$|\\CurrentVersion\\(Feeds|Search|SearchSettings)$|\\UserChoice'
+            $l = @(Get-TTItensMelhorias) + @(Get-TTItensPrivacidade)
+            @(foreach ($i in $l) { foreach ($r in $i.Reg) { if ($r[0] -match $barra -or $r[1] -match 'TaskbarDa$') { "$($i.Nome): $($r[1])" } } }) -join '; ' | Should BeNullOrEmpty
+            @(foreach ($i in $l) { foreach ($r in $i.Politica) { $r[1] } }) -join ' ' | Should Be 'AllowNewsAndInterests EnableFeeds'
         }
         It 'so os recomendados vem marcados, e menos os ja aplicados; pela metade, aparece "em parte"' {
             Mock Get-TTPartesItem { $script:n++; if ($script:n -eq 1) { $true } elseif ($script:n -eq 2) { $true, $false } else { $false } }; $script:n = 0
