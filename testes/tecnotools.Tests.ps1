@@ -1,6 +1,6 @@
 # Testes do tecnotools.ps1: o proprio arquivo, o catalogo de apps, os comandos de desinstalacao, a leitura da BIOS
 # (com o WMI simulado) e o relatorio HTML. Nao precisa de administrador nem muda a maquina: so cria e apaga uma pasta
-# temporaria e a chave HKCU:\Software\TecnoTools-Teste.
+# temporaria e a chave HKCU:\Software\TecnoTools-Teste. Umas janelas pretas abrem e fecham sozinhas (desinstalador de mentira).
 # Rodar no Windows PowerShell 5.1 (Pester 3.4, que ja vem no Windows), na pasta do repositorio:
 #   powershell -NoProfile -Command "Invoke-Pester -Script .\testes\tecnotools.Tests.ps1"
 
@@ -93,6 +93,29 @@ Describe 'Catalogo de apps de fabrica (a primeira regra que bate decide)' {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> "
         }
     }
+    It 'McAfee de empresa e Intelbras ficam sem regra: nada vem marcado, e a opcao D ainda mostra os dois' {
+        foreach ($n in 'McAfee Agent', 'McAfee Endpoint Security Threat Prevention', 'McAfee VirusScan Enterprise', 'McAfee DLP Endpoint', 'McAfee Drive Encryption',
+                       'Intelbras SIM Next', 'Intelbras ISIC Lite') {
+            "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> "
+        }
+        foreach ($n in 'McAfee', 'McAfee Total Protection', 'McAfee Security Scan Plus', 'McAfee Business Protection', '5A894077.McAfeeSecurity') {
+            "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> remover"
+        }
+    }
+}
+
+Describe 'Programas que iniciam com o Windows' {
+    It 'so marca para desligar pelo nome certo: "Operador" nao e o Opera, ZoomText nao e o Zoom, Intelbras nao e Intel' {
+        Mock Get-TTSidsLogados { 'S-1-5-21-0' }
+        Mock Get-ItemProperty { }
+        Mock Get-ItemProperty -ParameterFilter { $Path -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' } {
+            $r = [ordered]@{}; foreach ($n in $script:nomes) { $r[$n] = 'x.exe' }; [pscustomobject]$r }
+        $script:nomes = 'Operador NFe', 'Cooperativa', 'ZoomText', 'Intelbras SIM', 'Opera Stable', 'OperaGX', 'Zoom', 'Intel Graphics'
+        $r = @(Get-TTInicializacao | Where-Object { $_.Nome -in $script:nomes })
+        $r.Count | Should Be $script:nomes.Count
+        ($r | Where-Object Padrao).Nome -join ', ' | Should Be 'Opera Stable, OperaGX, Zoom'
+        ($r | Where-Object Risco).Nome -join ', ' | Should Be 'Intel Graphics'
+    }
 }
 
 Describe 'Comando de desinstalacao' {
@@ -107,6 +130,70 @@ Describe 'Comando de desinstalacao' {
     }
     It 'sem desinstalador registrado nao devolve comando' {
         Get-TTComandoRemocao ([pscustomobject]@{ Desinstalar = '' }) | Should BeNullOrEmpty
+    }
+}
+
+Describe 'Espera do desinstalador' {
+    # Desinstalador de mentira: um cmd que apaga a propria chave. O ping (em 127.0.0.77, para achar so o do teste) faz o papel
+    # do que fica aberto depois: o navegador com a pesquisa de saida, ou a segunda parte do proprio desinstalador.
+    $chave = 'HKCU:\Software\TecnoTools-Teste\App'
+    $apaga = 'reg.exe delete HKCU\Software\TecnoTools-Teste\App /f >nul'
+    function PingDoTeste { @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object { $_.CommandLine -match '127\.0\.0\.77' }) }
+    BeforeEach { New-Item $chave -Force | Out-Null; $script:TT_PrecisaReiniciar = $false }
+    AfterEach {
+        PingDoTeste | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\TecnoTools-Teste', $false); $script:TT_PrecisaReiniciar = $false
+    }
+    It 'nao fica preso se o desinstalador terminou e deixou o navegador aberto' {
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        Start-TTDesinstalador $env:ComSpec "/c $apaga & start `"`" /b ping.exe -n 60 127.0.0.77 >nul & exit 3010" $chave 1 | Should Be 3010
+        $t.Elapsed.TotalSeconds | Should BeLessThan 20
+        @(PingDoTeste).Count | Should Be 1   # continua aberto: quem fecha e a pessoa
+    }
+    It 'espera o que continua em outro processo (NSIS e Inno se copiam para a TEMP e o primeiro sai na hora)' {
+        [void](Start-TTDesinstalador $env:ComSpec "/c start `"`" /b cmd.exe /c `"ping.exe -n 4 127.0.0.77 >nul & $apaga`"" $chave 1)
+        Test-Path $chave | Should Be $false
+    }
+    It 'codigo 3010 pede reinicio; desinstalador que nao existe mais diz o motivo, sem dar o programa como removido' {
+        Mock Write-TT { $script:dito = "$Tipo $Msg" }
+        $app = [pscustomobject]@{ Tipo = 'Programa'; Nome = 'App'; Desinstalar = 'C:\nao existe\un.exe /S'; Silencioso = $true; Chave = $chave }
+        Remove-TTApp $app | Should Be $false
+        $script:dito | Should Match '^erro Falha ao executar o desinstalador: \S+'
+        $script:TT_PrecisaReiniciar | Should Be $false
+        $app.Desinstalar = "$env:ComSpec /c $apaga & exit 3010"
+        Remove-TTApp $app | Should Be $true
+        $script:TT_PrecisaReiniciar | Should Be $true
+    }
+    It 'o Copilot (opcao P) usa a mesma espera' {
+        Mock Get-TTProgramaWin32 { [pscustomobject]@{ UninstallString = '"C:\x\setup.exe" --uninstall'; PSPath = 'Registry::x' } }
+        Mock Start-TTDesinstalador { $script:rodou = "$Exe|$Argumentos|$Chave" }
+        Set-TTItemPrivacidade ([pscustomobject]@{ Reg = @(); Appx = @(); Win32 = @('Microsoft Copilot') })
+        $script:rodou | Should Be 'C:\x\setup.exe|--uninstall --force-uninstall|Registry::x'
+    }
+}
+
+Describe 'Ferramentas (opcao F)' {
+    $d = Join-Path $env:TEMP "tt-teste-$PID"
+    AfterEach { if ([IO.Directory]::Exists($d)) { [IO.Directory]::Delete($d, $true) }; $script:TT_PastaSegura = $false }
+    It 'so abre programa de pasta em que apenas administradores gravam: ele roda como administrador' {
+        foreach ($a in 'local\Microsoft\WinGet\Packages\x\BlueScreenView.exe', 'pf\WinGet\Packages\x\DiskInfo64.exe', 'tt\ferramentas\Autoruns\Autoruns64.exe') {
+            [void][IO.Directory]::CreateDirectory((Split-Path "$d\$a")); [IO.File]::WriteAllText("$d\$a", 'x')
+        }
+        $antes = $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}
+        try {
+            $env:LOCALAPPDATA = "$d\local"; $env:ProgramFiles = "$d\pf"; ${env:ProgramFiles(x86)} = "$d\nenhuma"; $TT_Dir = "$d\tt"
+            $script:TT_PastaSegura = $true;  $com = @((Find-TTFerramentas).Keys | Sort-Object) -join ' '
+            $script:TT_PastaSegura = $false; $sem = @((Find-TTFerramentas).Keys | Sort-Object) -join ' '
+        } finally { $env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)} = $antes }
+        "$com | $sem" | Should Be 'Autoruns64.exe DiskInfo64.exe | DiskInfo64.exe'
+    }
+    It 'o zip baixado fica na pasta protegida, nunca na TEMP, e some se algo falhar' {
+        Mock Write-TT { }
+        Mock Invoke-WebRequest { $script:zip = $OutFile; [IO.File]::WriteAllText($OutFile, 'isto nao e um zip') }
+        $TT_Dir = $d; $script:TT_PastaSegura = $true
+        Install-TTFerramenta @{ Nome = 'Autoruns'; Url = 'https://exemplo.invalid/Autoruns.zip'; Exe = 'Autoruns64.exe' } | Should BeNullOrEmpty
+        Split-Path $script:zip | Should Be "$d\ferramentas\Autoruns"
+        Test-Path "$d\ferramentas\Autoruns" | Should Be $false
     }
 }
 
@@ -237,6 +324,87 @@ Describe 'Teste de rede' {
         $script:msg = @(); Test-TTRede
         $script:msg -join ' | ' | Should Match 'Parou aqui: roteador'
     }
+    It 'sem resposta do DHCP (IP 169.254 e nenhum gateway) sugere "Renovar IP"; sem placa fisica ligada, conferir o cabo' {
+        Mock Write-TTValor { $script:msg += "$Rotulo=$Valor" }
+        Mock Get-NetIPConfiguration { [pscustomobject]@{ IPv4DefaultGateway = $null; IPv4Address = [pscustomobject]@{ IPAddress = $script:ip }
+            NetAdapter = [pscustomobject]@{ Status = $script:placa; HardwareInterface = $script:fisica } } }
+        foreach ($c in '169.254.7.7 Up True = Renovar IP', '169.254.7.7 Disconnected True = confira cabo', '169.254.7.7 Up False = confira cabo', '10.169.254.3 Up True = confira cabo') {
+            $script:ip, $script:placa, $f = ($c -split ' = ')[0] -split ' '; $script:fisica = $f -eq 'True'
+            $script:msg = @(); Test-TTRede
+            "$(($c -split ' = ')[0]) = $([regex]::Matches($script:msg -join ' | ', 'Renovar IP|confira cabo') -join ' + ')" | Should Be $c
+        }
+    }
+}
+
+Describe 'Reinicio pendente' {
+    # netsh e DISM de mentira: uma funcao passa na frente do programa de mesmo nome
+    function netsh.exe { $script:rodou += "netsh $args" }
+    function Dism.exe { $script:rodou += "dism $args"; $global:LASTEXITCODE = $script:codigo }
+    Mock Write-TT { $script:ditos += $Msg }
+    Mock Write-TTSeg { }
+    Mock Write-TTValor { }
+    Mock Write-TTEspera { }
+    Mock Add-TTLog { }
+    Mock Test-TTRede { }
+    Mock Clear-TTTela { }
+    Mock Show-TTCabecalho { }
+    Mock Read-TTSimNao { $true }
+    Mock Read-TTEscolha { $Itens | Where-Object { $_.Nome -in $script:escolha } }
+    Mock Get-CimInstance { [pscustomobject]@{ InstallState = 2 } }
+    Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $true; RequireSecuritySignature = $true } }
+    Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $true } }
+    BeforeEach { $script:TT_PrecisaReiniciar = $false; $script:rodou = @(); $script:ditos = @() }
+    AfterEach { $script:TT_PrecisaReiniciar = $false }
+
+    It 'o reset do Winsock liga o "Reiniciar agora"' {
+        $script:escolha = 'Resetar Winsock e TCP/IP'; Invoke-TTRede
+        $script:rodou -join ', ' | Should Be 'netsh winsock reset, netsh int ip reset'
+        $script:TT_PrecisaReiniciar | Should Be $true
+    }
+    It 'o SMBv1 tambem, com um aviso so; se o DISM falhar, nem um nem outro' {
+        $script:escolha = 'SMBv1 cliente', 'SMBv1 remocao automatica'; $script:codigo = 3010; Invoke-TTSmb
+        $script:rodou[0] | Should Match '^dism /Online /Enable-Feature .*SMB1Protocol-Client'
+        $script:TT_PrecisaReiniciar | Should Be $true
+        @($script:ditos -match 'para o SMBv1 valer').Count | Should Be 1
+        $script:TT_PrecisaReiniciar = $false; $script:ditos = @(); $script:codigo = 5; Invoke-TTSmb
+        $script:TT_PrecisaReiniciar | Should Be $false
+        @($script:ditos -match 'para o SMBv1 valer').Count | Should Be 0
+    }
+    It 'o aviso geral nao fala em BIOS: o motivo pode ser um desinstalador, o Office, o SMBv1 ou a rede' {
+        $script:TT_PrecisaReiniciar = $true; Show-TTMenu @()
+        $script:ditos -join ' ' | Should Be 'Reinicie o computador para concluir as mudancas.'
+        [IO.File]::ReadAllText($arquivo) | Should Not Match 'mudancas de BIOS valerem|aplicar a BIOS'
+    }
+}
+
+Describe 'Ponto de restauracao' {
+    It 'so diz "criado" se o Windows criou mesmo (com um das ultimas 24 h ele recusa sem dar erro)' {
+        Mock Enable-ComputerRestore { }
+        Mock Checkpoint-Computer { }
+        Mock Write-TT { $script:dito = "$Tipo $Msg" }
+        Mock Get-CimInstance { $script:pontos.Dequeue() -split ',' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ SequenceNumber = [uint32]$_ } } }
+        # numeros dos pontos antes > depois = o que o tecnico le
+        foreach ($c in '5,7 > 5,7,8 = ok Ponto de restauracao criado.', ' > 1 = ok Ponto de restauracao criado.', '5,7 > 7,8 = ok Ponto de restauracao criado.',
+                       '5,7 > 5,7 = aviso Ponto de restauracao nao criado: o Windows so faz um a cada 24 h', ' >  = aviso Nao foi possivel confirmar') {
+            $listas = ($c -split ' = ')[0]; $script:pontos = New-Object Collections.Generic.Queue[string]
+            $listas -split ' > ' | ForEach-Object { $script:pontos.Enqueue($_) }
+            New-TTPontoRestauracao
+            "$listas = $($script:dito)" | Should Match ('^' + [regex]::Escape($c))
+        }
+    }
+}
+
+Describe 'Hibernacao' {
+    It 'le o hiberfil.sys num lugar so, pelo IO.FileInfo: no 5.1, Get-Item e Test-Path dizem que ele nao existe' {
+        $d = Join-Path $env:TEMP "tt-teste-$PID"; [void][IO.Directory]::CreateDirectory($d); $antes = $env:SystemDrive
+        try {
+            $env:SystemDrive = $d
+            Get-TTHiberfil | Should BeNullOrEmpty
+            [IO.File]::WriteAllBytes("$d\hiberfil.sys", (New-Object byte[] 2MB))
+            (Get-TTHiberfil).Length | Should Be 2MB
+        } finally { $env:SystemDrive = $antes; [IO.Directory]::Delete($d, $true) }
+        [regex]::Matches([IO.File]::ReadAllText($arquivo), '\\hiberfil\.sys').Count | Should Be 1
+    }
 }
 
 Describe 'BIOS Dell (WMI simulado)' {
@@ -306,6 +474,20 @@ Describe 'BIOS Lenovo (WMI simulado)' {
         Get-TTBiosValor 'AdaptiveThermalManagementAC' | Should Be 'MaximizePerformance'
         Get-TTBiosValor 'SecureBoot' | Should Be 'Enable'
         Assert-MockCalled Get-CimInstance -ParameterFilter { $ClassName -eq 'Lenovo_BiosSetting' } -Exactly 1 -Scope It
+    }
+    It 'com o BitLocker protegendo o disco, avisa da chave de recuperacao antes de perguntar; desligado ou suspenso, nao' {
+        Mock Get-CimInstance -ParameterFilter { $ClassName -eq 'Win32_EncryptableVolume' } { [pscustomobject]@{ ProtectionStatus = $script:bde } }
+        Mock Write-TT { $script:ditos += $Msg }
+        Mock Write-TTSeg { }
+        Mock Read-TT { if ($Pergunta -match '^Numero') { '1' } }
+        Mock Read-TTOpcaoBios { 'Balanced' }
+        Mock Read-TTSimNao { $script:ditos += 'pergunta'; $false }
+        Mock Set-TTBios { $script:ditos += 'mudou' }
+        $script:TT_BiosLenovo = $null
+        foreach ($b in 1, 0, $null) {
+            $script:bde = $b; $script:ditos = @(); Edit-TTLenovoOpcao
+            $script:ditos -join ' | ' | Should Match $(if ($b) { '^O BitLocker esta ligado.*manage-bde -protectors -disable C: -RebootCount 1 \| pergunta$' } else { '^pergunta$' })
+        }
     }
 }
 
@@ -600,6 +782,24 @@ Describe 'Relatorio e utilitarios' {
         $html = ConvertTo-TTHtml @($s)
         $html | Should Not Match '<script>|<b>teste'
         $html | Should Match '&lt;script&gt;'
+    }
+    It 'conta os mesmos pontos que a tela e sai com acentos, sem mexer no que veio da maquina' {
+        $script:TT_Maq = [pscustomobject]@{ Equipamento = 'Teste' }; $script:ditos = @()
+        Mock Write-TT { $script:ditos += $Msg }
+        Mock Write-TTValor { }
+        $s = New-TTSecao 'Processador e memoria'
+        Add-TTLinha $s 'Numero de serie' 'SERVICO-NAO-01'
+        Add-TTLinha $s '  Memoria' 'so 4 GB' aviso
+        Add-TTLinha $s '' 'Menos de 8 GB: nao e o ideal' aviso   # explica a linha de cima: nao e outro ponto
+        Add-TTLinha $s 'Ativacao' 'NAO ativado' erro
+        Show-TTSecoes @($s)
+        $script:ditos[-1] | Should Be '2 ponto(s) de atencao, 1 critico(s).'
+        $html = ConvertTo-TTHtml @($s)
+        [regex]::Matches($html, '<div class="(aviso|erro)">').Count | Should Be 2
+        $txt = [Net.WebUtility]::HtmlDecode($html); $a = [char]0xE3; $e = [char]0xE9; $o = [char]0xF3; $u = [char]0xFA; $c = [char]0xE7
+        foreach ($p in "Processador e mem${o}ria</h2>", "N${u}mero de s${e}rie", 'SERVICO-NAO-01', "Mem${o}ria: s${o} 4 GB</div>", "n${a}o $e o ideal", "Ativa$c${a}o: N${a}o ativado</div>") {
+            $txt.Contains($p) | Should Be $true
+        }
     }
     It 'frequencia base vem do nome Intel ("@ 2.40GHz"), senao do MaxClockSpeed' {
         Get-TTFreqBase ([pscustomobject]@{ Name = '11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz'; MaxClockSpeed = 1382 }) | Should Be 2400

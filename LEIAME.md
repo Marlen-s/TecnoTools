@@ -58,29 +58,30 @@ O TecnoTools abre direto em uma janela, com os mesmos grupos do menu à esquerda
 | O | Office: remover por completo ou limpar sobras (beta) | Abre o removedor de Office: verificar (só leitura), remover qualquer Office (2007 a 365, de fábrica, da Store) ou só limpar registros órfãos quando o instalador diz que "já tem Office". Teams e OneDrive ficam, a não ser que sejam marcados; dá também para tirar só o Teams ou só o OneDrive. No fim, só pede para reiniciar se houver motivo, e diz qual. Detalhes em [`scripts/remover-office/LEIA-ME.md`](scripts/remover-office/LEIA-ME.md) |
 | I | Impressão | Mostra o spooler e as impressoras. Opções: limpar a fila e reiniciar o spooler (com Enter), página de teste, remover impressora (e a porta) e correção do erro 0x0000011b / 0x00000709, que afrouxa uma proteção e pode ser desfeita ali mesmo |
 | S | SMB | SMBv1 cliente (com Enter), servidor e remoção automática; SMB v2/v3; acesso convidado e assinatura SMB (o que mais quebra NAS e scanner no Windows 11 24H2). Mostra o estado de cada um, e escolher um item já ativo desfaz. SMBv1 pede reinício |
-| N | Rede | Testa roteador → DNS → internet e diz onde parou. Roteador que ignora ping, comum em firewall de empresa, não conta como defeito se a internet funciona. Opções: limpar DNS (com Enter), renovar IP (o acesso remoto pode cair), resetar Winsock/TCP-IP (pede reinício e perde IP fixo), desligar proxy |
+| N | Rede | Testa roteador → DNS → internet e diz onde parou. Roteador que ignora ping, comum em firewall de empresa, não conta como defeito se a internet funciona. Se o PC não recebeu IP do roteador (169.254.x.x), ele diz isso e sugere "Renovar IP". Opções: limpar DNS (com Enter), renovar IP (o acesso remoto pode cair), resetar Winsock/TCP-IP (pede reinício e perde IP fixo), desligar proxy |
 | W | Reparo do Windows | DISM + SFC (com Enter, 10 a 30 min) e reset do Windows Update. As pastas antigas são renomeadas, e a limpeza (9) apaga depois |
 | H | Hora | Mostra hora, fuso e serviço; avisa se o relógio não sincroniza com nenhum servidor; sincroniza. Fora de domínio, usa time.windows.com se não houver fonte |
 | T | Dados para o chamado | Computador, usuário logado, Windows, serial, IP, MAC, disco e memória, copiados para colar no ticket |
 | F | Ferramentas | CrystalDiskInfo, HWiNFO, Autoruns, Process Explorer, Advanced IP Scanner, WinDirStat e BlueScreenView. Abre a que já estiver na máquina; se não, baixa do site oficial (pelo `winget`; Autoruns e Process Explorer direto da Microsoft, com a assinatura conferida). Nada de terceiros fica no repositório. HWiNFO gratuito é só para uso pessoal: em empresa, licença Pro. Para tirar depois: opção D (Autoruns e Process Explorer: apagar `C:\ProgramData\TecnoTools\ferramentas`) |
-| B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS |
+| B | Opções de BIOS | Dell: perfil térmico, ligar ao abrir a tampa, modo de carga da bateria, Turbo e Speed Shift. Lenovo: perfil térmico e qualquer outra opção exposta pela BIOS; com o BitLocker ligado, ele avisa antes, porque mudar boot, Secure Boot ou TPM pode fazer o Windows pedir a chave de recuperação |
 | R | Restaurar padrões | Planos de energia padrão, hibernação ligada e BIOS nos padrões do fabricante. Pergunta à parte se desfaz Privacidade e IA (o app Copilot só volta pela Microsoft Store) |
 | J | Abrir em janela (beta) | Volta do menu de texto para a janela (veja acima) |
 
 ## Segurança das ações
 
 - **Nada é apagado nem alterado sem mostrar antes e pedir confirmação.**
-- Antes do perfil de desempenho e da remoção de apps, ele cria um ponto de restauração.
+- Antes do perfil de desempenho, da privacidade e da remoção de apps, ele pede ao Windows um ponto de restauração. O Windows só faz um a cada 24 horas: se já houver um recente, o TecnoTools avisa que não criou outro e segue.
 - **Limpeza:** apaga só o conteúdo das pastas, nunca as pastas. Nunca entra em Área de Trabalho, Documentos, Downloads, Imagens, Músicas, Vídeos ou OneDrive. Se uma dessas pastas for um atalho (junção) para outro lugar, ela é ignorada. Lixeira e `Windows.old` só saem se forem escolhidos.
 - **Apps de fábrica:** a lista fica em `Get-TTCatalogoApps`, e a primeira regra que bate decide.
   - **Nunca remove:** drivers, firmware, áudio, teclas e caneta da Lenovo, Dell Command Configure/Monitor, gerenciadores de periféricos Dell e ferramentas de segurança.
-  - **Recomenda remover:** SupportAssist, Dell Optimizer, Digital Delivery, My Dell, Lenovo Now/Welcome, McAfee, Norton e outras propagandas, além dos apps de consumo do Windows (jogos, notícias, Xbox, Clipchamp).
+  - **Recomenda remover:** SupportAssist, Dell Optimizer, Digital Delivery, My Dell, Lenovo Now/Welcome, McAfee de teste (o de empresa, como o McAfee Agent, não vem marcado), Norton e outras propagandas, além dos apps de consumo do Windows (jogos, notícias, Xbox, Clipchamp).
   - **Remove só se você escolher:** Outlook novo, To Do, Power Automate e o app Copilot do Microsoft 365.
   - **Remove só se você escolher, com aviso:** os atualizadores do fabricante (Dell Command Update, Lenovo System Update/Vantage).
 - **BIOS:** as mudanças só valem depois de reiniciar. Se a BIOS tiver senha, ele pede uma vez por sessão e não grava em lugar nenhum.
 - **Privacidade e IA:** só políticas de registro, que podem ser desfeitas pela opção R. As configurações do usuário (sugestões, ID de anúncio) valem para quem está logado na tela, mesmo com o PowerShell aberto por outra conta de administrador. Em máquina com Intune, as políticas da empresa podem sobrescrever.
 - Log de tudo em `C:\ProgramData\TecnoTools\tecnotools.log`. Ao abrir, o TecnoTools confere essa pasta. Se o dono não for o grupo Administradores ou o SYSTEM, ou se houver um atalho (junção) dentro dela, ele a renomeia para `TecnoTools.suspeita-<data>` e cria uma nova. Na pasta nova, só administradores podem gravar. Isso impede que um usuário comum desvie o log ou os relatórios para outro lugar do sistema.
-- **Desinstaladores:** antes de confirmar, aparece o comando que vai rodar como administrador. Programas registrados só para o usuário (HKCU) nunca vêm marcados como recomendados e aparecem com aviso: qualquer programa sem administrador consegue criar essas entradas.
+- **Desinstaladores:** antes de confirmar, aparece o comando que vai rodar como administrador. Programas registrados só para o usuário (HKCU) nunca vêm marcados como recomendados e aparecem com aviso: qualquer programa sem administrador consegue criar essas entradas. Se o desinstalador terminar e deixar algo aberto (uma pesquisa no navegador, por exemplo), o TecnoTools espera 30 segundos e segue.
+- **Ferramentas (opção F):** rodam como administrador. Por isso, ele só procura em `Arquivos de Programas` e na pasta protegida do TecnoTools, nunca em pastas que o usuário comum consegue alterar.
 
 ## Suporte por marca
 

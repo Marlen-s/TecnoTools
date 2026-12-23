@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.5.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.5.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -448,16 +448,28 @@ function Set-TTLenovoBios([string]$Nome, [string]$Valor) {
 }
 
 # ---------- seguranca ----------
+# Numero do ultimo ponto de restauracao (0 = nenhum); aumenta a cada ponto novo.
+function Get-TTUltimoPonto {
+  [int64](Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction SilentlyContinue | Measure-Object SequenceNumber -Maximum).Maximum
+}
 function New-TTPontoRestauracao {
   try {
     Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
     Write-TT 'Criando ponto de restauracao...' dim
+    $antes = Get-TTUltimoPonto
     Checkpoint-Computer -Description "TecnoTools $TT_Versao" -RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction SilentlyContinue
-    Write-TT 'Ponto de restauracao criado.' ok
+    # O Windows so cria um a cada 24 h. Quando recusa, nao da erro, so um aviso, e no PowerShell 7 nem o aviso chega aqui.
+    $depois = Get-TTUltimoPonto
+    if ($depois -gt $antes) { Write-TT 'Ponto de restauracao criado.' ok }
+    elseif (-not $depois) { Write-TT 'Nao foi possivel confirmar se o ponto de restauracao foi criado. Seguindo.' aviso }
+    else { Write-TT 'Ponto de restauracao nao criado: o Windows so faz um a cada 24 h e ja existe um recente. Seguindo.' aviso }
   } catch { Write-TT "Ponto de restauracao nao criado ($($_.Exception.Message.Trim())). Seguindo." aviso }
 }
 
 # ---------- diagnostico ----------
+# O arquivo da hibernacao, se ela estiver ligada. No Windows PowerShell 5.1, Get-Item e Test-Path nao enxergam esse
+# arquivo (de sistema, em uso) e dariam a hibernacao como desligada.
+function Get-TTHiberfil { $f = New-Object IO.FileInfo "$env:SystemDrive\hiberfil.sys"; if ($f.Exists) { $f } }
 function Show-TTEstado {
   $m = $script:TT_Maq
   $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
@@ -504,7 +516,7 @@ function Show-TTEstado {
     if ($l) { Write-TTValor 'Ao fechar a tampa' "tomada = $($acoes[$l.ACSettingIndex])  |  bateria = $($acoes[$l.DCSettingIndex])" }
     else { Write-TTValor 'Ao fechar a tampa' 'padrao do Windows (Suspender)' }
   }
-  $hib = Get-Item "$env:SystemDrive\hiberfil.sys" -Force -ErrorAction SilentlyContinue
+  $hib = Get-TTHiberfil
   if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) aviso }
   else { Write-TTValor 'Hibernacao' 'desligada' ok }
 }
@@ -647,7 +659,7 @@ function Get-TTDiagnostico([switch]$ComWinSat) {
     Add-TTLinha $s "  $($md.DeviceLocator)" ("{0} GB {1} {2} MHz" -f ($md.Capacity / 1GB), $tipo, $md.ConfiguredClockSpeed)
   }
   if ($ramGB -lt 8) { Add-TTLinha $s '' 'Menos de 8 GB: pouco para Windows 11 + Office + navegador' aviso }
-  foreach ($v in @(Get-CimInstance Win32_VideoController)) { Add-TTLinha $s 'Video' $v.Name }
+  foreach ($v in @(Get-CimInstance Win32_VideoController)) { Add-TTLinha $s 'Placa de video' $v.Name }
   $t = Get-TTTemperaturaAcpi
   if ($null -ne $t) { Add-TTLinha $s 'Temperatura (aproximada, ACPI)' "$t C" $(if ($t -ge 90) { 'erro' } elseif ($t -ge 80) { 'aviso' } else { 'ok' }) }
   $secoes.Add($s)
@@ -749,6 +761,8 @@ function Get-TTDiagnostico([switch]$ComWinSat) {
   $secoes
 }
 
+# Pontos de atencao, iguais na tela e no relatorio. Linha sem rotulo so explica a de cima: nao conta de novo.
+function Get-TTPendencias($Secoes) { $Secoes | ForEach-Object { $_.Linhas } | Where-Object { $_.Status -in 'aviso','erro' -and $_.Rotulo } }
 function Show-TTSecoes($Secoes) {
   foreach ($s in $Secoes) {
     Write-TT $s.Titulo titulo
@@ -757,7 +771,7 @@ function Show-TTSecoes($Secoes) {
       Write-TTValor $l.Rotulo $l.Valor $cor
     }
   }
-  $pend = @($Secoes | ForEach-Object { $_.Linhas } | Where-Object { $_.Status -in 'aviso','erro' })
+  $pend = @(Get-TTPendencias $Secoes)
   Write-TT 'Resumo' titulo
   if ($pend.Count -eq 0) { Write-TT 'Nenhum ponto de atencao.' ok }
   else {
@@ -768,8 +782,11 @@ function Show-TTSecoes($Secoes) {
 
 function ConvertTo-TTHtml($Secoes) {
   $enc = { param($t) [System.Net.WebUtility]::HtmlEncode("$t") }
+  # Texto do TecnoTools ganha acento, como na janela. Valor sem cor costuma vir da maquina (modelo, disco, driver): fica como esta.
+  $txt = { param($t) & $enc (ConvertTo-TTAcento "$t") }
+  $val = { param($l) if ($l.Status -in 'ok','aviso','erro' -or -not $l.Rotulo) { & $txt $l.Valor } else { & $enc $l.Valor } }
   $m = $script:TT_Maq
-  $pend = @($Secoes | ForEach-Object { $_.Linhas } | Where-Object { $_.Status -in 'aviso','erro' -and $_.Rotulo })
+  $pend = @(Get-TTPendencias $Secoes)
   $sb = New-Object Text.StringBuilder
   [void]$sb.Append(@"
 <!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
@@ -795,14 +812,14 @@ function ConvertTo-TTHtml($Secoes) {
   if ($pend.Count -eq 0) { [void]$sb.Append('<div class="ok">[ OK ] Nenhum ponto de aten&ccedil;&atilde;o.</div>') }
   foreach ($p in $pend) {
     $pref = if ($p.Status -eq 'erro') { '[ XX ]' } else { '[ !! ]' }
-    [void]$sb.Append(("<div class=""{0}"">{1} {2}: {3}</div>" -f $p.Status, $pref, (& $enc $p.Rotulo.Trim()), (& $enc $p.Valor)))
+    [void]$sb.Append(("<div class=""{0}"">{1} {2}: {3}</div>" -f $p.Status, $pref, (& $txt $p.Rotulo.Trim()), (& $val $p)))
   }
   [void]$sb.Append('</div>')
   foreach ($s in $Secoes) {
-    [void]$sb.Append("<h2>$(& $enc $s.Titulo)</h2><table>")
+    [void]$sb.Append("<h2>$(& $txt $s.Titulo)</h2><table>")
     foreach ($l in $s.Linhas) {
       $cls = if ($l.Status -in 'ok','aviso','erro') { " class=""$($l.Status)""" } else { '' }
-      [void]$sb.Append(("<tr><td class=""r"">{0}</td><td{1}>{2}</td></tr>" -f (& $enc $l.Rotulo), $cls, (& $enc $l.Valor)))
+      [void]$sb.Append(("<tr><td class=""r"">{0}</td><td{1}>{2}</td></tr>" -f (& $txt $l.Rotulo), $cls, (& $val $l)))
     }
     [void]$sb.Append('</table>')
   }
@@ -1214,8 +1231,7 @@ function Set-TTPerfilDesempenho {
 }
 
 function Set-TTHibernacao {
-  # Test-Path nao enxerga o hiberfil.sys no Windows PowerShell 5.1 (arquivo de sistema em uso)
-  if ([IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) {
+  if (Get-TTHiberfil) {
     if (Read-TTSimNao 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?') { powercfg /h off; Write-TT 'Hibernacao desligada.' ok }
   } else {
     if (Read-TTSimNao 'Hibernacao esta desligada. Religar?') { powercfg /h on; Write-TT 'Hibernacao ligada.' ok }
@@ -1233,7 +1249,7 @@ function Set-TTAcaoTampa {
     $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
   }
   if ($ac -notmatch '^[0-3]$' -or $dc -notmatch '^[0-3]$') { Write-TT 'Valores invalidos, nada alterado.' aviso; return }
-  if (($ac -eq '2' -or $dc -eq '2') -and -not [IO.File]::Exists("$env:SystemDrive\hiberfil.sys")) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
+  if (($ac -eq '2' -or $dc -eq '2') -and -not (Get-TTHiberfil)) { Write-TT 'Hibernacao esta desligada; a opcao Hibernar nao vai funcionar.' aviso }
   Invoke-PowerCfg /setacvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $ac
   Invoke-PowerCfg /setdcvalueindex $TT_Scheme SUB_BUTTONS LIDACTION $dc
   Invoke-PowerCfg /setactive $TT_Scheme
@@ -1383,13 +1399,14 @@ function Get-TTCatalogoApps {
     @{ C = 'nunca'; P = 'Dell Trusted Device|Dell Encryption|Dell Data Guardian|Dell Security'; M = 'seguranca, pode ser exigido pela empresa' }
     @{ C = 'nunca'; P = 'Waves|MaxxAudio|Dolby|Realtek|Dell Audio|SmartByte'; M = 'audio ou rede' }
     @{ C = 'nunca'; P = 'Lenovo ?(Hotkeys|Pen|Power Management|PM Device|Intelligent Thermal|Utility|Fn)|LenovoUtility|LenovoHotkeys|ThinkPad'; M = 'teclas, caneta ou energia da Lenovo' }
-    @{ C = 'nunca'; P = 'Driver(?! ?(Booster|Easy|Pack|Updater|Genius))|Firmware|BIOS|Chipset|Thunderbolt|Synaptics|\bELAN|Intel(?!li)'; M = 'driver ou firmware' }
+    @{ C = 'nunca'; P = 'Driver(?! ?(Booster|Easy|Pack|Updater|Genius))|Firmware|BIOS|Chipset|Thunderbolt|Synaptics|\bELAN|Intel(?!li|bras)'; M = 'driver ou firmware' }
     @{ C = 'remover'; P = 'SupportAssist'; M = 'suporte Dell para consumidor; pesado, roda em segundo plano' }
     @{ C = 'remover'; P = 'Dell ?Optimizer|Dell Core Services|Dell ?TechHub'; M = 'otimizador Dell; o TecnoTools faz os ajustes' }
     @{ C = 'remover'; P = 'Dell ?Digital ?Delivery|Dell ?Customer ?Connect|PartnerPromo|My ?Dell|Dell ?Mobile ?Connect'; M = 'propaganda e cadastro da Dell' }
     @{ C = 'remover'; P = 'Dell ?Power ?Manager'; M = 'as opcoes de bateria ficam no menu de BIOS (B)' }
     @{ C = 'remover'; P = 'Lenovo ?Now|Lenovo ?Welcome|Lenovo Service Bridge|Lenovo ?Companion ?Lite|LenovoWelcome'; M = 'propaganda e cadastro da Lenovo' }
-    @{ C = 'remover'; P = 'McAfee'; M = 'antivirus de teste; o Microsoft Defender assume' }
+    # O McAfee corporativo fica sem regra, como os outros antivirus de empresa: so sai pela opcao D, se escolhido
+    @{ C = 'remover'; P = 'McAfee(?! (Agent|Endpoint|DLP|Data|Drive|Host|Active Response|Client Proxy|Policy|Management|File and|MOVE|Solid|Application|ePolicy|.*Enterprise))'; M = 'antivirus de teste; o Microsoft Defender assume' }
     @{ C = 'remover'; P = 'Norton|ExpressVPN|WildTangent|Booking\.com|Amazon\.com\.Amazon|Dropbox.*(Promo|Offer|Oferta)'; M = 'propaganda ou versao de teste' }
     # Apps de consumo do Windows (nomes exatos dos pacotes da Store); todos voltam pela Microsoft Store
     @{ C = 'remover'; P = '^Microsoft\.(MicrosoftSolitaireCollection|BingNews|BingWeather|GamingApp|XboxGamingOverlay|XboxSpeechToTextOverlay|Xbox\.TCUI|WindowsFeedbackHub|Windows\.DevHome)$|^Clipchamp\.Clipchamp$'; M = 'app de consumo do Windows (jogos, noticias, Xbox, Clipchamp)' }
@@ -1481,6 +1498,22 @@ function Show-TTComandoRemocao($App) {
   if ($cmd) { Write-TTSeg ("       executa: {0} {1}" -f $cmd[0], $cmd[1]) $(if ($App.Usuario) { 'aviso' } else { 'dim' }) }
 }
 
+# Roda o desinstalador, espera ele e tudo o que ele abrir (muitos se copiam para a TEMP e o primeiro processo sai na hora)
+# e devolve o codigo de saida. Alguns abrem o navegador no fim, e o Start-Process -Wait ficaria preso ate alguem fechar a
+# pagina: por isso ele roda em outra thread e, com o programa fora da lista e o desinstalador encerrado, so espera mais $Sobra s.
+function Start-TTDesinstalador([string]$Exe, [string]$Argumentos, [string]$Chave, [int]$Sobra = 30) {
+  $saida = New-Object 'Management.Automation.PSDataCollection[psobject]'
+  $ps = [PowerShell]::Create().AddScript({ param($e, $a) $ErrorActionPreference = 'Stop'
+    $p = @{ FilePath = $e; Wait = $true; PassThru = $true }; if ($a) { $p.ArgumentList = $a }; Start-Process @p }).AddArgument($Exe).AddArgument($Argumentos)
+  try {
+    $fim = $ps.BeginInvoke((New-Object 'Management.Automation.PSDataCollection[psobject]'), $saida); $n = 0
+    while (-not $fim.AsyncWaitHandle.WaitOne(500)) {
+      if ($saida.Count -and $saida[0].HasExited -and -not (Test-Path -LiteralPath $Chave) -and ++$n -ge $Sobra * 2) { $ps.Stop(); break }
+    }
+    if ($ps.InvocationStateInfo.State -eq 'Failed') { throw $ps.InvocationStateInfo.Reason }   # ex.: o desinstalador nao existe mais
+    if ($saida.Count) { $saida[0].ExitCode }
+  } finally { $ps.Dispose() }
+}
 function Remove-TTApp($App) {
   if ($App.Tipo -eq 'App da Store') {
     foreach ($p in $App.Pacotes) { Remove-AppxPackage -Package $p -AllUsers -ErrorAction SilentlyContinue }
@@ -1492,8 +1525,7 @@ function Remove-TTApp($App) {
   if (-not $cmd) { Write-TT "Sem desinstalador registrado: $($App.Nome)" aviso; return $false }
   if ($cmd[0] -ne 'msiexec.exe' -and -not $App.Silencioso) { Write-TT 'O desinstalador do fabricante vai abrir: siga as telas dele.' dim }
   try {
-    $pr = if ($cmd[1]) { Start-Process -FilePath $cmd[0] -ArgumentList $cmd[1] -Wait -PassThru -ErrorAction Stop } else { Start-Process -FilePath $cmd[0] -Wait -PassThru -ErrorAction Stop }
-    if ($pr.ExitCode -eq 3010) { $script:TT_PrecisaReiniciar = $true }
+    if ((Start-TTDesinstalador $cmd[0] $cmd[1] $App.Chave) -eq 3010) { $script:TT_PrecisaReiniciar = $true }
   } catch { Write-TT "Falha ao executar o desinstalador: $($_.Exception.Message)" erro; return $false }
   -not (Test-Path -LiteralPath $App.Chave)
 }
@@ -1552,7 +1584,7 @@ function Invoke-TTAppsFabrica {
     Write-TTSeg $(if ($ok) { 'removido' } else { 'continua instalado' }) $(if ($ok) { 'ok' } else { 'aviso' })
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Apps: {1} ({2}) -> {3}" -f (Get-Date), $a.Nome, $a.Tipo, $(if ($ok) { 'removido' } else { 'falhou' }))
   }
-  if ($script:TT_PrecisaReiniciar) { Write-TT 'Algum desinstalador pediu para reiniciar.' aviso }
+  if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }
 }
 
 # ---------- desinstalar aplicativos (qualquer um) ----------
@@ -1636,9 +1668,11 @@ function Get-TTListaFerramentas {
 
 function Find-TTFerramentas {
   # Procura os programas ja instalados (instalador comum, pacote do winget ou baixado pelo TecnoTools). Devolve nome do exe -> caminho.
+  # So olha pastas em que apenas administradores gravam, porque o que for achado roda como administrador: a pasta do winget
+  # no perfil do usuario fica de fora, e a do TecnoTools so entra depois de conferida.
   $nomes = @(Get-TTListaFerramentas | ForEach-Object { $_.Exe })
   $achados = @{}
-  foreach ($r in @(@($env:ProgramFiles, 3), @(${env:ProgramFiles(x86)}, 2), @("$env:LOCALAPPDATA\Microsoft\WinGet\Packages", 1), @("$TT_Dir\ferramentas", 1))) {
+  foreach ($r in @(@($env:ProgramFiles, 3), @(${env:ProgramFiles(x86)}, 2), @($(if ($script:TT_PastaSegura) { "$TT_Dir\ferramentas" }), 1))) {
     if (-not $r[0] -or -not (Test-Path -LiteralPath $r[0])) { continue }
     foreach ($a in @(Get-ChildItem -Path $r[0] -Include $nomes -Recurse -Depth $r[1] -File -ErrorAction SilentlyContinue)) {
       if (-not $achados.ContainsKey($a.Name)) { $achados[$a.Name] = $a.FullName }
@@ -1655,7 +1689,7 @@ function Install-TTFerramenta([hashtable]$F) {
     Write-TT "Baixando $($F.Nome) do site da Microsoft..." texto
     try {
       New-Item $dest -ItemType Directory -Force | Out-Null
-      $zip = Join-Path $env:TEMP ("tt-" + [guid]::NewGuid() + '.zip')
+      $zip = Join-Path $dest 'baixado.zip'   # na pasta protegida: na TEMP, um programa do usuario poderia trocar o zip antes da extracao
       [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -Uri $F.Url -OutFile $zip -UseBasicParsing -ErrorAction Stop
       Add-Type -AssemblyName System.IO.Compression.FileSystem   # Expand-Archive falha em alguns PowerShell 5.1
@@ -1668,7 +1702,6 @@ function Install-TTFerramenta([hashtable]$F) {
       return $exe
     } catch {
       Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
-      if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
       Write-TT "$($F.Nome): nao foi possivel baixar ($($_.Exception.Message)). Nada foi aberto." erro
       return $null
     }
@@ -1836,7 +1869,7 @@ function Set-TTItemPrivacidade($Item, [switch]$Desfazer) {
       $cmd = Split-TTComando $p.UninstallString
       $arg = "$($cmd[1])"
       if ($arg -match '--uninstall' -and $arg -notmatch '--force-uninstall') { $arg = "$arg --force-uninstall".Trim() }
-      try { if ($arg) { Start-Process -FilePath $cmd[0] -ArgumentList $arg -Wait -ErrorAction Stop } else { Start-Process -FilePath $cmd[0] -Wait -ErrorAction Stop } }
+      try { [void](Start-TTDesinstalador $cmd[0] $arg $p.PSPath) }
       catch { Write-TT "Falha ao desinstalar ${n}: $($_.Exception.Message)" aviso }
     }
   }
@@ -1942,7 +1975,7 @@ function Show-TTMenuBiosLenovo {
       Write-TTSeg $(if ($null -eq $tv) { 'nao existe neste modelo' } else { $tv }) $(if ($null -eq $tv) { 'dim' } else { 'ciano' })
       Write-TTSeg '   2  ' destaque -SemQuebra; Write-TTSeg 'Ver ou alterar outra opcao' texto
       Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
-      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }
       Write-TTSeg ''
       $op = Read-TT 'Opcao'
     }
@@ -1956,6 +1989,10 @@ function Show-TTMenuBiosLenovo {
       '2' { Edit-TTLenovoOpcao; Wait-TT }
     }
   } while ($op -ne '0')
+}
+# BitLocker protegendo o disco do Windows agora? (ProtectionStatus: 0 = desligado ou suspenso, 1 = protegendo)
+function Test-TTBitLocker {
+  (Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption -ClassName Win32_EncryptableVolume -Filter "DriveLetter='$env:SystemDrive'" -ErrorAction SilentlyContinue).ProtectionStatus -eq 1
 }
 function Edit-TTLenovoOpcao {
   if ($script:TT_Janela) {
@@ -1976,6 +2013,10 @@ function Edit-TTLenovoOpcao {
   $c = $lista[[int]$n - 1]
   $v = Read-TTOpcaoBios $c.Nome @{} $c.Valor
   if (-not $v -or $v -eq $c.Valor) { Write-TT 'Nada alterado.' dim; return }
+  if (Test-TTBitLocker) {
+    Write-TT 'O BitLocker esta ligado: mudar boot, Secure Boot ou TPM pode fazer o Windows pedir a chave de recuperacao ao ligar.' aviso
+    Write-TT "Tenha a chave em maos ou suspenda o BitLocker antes, por um reinicio: manage-bde -protectors -disable $env:SystemDrive -RebootCount 1" aviso
+  }
   if (Read-TTSimNao "Mudar $($c.Nome) de $($c.Valor) para $($v)?") { [void](Set-TTBios $c.Nome $v) }
 }
 
@@ -2016,7 +2057,7 @@ function Show-TTMenuBios {
     if ($script:TT_Janela) { $op = Read-TTUma '' $ops 'Voltar' }
     else {
       Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
-      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+      if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }
       Write-TTSeg ''
       $op = Read-TT 'Opcao'
     }
@@ -2179,7 +2220,8 @@ function Invoke-TTSmb {
           # /All liga o SMB1Protocol e com ele os tres filhos: desliga de novo os que nao foram escolhidos
           foreach ($f in $filhos) { if ($f -ne $a.Feat -and $antes -notcontains $f) { & $dism '/Disable-Feature' $f } }
         }
-        if (-not (& $ligados)) { & $dism '/Disable-Feature' 'SMB1Protocol' } } }   # nenhum filho ligado: tira o pai
+        if (-not (& $ligados)) { & $dism '/Disable-Feature' 'SMB1Protocol' }   # nenhum filho ligado: tira o pai
+        $script:TT_PrecisaReiniciar = $true } }
   }
   Write-TTEspera 'Lendo os recursos do Windows (pode levar alguns segundos)...'
   $srv = Get-SmbServerConfiguration -ErrorAction SilentlyContinue
@@ -2203,7 +2245,7 @@ function Invoke-TTSmb {
   )
   if ($sel) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
   if (-not (Invoke-TTItens $sel 'SMB')) { return }
-  if ($sel | Where-Object Feat) { Write-TT 'Reinicie o computador para o SMBv1 valer.' aviso }
+  if ($script:TT_PrecisaReiniciar -and ($sel | Where-Object Feat)) { Write-TT 'Reinicie o computador para o SMBv1 valer.' aviso }
 }
 
 # Mudanca de rede com prazo, como a troca de resolucao do Windows: se ela derrubou o acesso remoto,
@@ -2229,17 +2271,21 @@ function Confirm-TTMudanca([int]$Segundos = 90) {
 }
 function Test-TTRede {
   Write-TT 'Teste de rede' titulo
-  $cfg = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' })
+  $ligadas = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq 'Up' })
+  $cfg = @($ligadas | Where-Object { $_.IPv4DefaultGateway })
+  # Sem resposta do DHCP o Windows inventa um IP 169.254 e a placa fica sem gateway. So as fisicas: nas virtuais isso e normal.
+  if (-not $cfg) { $cfg = @($ligadas | Where-Object { $_.NetAdapter.HardwareInterface -and (@($_.IPv4Address.IPAddress) -like '169.254.*') }) }
   if (-not $cfg) { Write-TTValor 'Conexao' 'nenhuma placa com gateway: confira cabo/Wi-Fi' erro; return }
   foreach ($c in $cfg) {
-    $ip = @($c.IPv4Address.IPAddress) -join ', '
+    $ip = @($c.IPv4Address.IPAddress)
     Write-TTValor 'Placa' "$($c.InterfaceAlias) ($($c.NetAdapter.InterfaceDescription))"
-    Write-TTValor 'IP' $ip $(if ($ip -match '^169\.254\.') { 'erro' } else { 'texto' })
-    Write-TTValor 'Gateway' (@($c.IPv4DefaultGateway.NextHop) -join ', ')
+    Write-TTValor 'IP' ($ip -join ', ') $(if ($ip -like '169.254.*') { 'erro' } else { 'texto' })
+    Write-TTValor 'Gateway' $(if ($c.IPv4DefaultGateway) { @($c.IPv4DefaultGateway.NextHop) -join ', ' } else { 'nenhum' })
     Write-TTValor 'DNS' (@(($c.DNSServer | Where-Object AddressFamily -eq 2).ServerAddresses) -join ', ')
   }
-  if ($ip -match '^169\.254\.') { Write-TT 'IP 169.254: o PC nao recebeu IP do roteador (DHCP). Tente "Renovar IP".' aviso }
+  if (@($cfg.IPv4Address.IPAddress) -like '169.254.*') { Write-TT 'IP 169.254: o PC nao recebeu IP do roteador (DHCP). Tente "Renovar IP".' aviso }
   $gw = @($cfg[0].IPv4DefaultGateway.NextHop)[0]
+  if (-not $gw) { return }   # sem roteador, os passos abaixo so repetiriam o mesmo defeito
   $passos = @(
     ,@('Roteador (gateway)', { Test-Connection -ComputerName $gw -Count 2 -Quiet }, 'roteador nao responde: cabo, Wi-Fi ou o proprio roteador')
     ,@('DNS (nomes de sites)', { [bool](Resolve-DnsName www.microsoft.com -DnsOnly -ErrorAction Stop) }, 'DNS nao responde: limpe o cache ou confira o DNS acima')
@@ -2269,7 +2315,7 @@ function Invoke-TTRede {
     [pscustomobject]@{ Nome = 'Renovar IP'; Detalhe = 'a rede cai por alguns segundos (o acesso remoto pode cair)'; Risco = $true
       Acao = { param($a) ipconfig.exe /renew | Out-Null } }
     [pscustomobject]@{ Nome = 'Resetar Winsock e TCP/IP'; Detalhe = 'pede reinicio; IP fixo configurado na placa se perde'; Risco = $true
-      Acao = { param($a) netsh.exe winsock reset | Out-Null; netsh.exe int ip reset | Out-Null; Write-TT 'Reinicie o computador para concluir.' aviso } }
+      Acao = { param($a) netsh.exe winsock reset | Out-Null; netsh.exe int ip reset | Out-Null; $script:TT_PrecisaReiniciar = $true; Write-TT 'Reinicie o computador para concluir.' aviso } }
     [pscustomobject]@{ Nome = 'Desligar proxy'; Detalhe = 'do usuario e do sistema; volta sozinho em 90 s se ninguem confirmar'; Risco = $true
       Estado = $(if ($px) { 'ligado' } else { 'desligado' })
       Acao = { param($a)
@@ -2379,8 +2425,9 @@ function Invoke-TTHora {
 # ---------- programas que iniciam com o Windows ----------
 # Liga/desliga do mesmo jeito que o Gerenciador de Tarefas (chaves StartupApproved / State dos apps da Store): nada e apagado.
 # shortcut: tarefas agendadas no logon e servicos nao entram; incluir se aparecer caso real.
-$TT_InicioDispensavel = 'Teams|Spotify|Discord|Steam|Epic ?Games|EdgeAutoLaunch|Skype|Zoom|Torrent|Opera|Messenger|WhatsApp|CCleaner|iTunes|Xbox'
-$TT_InicioImportante  = 'Security|Defender|Kaspersky|ESET|egui|Avast|AVG|Norton|McAfee|Sophos|Bitdefender|Trend ?Micro|Symantec|Sentinel|CrowdStrike|Malwarebytes|OneDrive|Realtek|Rtk|Intel|igfx|Synaptics|ELAN|Waves|Dolby|Nahimic|VPN|Forti|GlobalProtect|AnyDesk|TeamViewer|Splashtop|RustDesk|ScreenConnect|Bomgar|Ninja|Datto|Kaseya|Atera'
+# Palavras curtas so valem inteiras: 'Opera' marcava "Operador" e "Cooperativa" para desligar, e 'Zoom' o leitor de tela ZoomText.
+$TT_InicioDispensavel = 'Teams|Spotify|Discord|Steam|Epic ?Games|EdgeAutoLaunch|Skype|Zoom(?!Text)|Torrent|\bOpera( ?GX)?\b|Messenger|WhatsApp|CCleaner|iTunes|Xbox'
+$TT_InicioImportante  = 'Security|Defender|Kaspersky|ESET|egui|Avast|AVG|Norton|McAfee|Sophos|Bitdefender|Trend ?Micro|Symantec|Sentinel|CrowdStrike|Malwarebytes|OneDrive|Realtek|Rtk|Intel(?!li|bras)|igfx|Synaptics|ELAN|Waves|Dolby|Nahimic|VPN|Forti|GlobalProtect|AnyDesk|TeamViewer|Splashtop|RustDesk|ScreenConnect|Bomgar|Ninja|Datto|Kaseya|Atera'
 function Get-TTInicializacao {
   $sids = @(Get-TTSidsLogados)
   if (-not $sids) { $sids = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) }
@@ -2523,7 +2570,7 @@ function Show-TTMenu([array]$Itens) {
     if ($it.Nota) { Write-TTSeg $it.Texto dim -SemQuebra; Write-TTSeg "  ($($it.Nota))" dim }
     else { Write-TTSeg $it.Texto texto }
   }
-  if ($script:TT_PrecisaReiniciar) { Write-TTSeg ''; Write-TT 'Reinicie para as mudancas de BIOS valerem.' aviso }
+  if ($script:TT_PrecisaReiniciar) { Write-TTSeg ''; Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }
   Write-TTSeg ''
 }
 
@@ -2534,9 +2581,9 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
-  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada')
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
     param($m)
     $n = $TT_Acentos[$m.Value.ToLower()]
@@ -3072,7 +3119,7 @@ function Start-TecnoTools {
     } while ($op -ne '0' -and -not $script:TT_Sair)
     Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
     if ($script:TT_PrecisaReiniciar -and $script:TT_Sair) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }   # a janela ja tem o botao de reiniciar
-    elseif ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para aplicar a BIOS?')) { Reset-TTTela; Restart-Computer -Force; return }
+    elseif ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para concluir as mudancas?')) { Reset-TTTela; Restart-Computer -Force; return }
   } finally {
     Set-TTSelecao $true
     Reset-TTTela
