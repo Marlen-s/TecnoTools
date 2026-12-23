@@ -960,7 +960,7 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     # DISM de mentira e um Windows de mentira: $on = SMBv1 ligado, $ac/$as = assinatura exigida (acessar/servir), $conv = convidado
     function Dism.exe { $script:fez += ($args | Where-Object { $_ -match 'able-Feature|FeatureName' }) -replace '/|FeatureName:|-Feature|SMB1Protocol' -join ' '; $global:LASTEXITCODE = 0 }
     function Preparar([string[]]$On = @(), $Ac = $true, $As = $true, $Conv = $false, $V2 = $true, $Fabrica = $true) {
-        $script:on = $On; $script:ac = $Ac; $script:as = $As; $script:conv = $Conv; $script:v2 = $V2; $script:fabrica = $Fabrica
+        $script:on = $On; $script:ac = $Ac; $script:as = $As; $script:conv = $Conv; $script:v2 = $V2; $script:fabrica = $Fabrica; $script:fw = @{}
         $script:fez = @(); $script:dito = @(); $script:itens = @(); $script:TT_PrecisaReiniciar = $false
     }
     function Marcar([string[]]$Nomes) { $script:marca = $Nomes; Invoke-TTSmb }
@@ -980,6 +980,9 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     Mock Set-SmbServerConfiguration { $script:fez += $(if ($EnableSMB2Protocol) { 'liga v2' } else { "servidor exige=$RequireSecuritySignature" }) }
     Mock Set-SmbClientConfiguration { $script:fez += "cliente exige=$RequireSecuritySignature" }
     Mock Get-SmbShare { }
+    Mock Get-TTFirewallPastas { $script:fw }
+    Mock Enable-TTFirewallPastas { $script:fez += 'abre firewall' }
+    Mock Disable-TTFirewallPastas { $script:fez += 'fecha firewall' }
     Mock Get-TTAssinaturaPadrao { @{ Cliente = $script:fabrica; Servidor = $script:fabrica } }
     Mock Test-TTItemPrivacidade { $script:conv }
     Mock Set-TTItemPrivacidade { $script:fez += "convidado=$(-not $Desfazer)" }
@@ -1037,6 +1040,15 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
         $script:fez -join ', ' | Should Be 'Disable -Client, Disable , cliente exige=True, convidado=False, servidor exige=True, liga v2'
         (Fora $tudo) -split ', ' | Measure-Object | ForEach-Object Count | Should Be ($script:itens.Count - 1)
     }
+    It 'firewall: liberar aparece so quando esta fechado; "Voltar tudo" tambem desfaz o que ficou incompleto' {
+        $fw = 'Liberar as pastas no firewall'
+        Preparar; $script:fw = @{ Fechadas = 1; Propria = @() }; Marcar $fw; $script:fez -join ', ' | Should Be 'abre firewall'
+        Preparar; $script:fw = @{ Fechadas = @(); Propria = @() }; Marcar @(); @($script:itens.Nome) -contains $fw | Should Be $false
+        Preparar; $script:fw = @{ Fechadas = @(); Propria = @(1) }; Marcar $fw; $script:fez -join ', ' | Should Be 'fecha firewall'
+        Preparar -Conv $true; $script:fw = @{ Fechadas = 1; Propria = @(1) }; Marcar $tudo
+        ($script:itens | Where-Object Nome -eq $fw).Estado | Should Be 'incompleto'
+        $script:fez -join ', ' | Should Be 'cliente exige=True, convidado=False, fecha firewall'
+    }
     Context 'com erro' {
         It 'um item que falha nao impede os outros' {
             Mock Set-SmbClientConfiguration { throw 'negado' }
@@ -1047,7 +1059,63 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     }
 }
 
+Describe 'Firewall das pastas (opcao S)' {
+    function Rede([string]$Nome, [string]$Tipo, [int]$N = 1) { [pscustomobject]@{ Name = $Nome; InterfaceIndex = $N; NetworkCategory = $Tipo } }
+    function Regra([string]$Perfil, [string]$Eram = '') { [pscustomobject]@{ Profile = $Perfil; Enabled = 'True'; Description = "Criada pelo TecnoTools. Eram publicas: $Eram" } }
+    $script:perfil = @()
+    BeforeEach { $script:fez = @(); $script:dito = @(); $script:propria = @(); $script:win = @(); $script:sim = $true; $script:srv = 'Running'
+        $script:perfil = 'Domain', 'Private', 'Public' | ForEach-Object { [pscustomobject]@{ Name = $_; Enabled = 'True'; AllowInboundRules = 'True'; AllowLocalFirewallRules = 'True' } } }
+    Mock Write-TT { $script:dito += $Msg }
+    Mock Read-TTSimNao { $script:dito += $Pergunta; $script:sim }
+    Mock Get-NetConnectionProfile { $script:redes }
+    Mock Get-NetFirewallRule { if ($Group) { $script:propria } else { $script:win } }
+    Mock Get-NetFirewallProfile { $script:perfil }
+    Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.0.10' } }
+    Mock Get-Service { [pscustomobject]@{ Status = $script:srv } }
+    Mock Start-Service { $script:fez += 'liga servico' }
+    Mock New-NetFirewallRule { $script:fez += "regra $Profile $RemoteAddress [$(($Description -split 'publicas: ')[1])]" }
+    Mock Remove-NetFirewallRule { $script:fez += "tira $Group" }
+    Mock Set-NetConnectionProfile { $script:fez += "rede $InterfaceIndex $NetworkCategory" }
+
+    It 'le se esta fechado pelo tipo da rede: regra do Windows, regra propria ou firewall desligado liberam' {
+        $script:redes = Rede 'Casa' Private
+        (Get-TTFirewallPastas).Fechadas.Count | Should Be 1
+        $script:win = Regra 'Private, Public'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:win = Regra 'Domain'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 1
+        $script:win = Regra 'Any'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:win = @(); $script:propria = Regra 'Private'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:redes = Rede 'Hotel' Public; (Get-TTFirewallPastas).Fechadas.Count | Should Be 1
+        $script:perfil[2].Enabled = 'False'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:perfil[2].Enabled = 'True'; $script:propria = Regra 'Domain'; $script:redes = Rede 'empresa.local' DomainAuthenticated; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+    }
+    It 'rede particular: cria as duas regras sem perguntar, nunca para rede publica, e diz o endereco' {
+        $script:redes = Rede 'Casa' Private; Enable-TTFirewallPastas (Get-TTFirewallPastas)
+        $script:fez -join ', ' | Should Be 'regra Private LocalSubnet [], regra Domain  []'
+        $script:dito -join ' ' | Should Be "No outro PC, abra \\$env:COMPUTERNAME ou \\192.168.0.10"
+    }
+    It 'rede publica: so muda com o Sim e anota qual era; com o Nao, nada e alterado' {
+        $script:redes = Rede 'Loja' Public 7; $script:sim = $false
+        { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'cancelado'
+        $script:fez.Count | Should Be 0
+        $script:sim = $true; $script:srv = 'Stopped'; Enable-TTFirewallPastas (Get-TTFirewallPastas)
+        $script:fez -join ', ' | Should Be 'liga servico, regra Private LocalSubnet [Loja], regra Domain  [Loja], rede 7 Private'
+    }
+    It 'politica que ignora as regras deste PC: avisa e nao altera nada' {
+        $script:redes = Rede 'Casa' Private; $script:perfil[1].AllowLocalFirewallRules = 'False'
+        { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'politica da empresa'
+        $script:fez.Count | Should Be 0
+    }
+    It 'completar em outra rede guarda a anterior; desfazer tira a regra e devolve so as redes que eram publicas' {
+        $script:propria = Regra 'Private' 'Loja'; $script:redes = Rede 'Filial' Public 3; Enable-TTFirewallPastas (Get-TTFirewallPastas)
+        $script:fez[0] | Should Be 'tira TecnoTools: pastas compartilhadas'; $script:fez[1] | Should Be 'regra Private LocalSubnet [Loja|Filial]'
+        $script:fez = @(); $script:propria = Regra 'Private' 'Loja|Filial'; $script:redes = (Rede 'Loja' Private 7), (Rede 'Casa' Private 8)
+        Disable-TTFirewallPastas (Get-TTFirewallPastas)
+        $script:fez -join ', ' | Should Be 'tira TecnoTools: pastas compartilhadas, rede 7 Public'
+    }
+}
+
 Describe 'Reinicio pendente' {
+    Mock Get-TTFirewallPastas { @{} }
     # netsh e DISM de mentira: uma funcao passa na frente do programa de mesmo nome
     function netsh.exe { $script:rodou += "netsh $args" }
     function Dism.exe { $script:rodou += "dism $args"; $global:LASTEXITCODE = $script:codigo }
