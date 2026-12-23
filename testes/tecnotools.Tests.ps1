@@ -853,16 +853,18 @@ Describe 'Impressao (opcao I)' {
         Mock Invoke-TTComPrazo { throw 'sem resposta em 60 s' }
         { Invoke-TTPaginaTeste $papel 1 } | Should Throw 'nao foi enviada: sem resposta em 60 s'
     }
-    It 'so com PDF e OneNote: a pagina de teste avisa, sem perguntar nem enviar nada' {
-        function Get-Printer { $pdf }
-        Fila $null; $script:enviou = 0
-        Mock Invoke-TTPaginaTeste { $script:enviou++ }
-        Mock Write-TTSeg { }; Mock Write-TTValor { }
-        Mock Read-TTEscolha { $Itens | Where-Object Nome -eq 'Imprimir pagina de teste' }
-        Mock Read-TT { throw 'nao era para perguntar' }
-        Invoke-TTImpressao
-        $script:dito -join ' | ' | Should Match 'erro falhou: nenhuma impressora de papel'
-        $script:enviou | Should Be 0
+    Context 'so impressora que gera arquivo' {
+        It 'so com PDF e OneNote: a pagina de teste avisa, sem perguntar nem enviar nada' {
+            function Get-Printer { $pdf }
+            Fila $null; $script:enviou = 0
+            Mock Invoke-TTPaginaTeste { $script:enviou++ }
+            Mock Write-TTSeg { }; Mock Write-TTValor { }
+            Mock Read-TTEscolha { $Itens | Where-Object Nome -eq 'Imprimir pagina de teste' }
+            Mock Read-TT { throw 'nao era para perguntar' }
+            Invoke-TTImpressao
+            $script:dito -join ' | ' | Should Match 'erro falhou: nenhuma impressora de papel'
+            $script:enviou | Should Be 0
+        }
     }
     It 'spooler: apaga a fila, mostra o processo novo e nao diz que reiniciou se o processo for o mesmo' {
         $d = "$TestDrive\fila"; [void][IO.Directory]::CreateDirectory($d); 'a.spl', 'a.shd' | ForEach-Object { [IO.File]::WriteAllText("$d\$_", 'x') }
@@ -902,15 +904,24 @@ Describe 'Impressao (opcao I)' {
             $script:svc = 'Stopped'; $script:sim = $true; Start-TTSpooler
             $script:fez -join ', ' | Should Be 'modo Automatic, liga'
         }
-        It 'uma opcao do spooler por vez, e parar vai sozinho' {
+        It 'uma opcao do spooler por vez, e parar vai sozinho: no texto, recusa e pergunta de novo' {
             Mock Write-TTSeg { }; Mock Write-TTValor { }
-            Mock Invoke-TTItens { $script:fez += 'executou'; $false }
-            foreach ($c in @('Reiniciar o spooler', 'Iniciar o spooler'), @('Parar o spooler', 'Imprimir pagina de teste'), @('Iniciar o spooler', 'Imprimir pagina de teste'), @('Parar o spooler')) {
-                $script:quer = $c; Mock Read-TTEscolha { $Itens | Where-Object { $_.Nome -in $script:quer } }
-                Fila $null; Invoke-TTImpressao
-                $script:fez += '|'
-            }
-            $script:fez -join ' ' | Should Be '| | executou | executou |'
+            Mock Invoke-TTItens { $script:fez += @($Sel.Nome) -join '+'; $false }
+            $script:resp = '1,2', '4,5', '2,5', '4'
+            Mock Read-TT { $r, $script:resp = $script:resp; $r }
+            Fila $null; Invoke-TTImpressao; Invoke-TTImpressao
+            $script:fez -join ' | ' | Should Be 'Reiniciar o spooler+Imprimir pagina de teste | Parar o spooler'
+            @($script:dito | Where-Object { $_ -match 'nao combina com .* Escolha de novo' }).Count | Should Be 2
+        }
+        It 'na janela, cada item leva a lista dos que ele desmarca; resposta impossivel nao executa nada' {
+            Mock Write-TTSeg { }; Mock Write-TTValor { }
+            Mock Invoke-TTItens { if ($Sel) { $script:fez += 'executou' }; $false }
+            $script:pedido = $null
+            Mock Read-TTResposta { $script:pedido = $Pergunta; '2,3' }
+            try { $script:TT_Janela = @{ x = 1 }; Fila $null; Invoke-TTImpressao } finally { $script:TT_Janela = $null }
+            @($script:pedido.Itens | ForEach-Object { $_.Fora -join ',' }) -join ' | ' | Should Be '2,3,4 | 1,3,4 | 1,2,4 | 1,2,3,5,6,7 | 4 | 4 | 4'
+            $script:fez.Count | Should Be 0
+            $script:dito -join ' ' | Should Match 'nao combina'
         }
     }
 }

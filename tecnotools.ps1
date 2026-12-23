@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.7.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.7.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2443,14 +2443,23 @@ function Show-TTMenuBios {
 # ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
 # Item: Nome, Detalhe, Grupo (titulo acima dele, quando muda), Padrao (entra com Enter), Risco (amarelo), Estado (texto),
 # Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
+# Exclui = 'grupo' (so um deste grupo por vez) ou '*' (so sozinho). Na janela, marcar um desmarca na hora os que nao combinam.
+function Test-TTConflito($A, $B) { $A.Exclui -eq '*' -or $B.Exclui -eq '*' -or ($A.Exclui -eq 'grupo' -and $A.Grupo -eq $B.Grupo) }
+function Get-TTConflito([array]$Sel) {
+  for ($i = 0; $i -lt $Sel.Count; $i++) { for ($k = $i + 1; $k -lt $Sel.Count; $k++) {
+    if (Test-TTConflito $Sel[$i] $Sel[$k]) { return "'$($Sel[$i].Nome)' nao combina com '$($Sel[$k].Nome)'" } } }
+}
 function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando precisar. Escolher um item ja ligado desliga.', [string]$Botao = 'Prosseguir') {
   $tem = [bool]($Itens | Where-Object Padrao)
   if ($script:TT_Janela) {
     if ($Dica -like 'Em amarelo*' -and -not ($Itens | Where-Object { $_.Risco -or $_.Ativo })) { $Dica = '' }
     $n = 0
-    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco } }) $Botao $Dica
+    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco
+        Fora = @(for ($k = 0; $k -lt $Itens.Count; $k++) { if ($k -ne $n - 1 -and (Test-TTConflito $_ $Itens[$k])) { "$($k + 1)" } }) } }) $Botao $Dica
     if ($esc -eq '0') { return }
-    return @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
+    $sel = @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
+    if ($x = Get-TTConflito $sel) { Write-TT "$x. Nada foi alterado." aviso; return }   # a lista ja impede; isto e so garantia
+    return $sel
   }
   $grupo = ''
   for ($i = 0; $i -lt $Itens.Count; $i++) {
@@ -2465,14 +2474,18 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
   Write-TTSeg ''
   if ($tem) { Write-TTSeg '  * = recomendado (entra com Enter)' dim }
   foreach ($d in $Dica) { Write-TTSeg "  $d" dim }
-  $esc = Read-TT "Numeros separados por virgula, $(if ($tem) { 'Enter = recomendados, ' })0 = cancelar"
-  if ($esc -eq '0') { return }
-  if (-not $esc) { return @($Itens | Where-Object Padrao) }
-  $sel = @()
-  foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
-    if ($p -match '^\d{1,9}$' -and [int]$p -ge 1 -and [int]$p -le $Itens.Count) { $sel += $Itens[[int]$p - 1] }
-    else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
-  }
+  do {
+    $esc = Read-TT "Numeros separados por virgula, $(if ($tem) { 'Enter = recomendados, ' })0 = cancelar"
+    if ($esc -eq '0') { return }
+    if (-not $esc) { return @($Itens | Where-Object Padrao) }
+    $sel = @()
+    foreach ($p in ($esc -split '[,;\s]+' | Where-Object { $_ } | Select-Object -Unique)) {
+      if ($p -match '^\d{1,9}$' -and [int]$p -ge 1 -and [int]$p -le $Itens.Count) { $sel += $Itens[[int]$p - 1] }
+      else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
+    }
+    $x = Get-TTConflito $sel
+    if ($x) { Write-TT "$x. Escolha de novo." aviso }
+  } while ($x)
   $sel
 }
 # Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
@@ -2629,10 +2642,10 @@ function Invoke-TTImpressao {
   }
   Write-TT 'O que fazer' titulo
   $sel = Read-TTEscolha @(
-    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true; Grupo = 'Spooler (escolha uma)'; Acao = { Restart-TTSpooler $pasta } }
-    [pscustomobject]@{ Nome = 'Reiniciar o spooler'; Detalhe = 'sem apagar a fila'; Grupo = 'Spooler (escolha uma)'; Acao = { Restart-TTSpooler } }
-    [pscustomobject]@{ Nome = 'Iniciar o spooler'; Detalhe = 'quando ele aparece parado'; Grupo = 'Spooler (escolha uma)'; Acao = { Start-TTSpooler } }
-    [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado'; Grupo = 'Spooler (escolha uma)'; Risco = $true; Acao = { Stop-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler $pasta } }
+    [pscustomobject]@{ Nome = 'Reiniciar o spooler'; Detalhe = 'sem apagar a fila'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Iniciar o spooler'; Detalhe = 'quando ele aparece parado'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Start-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado, por isso vai sozinho'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = '*'; Risco = $true; Acao = { Stop-TTSpooler } }
     [pscustomobject]@{ Nome = 'Imprimir pagina de teste'; Detalhe = 'pergunta qual impressora e, no fim, se a pagina saiu'; Grupo = 'Impressora'
       Acao = { param($a)
         if (-not $imp) { $imp = @(& $leLista); & $mostra }   # o spooler pode ter sido ligado agora
@@ -2654,9 +2667,6 @@ function Invoke-TTImpressao {
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcUseNamedPipeProtocol', 1),
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcProtocols', 7)))
   )
-  $sp = @($sel | Where-Object Grupo -like 'Spooler*')
-  if ($sp.Count -gt 1) { Write-TT "Escolha so uma opcao do spooler ($($sp.Nome -join '; ')). Nada foi alterado." aviso; return }
-  if ($sp.Nome -eq 'Parar o spooler' -and @($sel).Count -gt 1) { Write-TT 'Parar o spooler vai sozinho: as outras opcoes precisam dele ligado. Nada foi alterado.' aviso; return }
   if (-not (Invoke-TTItens $sel 'Impressao')) { return }
   if ($sel | Where-Object Reg) {
     try { Restart-TTSpooler } catch { Write-TT "A correcao so vale depois de reiniciar o spooler, e ele nao reiniciou: $($_.Exception.Message)" erro }
@@ -3179,7 +3189,7 @@ function Read-TTResposta([hashtable]$Pergunta) {
 function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
   foreach ($i in $Itens) {
     @{ Id = "$($i.Id)"; Nome = $(if ($Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
-      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco }
+      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco; Fora = @($i.Fora | Where-Object { $_ }) }
   }
 }
 # Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
@@ -3394,6 +3404,13 @@ $TT_JanelaCodigo = {
     if (-not $n) { $t = Texto 'Nada marcado' dim 12.5; $t.Margin = '0,4'; [void]$c.Marcados.Children.Add($t) }
     foreach ($m in $ms) { $s = NomeDe $m; [void]$c.Marcados.Children.Add((Peca Button Etiqueta $m "$s  $([char]0xD7)" "Tirar $s")) }
   }
+  # Trava: marcar um item desmarca os que nao combinam com ele, e a barra diz o que saiu
+  function Separar($X) {
+    if ($st.Quieto) { return }
+    $sai = @($c.Lista.Children | Where-Object { $_.IsChecked -and "$($_.Tag)" -in $st.Fora["$($X.Tag)"] })
+    if ($sai) { $st.Quieto = $true; foreach ($k in $sai) { $k.IsChecked = $false }; $st.Quieto = $false }
+    $c.Estado.Text = $(if ($sai) { $Elo.Troca -f (NomeDe $X), (@($sai | ForEach-Object { NomeDe $_ }) -join ', ') } else { '' })
+  }
   function Montar($m) {
     $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $c.Pergunta.Text = $m.Pergunta; $st.Inicio = $null; $st.Cancelou = $false
     Mostra Pergunta $m.Pergunta; Mostra Campo ($m.Busca -or ($m.T -eq 'campo' -and -not $m.Senha)); Mostra Senha $m.Senha; Mostra PagMarcados ($m.T -eq 'lista')
@@ -3435,7 +3452,7 @@ $TT_JanelaCodigo = {
         }
       }
       'lista' {
-        Montar $m; $st.Botao = $m.Botao
+        Montar $m; $st.Botao = $m.Botao; $st.Fora = @{}; foreach ($x in $m.Itens) { $st.Fora["$($x.Id)"] = @($x.Fora) }
         $g = ''
         foreach ($x in $m.Itens) {
           if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; $t = Texto $g ciano 13; $t.Margin = '0,12,0,4'; [void]$c.Lista.Children.Add($t) }
@@ -3491,7 +3508,8 @@ $TT_JanelaCodigo = {
     foreach ($n in 'Usados', 'Opcoes') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
     $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($st.Espera -eq 'escolha') { Responder $e.Source.Tag } })
     $c.Marcados.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $e.Source.Tag.IsChecked = $false })
-    foreach ($n in 'Checked', 'Unchecked') { $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::"${n}Event", [Windows.RoutedEventHandler]{ Contar }) }
+    $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [Windows.RoutedEventHandler]{ param($o, $e) Separar $e.OriginalSource; Contar })
+    $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [Windows.RoutedEventHandler]{ Contar })
     $c.Desmarcar.Add_Click({ $st.Quieto = $true; foreach ($x in @($c.Lista.Children | Where-Object IsChecked)) { $x.IsChecked = $false }; $st.Quieto = $false; Contar })
     $c.Campo.Add_TextChanged({
       if ($st.Espera -notin 'lista', 'escolha') { return }
@@ -3617,6 +3635,7 @@ function Start-TTJanela {
     Cores = @{ texto = '#D5DBE3'; dim = '#8A94A3'; ok = '#3FB950'; aviso = '#E3B341'; erro = '#F85149'; azul = '#6D8DFF'; ciano = '#9AD2EC'; destaque = '#6D8DFF' }
     Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null; Term = $null
     Log = $(if ($script:TT_PastaSegura) { $TT_Log })
+    Troca = ConvertTo-TTAcento 'Marcado: {0}. Desmarcado, porque nao combina: {1}.'
     AvisoFechar = ConvertTo-TTAcento "A tarefa ainda nao terminou. Fechar agora pode deixar o trabalho pela metade.`n`nFeche so se ela travou. Programas que ela abriu podem continuar rodando.`n`nFechar mesmo assim?"
   })
   $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
