@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.6.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.7.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1702,6 +1702,10 @@ function Get-TTListaFerramentas {
       Url = 'https://download.cpuid.com/cpu-z/cpu-z_3.02.1-en.zip'; Sha = 'eed42dab7b8bd8a9b27ab7aedf4ab14d313bd6c9bbeed370b2eb0555b34faf18' }
     @{ Grupo = 'Hardware'; Nome = 'HWiNFO'; Detalhe = 'todos os sensores, em detalhe (empresa: licenca Pro)'; Exe = 'HWiNFO64.exe'; Risco = $true
       Url = "$sf/hwinfo/Windows_Portable/hwi_834.zip"; Sha = '42ee4be4d90be1e297228893dbc049a87daf99f3eb26f0a2ab0b7b666f45c85e' }
+    # Engineer, e nao Extreme: a Extreme e so para uso domestico
+    @{ Grupo = 'Hardware'; Nome = 'AIDA64 Engineer'; Detalhe = 'inventario completo e teste de estabilidade (30 dias de teste; depois, licenca)'; Exe = 'aida64.exe'; Risco = $true
+      Dica = 'Ao terminar, use "Apagar as ferramentas baixadas": a licenca do AIDA64 nao deixa ele ficar na maquina do cliente.'
+      Url = 'https://download.aida64.com/aida64engineer850.zip'; Sha = 'e1b7a3b8e04a71f000dcfe28df03346dfd487fc1dc02046e1034b0701b7e12b3' }
     # O fabricante nao tem zip portatil: o executavel dele pergunta entre instalar e so executar
     @{ Grupo = 'Rede'; Nome = 'Advanced IP Scanner'; Detalhe = 'aparelhos na rede; na tela dele, marque "Executar"'; Exe = 'advanced_ip_scanner.exe'; Arg = '/LANG=pt_br'
       Dica = 'Na tela do Advanced IP Scanner, marque "Executar" e clique em Avancar: assim ele abre sem instalar.'
@@ -1711,6 +1715,8 @@ function Get-TTListaFerramentas {
     @{ Grupo = 'Rede'; Nome = 'TCPView'; Detalhe = 'que programa esta usando a rede'; Exe = 'tcpview64.exe'; Url = "$sys/TCPView.zip"; Assina = $ms }
     @{ Grupo = 'Rede'; Nome = 'PuTTY'; Detalhe = 'acesso a switch e roteador (SSH, Telnet, serial)'; Exe = 'putty.exe'
       Url = 'https://the.earth.li/~sgtatham/putty/latest/w64/putty.exe'; Assina = 'Simon Tatham' }
+    @{ Grupo = 'Rede'; Nome = 'AnyDesk (sem instalar)'; Detalhe = 'acesso remoto so enquanto a janela dele ficar aberta (empresa: licenca paga)'; Exe = 'AnyDesk.exe'; Risco = $true
+      Url = 'https://download.anydesk.com/AnyDesk.exe'; Assina = 'AnyDesk Software GmbH' }
     @{ Grupo = 'Windows'; Nome = 'Autoruns'; Detalhe = 'tudo o que inicia com o Windows'; Exe = 'Autoruns64.exe'; Url = "$sys/Autoruns.zip"; Assina = $ms }
     @{ Grupo = 'Windows'; Nome = 'Process Explorer'; Detalhe = 'processos em detalhe (quem trava o arquivo)'; Exe = 'procexp64.exe'; Url = "$sys/ProcessExplorer.zip"; Assina = $ms }
     @{ Grupo = 'Windows'; Nome = 'Process Monitor'; Detalhe = 'grava o que cada programa le e muda, para achar erro'; Exe = 'Procmon64.exe'; Url = "$sys/ProcessMonitor.zip"; Assina = $ms }
@@ -1722,6 +1728,8 @@ function Get-TTListaFerramentas {
       Url = 'https://go.microsoft.com/fwlink/?LinkId=212732'; Assina = $ms }
     @{ Grupo = 'Windows'; Nome = 'Rufus'; Detalhe = 'pendrive para instalar o Windows (apaga o pendrive)'; Exe = 'rufus-4.16p.exe'   # o "p" no fim liga o modo portatil dele
       Url = "$gh/pbatard/rufus/releases/download/v4.16/rufus-4.16p.exe"; Sha = '8351a56c134aa6dd26a930d702cc3fd57f11ef90b17e55a8de960d5a73d46cfc' }
+    @{ Grupo = 'Windows'; Nome = 'Media Creation Tool'; Detalhe = 'pendrive ou ISO do Windows 11, direto da Microsoft (apaga o pendrive)'; Exe = 'MediaCreationTool.exe'
+      Url = 'https://go.microsoft.com/fwlink/?linkid=2156295'; Assina = $ms }
     @{ Grupo = 'Windows'; Nome = 'DriverStore Explorer'; Detalhe = 'drivers antigos guardados; tirar o errado deixa aparelho sem driver'; Exe = 'Rapr.exe'; Risco = $true
       Url = "$gh/lostindark/DriverStoreExplorer/releases/download/v1.0.75/DriverStoreExplorer-v1.0.75.zip"; Sha = 'a3c4a37a27b07981187f5932db48ddc4299eebe5a102a90f95d04aeb8afc2047' }
   )
@@ -1829,6 +1837,111 @@ function Invoke-TTFerramentas {
     if (-not $exe) { $exe = Save-TTFerramenta $f }
     if ($exe) { Start-TTFerramenta $f $exe }
   }
+}
+
+# ---------- instalar aplicativos (opcao L) ----------
+# O instalador do fabricante, baixado e conferido como as ferramentas (Save-TTFerramenta) e apagado no fim. Com Assina, o link
+# entrega sempre a ultima versao; com Sha, a versao do link (o Reader se atualiza sozinho depois). Tem = o nome em Aplicativos
+# quando ja esta instalado. Risco (amarelo) = pede licenca paga em empresa. OneDrive nao entra: vem com o Windows e com o Office.
+function Get-TTListaApps {
+  $ms = 'Microsoft Corporation'; $vc = '^Microsoft Visual C\+\+ (v14|2015|2017|2019)\S* Redistributable'
+  @(
+    @{ Grupo = 'Microsoft'; Nome = 'Microsoft 365 (Office)'; Detalhe = 'Word, Excel, Outlook...; pergunta a licenca antes'; Tem = '^Microsoft (365|Office)\b'; Office = $true
+      Exe = 'setup.exe'; Arg = '/configure "{0}\config.xml"'; Url = 'https://officecdn.microsoft.com/pr/wsus/setup.exe'; Assina = $ms
+      Depois = { Write-TT 'Abra o Word e entre com a conta do cliente para ativar.' aviso } }
+    @{ Grupo = 'Microsoft'; Nome = 'Teams'; Detalhe = 'para todos os usuarios da maquina'; Tem = '^MSTeams$'
+      Exe = 'teamsbootstrapper.exe'; Arg = '-p'; Url = 'https://go.microsoft.com/fwlink/?linkid=2243204&clcid=0x409'; Assina = $ms
+      Depois = {
+        # O instalador deixa o Teams pronto para quem entrar no Windows de agora em diante; quem esta logado recebe aqui
+        if ((Get-TTRaizUsuario) -eq 'HKCU:') { try { Add-AppxPackage -RegisterByFamilyName -MainPackage MSTeams_8wekyb3d8bbwe -ErrorAction Stop } catch {} }
+        Write-TT 'Se o Teams nao aparecer no menu Iniciar, saia do Windows e entre de novo.' aviso } }
+    @{ Grupo = 'Microsoft'; Nome = 'Visual C++ x64'; Detalhe = 'para o erro de VCRUNTIME140.dll ou MSVCP140.dll faltando'; Tem = "$vc \(x64\)"
+      Exe = 'vc_redist.x64.exe'; Arg = '/install /passive /norestart'; Url = 'https://aka.ms/vc14/vc_redist.x64.exe'; Assina = $ms }
+    @{ Grupo = 'Microsoft'; Nome = 'Visual C++ x86'; Detalhe = 'o mesmo, para programas de 32 bits'; Tem = "$vc \(x86\)"
+      Exe = 'vc_redist.x86.exe'; Arg = '/install /passive /norestart'; Url = 'https://aka.ms/vc14/vc_redist.x86.exe'; Assina = $ms }
+    @{ Grupo = 'Dia a dia'; Nome = 'Google Chrome'; Detalhe = 'navegador'; Tem = '^Google Chrome$'; Exe = 'chrome.msi'
+      Url = 'https://dl.google.com/dl/chrome/install/googlechromestandaloneenterprise64.msi'; Assina = 'Google LLC' }
+    # ENABLE_CHROMEEXT=0: por padrao o Reader poe uma extensao no Chrome do cliente
+    @{ Grupo = 'Dia a dia'; Nome = 'Adobe Acrobat Reader'; Detalhe = 'leitor de PDF (700 MB)'; Tem = '^Adobe Acrobat'; Exe = 'reader.exe'; Arg = '-sfx_nu /sAll /rs /msi EULA_ACCEPT=YES ENABLE_CHROMEEXT=0'
+      Url = 'https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322210/AcroRdrDCx642600322210_pt_BR.exe'; Sha = '704f9110a610714ee08d05f93d15781b0d40466e07148a66c07d13519892e6b1' }
+    @{ Grupo = 'Dia a dia'; Nome = '7-Zip'; Detalhe = 'abre zip, rar e 7z'; Tem = '^7-Zip'; Exe = '7z.exe'; Arg = '/S'
+      Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe'; Sha = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec' }
+    @{ Grupo = 'Acesso remoto'; Nome = 'AnyDesk'; Detalhe = 'abre junto com o Windows (empresa: licenca paga)'; Tem = '^AnyDesk'; Risco = $true
+      Exe = 'AnyDesk.exe'; Arg = "--install `"${env:ProgramFiles(x86)}\AnyDesk`" --start-with-win --create-shortcuts --create-desktop-icon --silent"
+      Url = 'https://download.anydesk.com/AnyDesk.exe'; Assina = 'AnyDesk Software GmbH'
+      Depois = {
+        $id = ''   # leva alguns segundos para sair, e o AnyDesk so entrega para quem captura a saida
+        for ($i = 0; $i -lt 10 -and $id -notmatch '^\d{6,}$'; $i++) { Start-Sleep -Seconds 2; $id = (& "${env:ProgramFiles(x86)}\AnyDesk\AnyDesk.exe" --get-id | Out-String).Trim() }
+        if ($id -match '^\d{6,}$') { Write-TT "ID do AnyDesk nesta maquina: $id" ok } else { Write-TT 'Abra o AnyDesk para ver o ID desta maquina.' aviso } } }
+  )
+}
+# Programas da maquina e de quem esta logado, mais o Teams novo (app da Store, instalado para alguem ou pronto para todos)
+function Get-TTNomesInstalados {
+  (Get-TTProgramasRegistro ($TT_ChavesProgramas + "$(Get-TTRaizUsuario)\Software\Microsoft\Windows\CurrentVersion\Uninstall")).DisplayName
+  $t = try { (Get-AppxPackage -AllUsers -Name MSTeams -ErrorAction Stop).Name } catch {}
+  if ($t) { $t } else { try { (Get-TTProvisionados | Where-Object DisplayName -eq 'MSTeams').DisplayName } catch {} }
+}
+# Baixa, confere, instala, apaga o instalador e confere se o programa apareceu. Falha = excecao, com o motivo.
+function Install-TTApp([hashtable]$F) {
+  $arq = Save-TTFerramenta $F
+  if (-not $arq) { throw 'nada foi instalado' }
+  $pasta = Split-Path $arq; $antes = $env:TEMP, $env:TMP
+  try {
+    if ($F.Xml) { [IO.File]::WriteAllText("$pasta\config.xml", $F.Xml) }
+    $env:TEMP = $env:TMP = (New-Item "$pasta\temp" -ItemType Directory -ErrorAction Stop).FullName   # protegida, como nas ferramentas
+    Write-TTEspera "Instalando $($F.Nome)..."
+    $exe, $par = if ($arq -like '*.msi') { "$env:SystemRoot\System32\msiexec.exe", "/i `"$arq`" /qn /norestart" } else { $arq, ($F.Arg -f $pasta) }
+    $cod = Invoke-TTPrograma $exe $par { param($Txt) if ($Txt -match '\w') { Write-TT $Txt.Trim() dim } }
+  } finally {
+    $env:TEMP, $env:TMP = $antes
+    Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if ($cod -in 1641, 3010) { $script:TT_PrecisaReiniciar = $true; Write-TT 'Reinicie o computador para concluir a instalacao.' aviso }
+  elseif ($cod -notin 0, 1638) { throw "o instalador parou com o codigo $(if ($cod -lt 0) { '0x{0:X8}' -f $cod } else { $cod })" }   # 1638 = ja tem uma versao mais nova
+  if (-not (@(Get-TTNomesInstalados) -match $F.Tem)) { throw 'o instalador terminou, mas o programa nao aparece instalado' }
+  if ($F.Depois) { & $F.Depois }
+}
+# O produto certo de cada plano, da tabela da Microsoft (product IDs do Office Deployment Tool): com o errado, o Office nao ativa
+function Read-TTProdutoOffice {
+  $l = @(
+    @{ Id = 1; Nome = 'Business Standard ou Premium'; Produto = 'O365BusinessRetail' }
+    @{ Id = 2; Nome = 'Business Standard ou Premium (sem Teams), Apps for business'; Produto = 'O365BusinessEEANoTeamsRetail' }
+    @{ Id = 3; Nome = 'E3 ou E5'; Produto = 'O365ProPlusRetail' }
+    @{ Id = 4; Nome = 'E3 ou E5 (sem Teams), Apps for enterprise'; Produto = 'O365ProPlusEEANoTeamsRetail' }
+    @{ Id = 5; Nome = 'Personal ou Family'; Detalhe = 'Microsoft 365 de casa'; Produto = 'O365HomePremRetail' }
+    @{ Id = 6; Nome = 'Home & Business 2024'; Detalhe = 'compra unica, sem mensalidade'; Produto = 'HomeBusiness2024Retail' }
+  )
+  $perg = 'Qual a licenca do cliente? Com a errada o Office nao ativa. Business Basic e E1 so dao direito ao Office na web.'
+  if ($script:TT_Janela) { $n = Read-TTUma $perg $l }
+  else {
+    Write-TTSeg ''; Write-TTSeg "  $perg" ciano
+    foreach ($o in $l) { Write-TTSeg ("   {0,2}  " -f $o.Id) destaque -SemQuebra; Write-TTSeg ("{0,-62}" -f $o.Nome) texto -SemQuebra; Write-TTSeg "$($o.Detalhe)" dim }
+    $n = Read-TT 'Numero da licenca, 0 = cancelar'
+  }
+  $l | Where-Object { "$($_.Id)" -eq $n }
+}
+function Invoke-TTInstalar {
+  Write-TT 'Instalar aplicativos' titulo
+  Write-TTEspera 'Vendo o que ja esta instalado...'
+  $nomes = @(Get-TTNomesInstalados)
+  $itens = @(foreach ($f in Get-TTListaApps) { $f.Ativo = [bool]($nomes -match $f.Tem); $f.Estado = if ($f.Ativo) { 'instalado' } else { 'nao tem' }; $f.Acao = { param($a) Install-TTApp $a }; $f })
+  $sel = @(Read-TTEscolha $itens @('Baixa do site do fabricante, confere, instala e apaga o instalador.'
+    'Em amarelo: pede licenca paga em empresa. Para tirar depois: opcao D; o Office, opcao O.') 'Instalar')
+  $of = $sel | Where-Object { $_.Office }
+  if ($of) {
+    $p = Read-TTProdutoOffice
+    if (-not $p) { Write-TT 'Cancelado. Nada foi instalado.' dim; return }
+    $of.Nome = "Office: $($p.Nome)"
+    # Sem edicao nem canal: 64 bits e canal atual, ou os do Office que ja estiver na maquina (32 e 64 bits juntos dao erro).
+    # Groove e Lync = OneDrive antigo e Skype for Business, aposentados.
+    $of.Xml = "<Configuration><Add><Product ID=`"$($p.Produto)`"><Language ID=`"MatchOS`" Fallback=`"pt-br`" /><ExcludeApp ID=`"Groove`" /><ExcludeApp ID=`"Lync`" /></Product></Add><Display Level=`"Full`" AcceptEULA=`"TRUE`" /></Configuration>"
+    $ja = @($nomes -match $of.Tem)
+    if ($ja) { Write-TT "Ja tem nesta maquina: $($ja -join ', '). Se a licenca for outra, remova antes pela opcao O: dois Offices juntos atrapalham a ativacao." aviso }
+    Write-TT 'O Office baixa uns 3 GB e mostra o andamento numa janela dele: leva de 10 a 30 minutos.' dim
+  }
+  if ($sel) { Write-TT 'Ao confirmar, voce aceita a licenca de cada programa em nome do cliente.' dim }   # os instaladores rodam sem mostrar o contrato
+  [void](Invoke-TTItens $sel 'Aplicativos' 'instalar', 'instalar de novo')
+  try { [IO.Directory]::Delete("$TT_Dir\ferramentas") } catch {}   # so sai se ficou vazia
 }
 
 function Invoke-TTRemoverOffice {
@@ -2389,24 +2502,125 @@ function New-TTItemReg([string]$Nome, [string]$Detalhe, [array]$Reg) {
   $it
 }
 
+# Roda em outro PowerShell, escondido e com prazo. Ao vencer, encerra esse processo: o que ficou preso no Windows nao segura o
+# TecnoTools, nem na hora de fechar (numa thread daqui, o programa so sairia quando o comando terminasse).
+function Invoke-TTComPrazo([scriptblock]$Acao, [string]$Arg, [int]$Prazo) {
+  $cod = "`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = New-Object Text.UTF8Encoding `$false
+    try { `$r = & { $Acao } '$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($Arg))'; [Console]::Write(`"ok:`$r`") } catch { [Console]::Write(`"erro:`$(`$_.Exception.Message)`") }"
+  $i = New-Object Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe", "-NoProfile -NonInteractive -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cod)))"
+  $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardOutput = $true; $i.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $i.EnvironmentVariables.Remove('PSModulePath')   # aberto do PowerShell 7, o 5.1 herdaria os modulos dele e nao acharia os proprios
+  $p = [Diagnostics.Process]::Start($i)
+  try {
+    $le = $p.StandardOutput.ReadToEndAsync()
+    if (-not $p.WaitForExit($Prazo * 1000)) { $p.Kill(); throw "sem resposta em $Prazo s" }
+    $r = "$($le.Result)"
+  } finally { $p.Dispose() }
+  if ($r -like 'ok:*') { $r.Substring(3) } else { throw ($r -replace '^erro:', '' -replace '\s+', ' ').Trim() }
+}
+# Impressora que so gera arquivo (PDF, OneNote, XPS, fax). A pagina de teste nela abre um "Salvar como" na sessao dos servicos,
+# onde ninguem ve, e o Windows fica esperando para sempre.
+function Test-TTImpressoraVirtual($Imp) {
+  "$($Imp.PortName)" -match '^(PORTPROMPT:|FILE:|NUL:?|XPSPort:|SHRFAX:)$' -or
+  "$($Imp.DriverName)" -match 'OneNote|Print to PDF|XPS Document Writer|Shared Fax|Adobe PDF|PDFCreator|CutePDF|doPDF|PDF24|Bullzip|Foxit.*PDF'
+}
+# Reinicia o spooler e prova: o processo tem de ser outro. Com -Limpar, apaga a fila enquanto ele esta parado.
+function Restart-TTSpooler([string]$Limpar) {
+  $le = { Get-CimInstance Win32_Service -Filter "Name='Spooler'" }
+  $s = & $le; $antes = $s.ProcessId
+  if ($s.StartMode -eq 'Disabled') { throw 'o spooler foi desativado neste computador: use "Iniciar o spooler"' }   # parar agora seria ficar sem ele
+  Stop-Service Spooler -Force -ErrorAction Stop
+  try {
+    if ($Limpar) {
+      $f = @(Get-ChildItem -LiteralPath $Limpar -File -Force -ErrorAction SilentlyContinue)
+      $f | Remove-Item -Force -ErrorAction SilentlyContinue
+      $ficou = @($f | Where-Object { Test-Path -LiteralPath $_.FullName }).Count
+      Write-TT $(if ($f.Count) { "Fila: $($f.Count - $ficou) arquivo(s) apagado(s)." } else { 'Fila: ja estava vazia.' }) ok
+      if ($ficou) { Write-TT "$ficou arquivo(s) da fila nao puderam ser apagados." aviso }
+    }
+  } finally { Start-Service Spooler -ErrorAction Stop }
+  $d = & $le
+  if ($d.State -ne 'Running' -or -not $d.ProcessId -or $d.ProcessId -eq $antes) { throw 'o spooler nao reiniciou' }
+  Write-TT ("Spooler {0} {1:HH:mm:ss} (processo {2}novo {3})." -f $(if ($antes) { 'reiniciado:' } else { 'estava parado e foi ligado:' }), (Get-Date), $(if ($antes) { "antigo $antes, " }), $d.ProcessId) ok
+}
+function Start-TTSpooler {
+  $le = { Get-CimInstance Win32_Service -Filter "Name='Spooler'" }
+  $s = & $le
+  if ($s.State -eq 'Running') { Write-TT "O spooler ja estava ligado (processo $($s.ProcessId)). Nada mudou." ok; return }
+  if ($s.StartMode -eq 'Disabled') {
+    if (-not (Read-TTSimNao 'O spooler foi desativado neste computador, talvez de proposito. Ativar e deixar ligando com o Windows?')) { throw 'cancelado pelo tecnico' }
+    Set-Service Spooler -StartupType Automatic -ErrorAction Stop
+  }
+  Start-Service Spooler -ErrorAction Stop
+  $s = & $le
+  if ($s.State -ne 'Running') { throw 'o spooler nao ligou' }
+  Write-TT ("Spooler ligado: {0:HH:mm:ss} (processo {1})." -f (Get-Date), $s.ProcessId) ok
+}
+function Stop-TTSpooler {
+  $le = { Get-CimInstance Win32_Service -Filter "Name='Spooler'" }
+  $s = & $le
+  if ($s.State -eq 'Stopped') { Write-TT 'O spooler ja estava parado. Nada mudou.' ok }
+  else {
+    Stop-Service Spooler -Force -ErrorAction Stop
+    if ((& $le).State -ne 'Stopped') { throw 'o spooler nao parou' }
+    Write-TT ("Spooler parado: {0:HH:mm:ss} (processo {1} encerrado)." -f (Get-Date), $s.ProcessId) ok
+  }
+  Write-TT $(if ($s.StartMode -eq 'Auto') { 'Nada imprime ate usar "Iniciar o spooler" ou reiniciar o computador.' } else { 'Nada imprime ate usar "Iniciar o spooler".' }) aviso
+}
+# Envia a pagina de teste e acompanha na fila. Sair da fila sem erro so prova que o Windows entregou: se saiu no papel, quem
+# diz e quem esta olhando a impressora.
+function Invoke-TTPaginaTeste($Imp, [int]$Prazo = 45) {
+  $fila = { @(Get-PrintJob -PrinterName $Imp.Name -ErrorAction SilentlyContinue) }
+  $antes = @((& $fila).Id)
+  Write-TT "Enviando para '$($Imp.Name)' (porta $($Imp.PortName))..." dim
+  try {
+    $r = Invoke-TTComPrazo { param($n)
+      $w = Get-CimInstance Win32_Printer | Where-Object Name -eq $n
+      if (-not $w) { throw 'a impressora nao foi encontrada' }
+      (Invoke-CimMethod -InputObject $w -MethodName PrintTestPage).ReturnValue } $Imp.Name 60
+  } catch { throw "a pagina nao foi enviada: $($_.Exception.GetBaseException().Message)" }
+  if ("$r" -ne '0') { throw "o Windows recusou a pagina (codigo $r)" }
+  $meus = @(& $fila | Where-Object { $_.Id -notin $antes } | ForEach-Object Id); $t = [Diagnostics.Stopwatch]::StartNew()
+  if ($meus) { Write-TT 'Na fila. Esperando a impressora receber...' dim }
+  while ($job = & $fila | Where-Object { $_.Id -in $meus } | Select-Object -First 1) {
+    if ($t.Elapsed.TotalSeconds -ge $Prazo) {
+      $st = "$($job.JobStatus) $((Get-Printer -Name $Imp.Name -ErrorAction SilentlyContinue).PrinterStatus)"
+      $motivo = switch -Regex ($st) {
+        'PaperOut' { 'sem papel'; break } 'PaperJam' { 'papel preso'; break } 'Offline|NotAvailable' { 'impressora desligada ou fora da rede'; break }
+        'DoorOpen' { 'tampa aberta'; break } 'NoToner' { 'sem toner'; break } 'Paused' { 'impressora em pausa'; break }
+        'UserIntervention' { 'a impressora pede atencao no painel dela'; break } 'Error|Blocked' { 'erro na impressora ou no driver'; break }
+        default { 'a impressora nao respondeu' } }
+      throw "a pagina continua na fila depois de $Prazo s: $motivo. Resolvendo, ela imprime sozinha; para desistir, limpe a fila"
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  Write-TT 'O Windows entregou a pagina: ela saiu da fila sem erro.' ok
+  if (-not (Read-TTSimNao "A pagina de teste saiu no papel em '$($Imp.Name)'?")) {
+    throw 'a pagina nao saiu no papel. Confira papel, toner e o painel, e se a porta aponta para a impressora certa'
+  }
+  Write-TT 'Saiu no papel, confirmado por quem esta no atendimento.' ok
+}
+
 function Invoke-TTImpressao {
   Write-TT 'Impressao' titulo
   $sp = Get-Service Spooler
   $pasta = "$env:SystemRoot\System32\spool\PRINTERS"
-  Write-TTValor 'Spooler (servico)' $sp.Status $(if ($sp.Status -eq 'Running') { 'ok' } else { 'erro' })
+  $ini = (Get-CimInstance Win32_Service -Filter "Name='Spooler'" | Where-Object ProcessId | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$($_.ProcessId)" }).CreationDate
+  Write-TTValor 'Spooler (servico)' $(if ($sp.Status -ne 'Running') { 'parado' } elseif ($ini) { 'ligado desde {0:dd/MM HH:mm:ss}' -f $ini } else { 'ligado' }) $(if ($sp.Status -eq 'Running') { 'ok' } else { 'erro' })
   Write-TTValor 'Arquivos presos na fila' @(Get-ChildItem -LiteralPath $pasta -File -Force -ErrorAction SilentlyContinue).Count
-  $imp = @(Get-Printer -ErrorAction SilentlyContinue | Sort-Object Name)
-  for ($i = 0; $i -lt $imp.Count; $i++) {
+  $leLista = { Get-Printer -ErrorAction SilentlyContinue | Sort-Object Name }
+  $mostra = { for ($i = 0; $i -lt $imp.Count; $i++) {
     $p = $imp[$i]; $jobs = @(Get-PrintJob -PrinterName $p.Name -ErrorAction SilentlyContinue).Count
     Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
     Write-TTSeg ("{0,-40}" -f $p.Name) texto -SemQuebra
     Write-TTSeg ("{0,-10}" -f $p.PrinterStatus) $(if ("$($p.PrinterStatus)" -eq 'Normal') { 'ok' } else { 'aviso' }) -SemQuebra
-    Write-TTSeg ("{0} trabalho(s)  porta {1}" -f $jobs, $p.PortName) dim
-  }
-  if (-not $imp) { Write-TT 'Nenhuma impressora listada (spooler parado?).' aviso }
-  $leImp = {
+    Write-TTSeg ("{0} trabalho(s)  {1}" -f $jobs, $(if (Test-TTImpressoraVirtual $p) { 'so gera arquivo' } else { "porta $($p.PortName)" })) dim
+  } }
+  $imp = @(& $leLista); & $mostra
+  if (-not $imp) { Write-TT $(if ($sp.Status -eq 'Running') { 'Nenhuma impressora instalada.' } else { 'Com o spooler parado, o Windows nao lista as impressoras.' }) aviso }
+  $leImp = { param([switch]$SoPapel)
     if ($script:TT_Janela) {
-      $n = Read-TTUma 'Qual impressora?' @(for ($i = 0; $i -lt $imp.Count; $i++) { @{ Id = $i + 1; Nome = $imp[$i].Name; Estado = $imp[$i].PortName } }) -Literal
+      $n = Read-TTUma 'Qual impressora?' @(for ($i = 0; $i -lt $imp.Count; $i++) { if (-not $SoPapel -or -not (Test-TTImpressoraVirtual $imp[$i])) { @{ Id = $i + 1; Nome = $imp[$i].Name; Estado = $imp[$i].PortName } } }) -Literal
       if ($n -eq '0') { throw 'cancelado pelo tecnico' }
       return $imp[[int]$n - 1]
     }
@@ -2415,21 +2629,21 @@ function Invoke-TTImpressao {
   }
   Write-TT 'O que fazer' titulo
   $sel = Read-TTEscolha @(
-    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true
+    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true; Grupo = 'Spooler (escolha uma)'; Acao = { Restart-TTSpooler $pasta } }
+    [pscustomobject]@{ Nome = 'Reiniciar o spooler'; Detalhe = 'sem apagar a fila'; Grupo = 'Spooler (escolha uma)'; Acao = { Restart-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Iniciar o spooler'; Detalhe = 'quando ele aparece parado'; Grupo = 'Spooler (escolha uma)'; Acao = { Start-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado'; Grupo = 'Spooler (escolha uma)'; Risco = $true; Acao = { Stop-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Imprimir pagina de teste'; Detalhe = 'pergunta qual impressora e, no fim, se a pagina saiu'; Grupo = 'Impressora'
       Acao = { param($a)
-        Stop-Service Spooler -Force -ErrorAction Stop
-        $f = @(Get-ChildItem -LiteralPath $pasta -File -Force -ErrorAction SilentlyContinue)
-        $f | Remove-Item -Force -ErrorAction SilentlyContinue
-        Start-Service Spooler -ErrorAction Stop
-        Write-TT ("{0} arquivo(s) da fila apagado(s); spooler {1}." -f $f.Count, (Get-Service Spooler).Status) ok } }
-    [pscustomobject]@{ Nome = 'Imprimir pagina de teste'; Detalhe = 'pergunta qual impressora'
+        if (-not $imp) { $imp = @(& $leLista); & $mostra }   # o spooler pode ter sido ligado agora
+        if (-not ($imp | Where-Object { -not (Test-TTImpressoraVirtual $_) })) { throw 'nenhuma impressora de papel instalada neste computador (PDF e OneNote so geram arquivo)' }
+        $p = & $leImp -SoPapel
+        if (Test-TTImpressoraVirtual $p) { throw "'$($p.Name)' so gera arquivo, sem papel: escolha uma impressora de verdade" }
+        Invoke-TTPaginaTeste $p } }
+    [pscustomobject]@{ Nome = 'Remover impressora'; Detalhe = 'pergunta qual; tira tambem a porta se nenhuma outra usar'; Risco = $true; Grupo = 'Impressora'
       Acao = { param($a)
-        $p = & $leImp
-        $w = Get-CimInstance Win32_Printer | Where-Object Name -eq $p.Name
-        $r = Invoke-CimMethod -InputObject $w -MethodName PrintTestPage
-        if ($r.ReturnValue) { throw "o Windows recusou (codigo $($r.ReturnValue))" } } }
-    [pscustomobject]@{ Nome = 'Remover impressora'; Detalhe = 'pergunta qual; tira tambem a porta se nenhuma outra usar'; Risco = $true
-      Acao = { param($a)
+        if (-not $imp) { $imp = @(& $leLista); & $mostra }
+        if (-not $imp) { throw 'nenhuma impressora instalada neste computador' }
         $p = & $leImp
         if (-not (Read-TTSimNao "Remover '$($p.Name)'?")) { throw 'cancelado pelo tecnico' }
         Remove-Printer -Name $p.Name -ErrorAction Stop
@@ -2440,8 +2654,13 @@ function Invoke-TTImpressao {
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcUseNamedPipeProtocol', 1),
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcProtocols', 7)))
   )
+  $sp = @($sel | Where-Object Grupo -like 'Spooler*')
+  if ($sp.Count -gt 1) { Write-TT "Escolha so uma opcao do spooler ($($sp.Nome -join '; ')). Nada foi alterado." aviso; return }
+  if ($sp.Nome -eq 'Parar o spooler' -and @($sel).Count -gt 1) { Write-TT 'Parar o spooler vai sozinho: as outras opcoes precisam dele ligado. Nada foi alterado.' aviso; return }
   if (-not (Invoke-TTItens $sel 'Impressao')) { return }
-  if ($sel | Where-Object Reg) { Restart-Service Spooler -Force -ErrorAction SilentlyContinue; Write-TT 'Spooler reiniciado para valer a correcao.' dim }
+  if ($sel | Where-Object Reg) {
+    try { Restart-TTSpooler } catch { Write-TT "A correcao so vale depois de reiniciar o spooler, e ele nao reiniciou: $($_.Exception.Message)" erro }
+  }
 }
 
 function Invoke-TTSmb {
@@ -2725,6 +2944,81 @@ function Invoke-TTInicializacao {
   if (Invoke-TTItens $sel 'Inicializacao') { Write-TT 'Vale a partir do proximo login.' dim }
 }
 
+# ---------- administradores da maquina (opcao U) ----------
+# Tudo pelo SID: o nome do grupo muda com o idioma do Windows, e conta apagada ou do Entra ID nem sempre tem nome.
+# ADSI em vez do Get-LocalGroupMember, que para no primeiro membro que nao existe mais.
+function Get-TTNomeSid([string]$Sid) { try { (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch {} }
+function Get-TTGrupoAdmins { [ADSI]"WinNT://./$((Get-TTNomeSid 'S-1-5-32-544') -replace '.*\\'),group" }
+function Get-TTSidsAdmins {
+  foreach ($m in @((Get-TTGrupoAdmins).Invoke('Members'))) {
+    (New-Object Security.Principal.SecurityIdentifier ([byte[]]$m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)), 0).Value
+  }
+}
+# Conta digitada -> SID (nada se nao existir). E-mail pode ser do dominio ou do Microsoft 365 (Entra ID).
+function Get-TTSidConta([string]$Conta) {
+  $c = $Conta.Trim() -replace '^\.\\', "$env:COMPUTERNAME\"
+  foreach ($n in @($c) + $(if ($c -match '^[^\\]+@') { "AzureAD\$c" })) {
+    try { return (New-Object Security.Principal.NTAccount $n).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
+  }
+}
+# Os administradores e as outras contas da maquina: locais ativas e quem ja entrou nela. Fixo = nao sai por aqui: a conta
+# interna do Windows, os administradores do dominio e as funcoes do Entra ID (o Windows so conhece essas pelo SID).
+function Get-TTContasAdmins {
+  $adm = @(Get-TTSidsAdmins); $logado = @(Get-TTSidsLogados); $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $loc = @{}; foreach ($u in @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True')) { $loc[$u.SID] = $u }
+  $outras = @($loc.Values | Where-Object { -not $_.Disabled } | ForEach-Object { $_.SID }) + @(Get-CimInstance Win32_UserProfile -Filter 'Special=False' | ForEach-Object { $_.SID }) |
+    Where-Object { $_ -match '^S-1-(5-21|12-1)-' -and $_ -notmatch '-50\d$' -and $adm -notcontains $_ } | Select-Object -Unique
+  foreach ($s in $adm + @($outras)) {
+    $nome = Get-TTNomeSid $s; $ativo = $adm -contains $s; $u = $loc[$s]; $entra = $s -like 'S-1-12-1-*'
+    if (-not $nome -and -not $ativo) { continue }   # pasta que sobrou de conta apagada
+    $de = @(
+      if ($u) { if ($u.Disabled) { 'conta local desativada' } else { "conta local $($u.FullName)".Trim() } }
+      elseif (-not $nome) { if ($entra) { 'administradores da empresa no Microsoft 365' } else { 'conta apagada, ou dominio fora do ar' } }
+      elseif ($entra) { 'conta do Microsoft 365 (Entra ID)' }
+      elseif ($s -like 'S-1-5-21-*') { 'conta ou grupo do dominio' }
+      else { 'grupo do Windows: confira se deveria estar aqui' }
+      if ($logado -contains $s) { 'logado agora' }
+      if ($s -eq $eu) { 'abriu o TecnoTools' })
+    [pscustomobject]@{ Nome = $(if ($nome) { $nome } elseif ($entra) { 'Funcao do Entra ID' } else { $s }); Sid = $s; Detalhe = $de -join '; '; Ativo = $ativo; Risco = $ativo -and $s -eq $eu
+      Estado = $(if ($ativo) { 'admin' } else { 'comum' }); Grupo = $(if ($ativo) { 'Administradores agora' } else { 'Outras contas da maquina' })
+      Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Digitar = $false; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
+  }
+}
+function Set-TTAdmin([string]$Sid, [bool]$Admin) {
+  if (-not $Admin) {
+    # Tem de sobrar alguem que consiga entrar: conta desativada ou apagada nao conta
+    $des = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True AND Disabled=True' | ForEach-Object { $_.SID })
+    if (-not @(Get-TTSidsAdmins | Where-Object { $_ -ne $Sid -and $_ -notin $des -and ($_ -like 'S-1-12-1-*' -or (Get-TTNomeSid $_)) })) {
+      throw 'a maquina ficaria sem administrador ativo; torne outra conta administradora antes'
+    }
+  }
+  try { [void](Get-TTGrupoAdmins).Invoke($(if ($Admin) { 'Add' } else { 'Remove' }), "WinNT://$Sid") } catch { throw $_.Exception.GetBaseException().Message }
+  if ((@(Get-TTSidsAdmins) -contains $Sid) -ne $Admin) { throw 'o Windows nao gravou a mudanca' }
+}
+function Invoke-TTAdmins {
+  Write-TT 'Administradores da maquina' titulo
+  $todas = @(Get-TTContasAdmins)
+  $fixos = @($todas | Where-Object Fixo | ForEach-Object { "$($_.Nome) ($($_.Detalhe))" } | Select-Object -Unique)
+  if ($fixos) { Write-TTValor 'Nao mudam por aqui' ($fixos -join ', ') }
+  Write-TT 'Escolher um administrador tira; escolher outra conta torna administrador.' dim   # aqui em cima: na janela, a dica da lista fica no fim da rolagem
+  $itens = @($todas | Where-Object { -not $_.Fixo } | Sort-Object @{ e = { -not $_.Ativo } }, Nome) + [pscustomobject]@{ Nome = 'Outra conta'; Sid = ''; Ativo = $false; Digitar = $true
+    Grupo = 'Fora da lista'; Detalhe = 'digitar: usuario local, DOMINIO\usuario ou e-mail do Microsoft 365'; Acao = { param($a) Set-TTAdmin $a.Sid $true } }
+  $sel = @(Read-TTEscolha $itens 'Administrador instala programas e muda o Windows: deixe so quem precisa.')
+  foreach ($a in @($sel | Where-Object Digitar)) {
+    $perg = 'Conta: usuario local, DOMINIO\usuario ou e-mail do Microsoft 365'
+    $c = if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg }
+    if (-not "$c".Trim()) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
+    $a.Sid = Get-TTSidConta $c
+    if (-not $a.Sid) { Write-TT "Conta nao encontrada: '$c'. A do dominio precisa da rede da empresa; a do Microsoft 365, de uma maquina ligada ao Entra ID." erro; return }
+    $a.Nome = Get-TTNomeSid $a.Sid
+    # Todos, Usuarios do Dominio, Convidado...: tornariam qualquer um administrador
+    if ($a.Sid -notmatch '^S-1-(5-21|12-1)-' -or $a.Sid -match '^S-1-5-21-.*-5(0[1-4]|1[3-5])$') { Write-TT "$($a.Nome) nao serve: digite a conta de uma pessoa ou um grupo da equipe de TI." erro; return }
+    if ($todas | Where-Object { $_.Ativo -and $_.Sid -eq $a.Sid }) { Write-TT "$($a.Nome) ja faz parte dos administradores." ok; return }
+  }
+  # Quem entra vai primeiro: da para trocar o unico administrador de uma vez
+  if (Invoke-TTItens @($sel | Sort-Object { [bool]$_.Ativo }) 'Administradores' 'tornar administrador', 'tirar de administrador') { Write-TT 'Vale quando a pessoa sair do Windows e entrar de novo.' aviso }
+}
+
 function Show-TTDadosChamado {
   $cs = Get-CimInstance Win32_ComputerSystem; $os = Get-CimInstance Win32_OperatingSystem
   $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -2773,6 +3067,7 @@ function Get-TTItensMenu {
     @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Usado = $true; Acao = { Invoke-TTLimpeza } }
     @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
     @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
+    @{ Tecla = 'L'; Texto = 'Instalar aplicativos (Microsoft 365, Teams, AnyDesk, Chrome...)'; Acao = { Invoke-TTInstalar } }
     @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
     @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Usado = $true; Acao = { Invoke-TTPrivacidade } }
     @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
@@ -2783,7 +3078,8 @@ function Get-TTItensMenu {
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
     @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
-    @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, IP Scanner, Autoruns, WinDirStat...)'; Acao = { Invoke-TTFerramentas } }
+    @{ Tecla = 'U'; Texto = 'Usuarios administradores da maquina (tornar ou tirar)'; Acao = { Invoke-TTAdmins } }
+    @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, AIDA64, IP Scanner, Autoruns...)'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Secao = '' }
@@ -2827,7 +3123,7 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
   $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado|usando|lenta)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
@@ -3244,7 +3540,17 @@ $TT_JanelaCodigo = {
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
     $w.Add_Closing({ param($o, $e)
       if ($Elo.Encerrar) { return }
-      if ($st.Ocupado -and $st.Espera -in '', 'parar') { $e.Cancel = $true; $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para fechar.' }
+      $presa = { $st.Ocupado -and $st.Espera -in '', 'parar' }
+      if (-not (& $presa)) { return }
+      if ($Elo.Texto) { $e.Cancel = $true; $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para trocar de menu.'; return }
+      # Tarefa travada nao pode prender o tecnico: pergunta (o padrao e Nao) e encerra este PowerShell a forca, porque quem
+      # trabalha pode estar preso dentro do Windows. Antes traz o terminal de volta, senao ele ficaria escondido para sempre.
+      $r = [Windows.MessageBox]::Show($w, $Elo.AvisoFechar, 'TecnoTools', 'YesNo', 'Warning', 'No')
+      if (-not (& $presa)) { $e.Cancel = "$r" -ne 'Yes'; return }   # terminou enquanto a pergunta estava na tela
+      if ("$r" -ne 'Yes') { $e.Cancel = $true; return }
+      if ($Elo.Log) { try { Add-Content -Path $Elo.Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  Fechado a forca durante: {1}" -f (Get-Date), $c.TituloTarefa.Text) -ErrorAction Stop } catch {} }
+      if ($Elo.Term) { [void][TT.Tela]::ShowWindow($Elo.Term.Janela, $Elo.Term.Volta) }
+      [Diagnostics.Process]::GetCurrentProcess().Kill()
     })
     $tempo = New-Object Windows.Threading.DispatcherTimer; $tempo.Interval = [TimeSpan]::FromMilliseconds(120)
     $tempo.Add_Tick({
@@ -3309,7 +3615,9 @@ function Start-TTJanela {
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Inicio = ConvertTo-TTAcento 'Inicio'; Nao = ConvertTo-TTAcento 'Nao'
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = @{ texto = '#D5DBE3'; dim = '#8A94A3'; ok = '#3FB950'; aviso = '#E3B341'; erro = '#F85149'; azul = '#6D8DFF'; ciano = '#9AD2EC'; destaque = '#6D8DFF' }
-    Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null
+    Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null; Term = $null
+    Log = $(if ($script:TT_PastaSegura) { $TT_Log })
+    AvisoFechar = ConvertTo-TTAcento "A tarefa ainda nao terminou. Fechar agora pode deixar o trabalho pela metade.`n`nFeche so se ela travou. Programas que ela abriu podem continuar rodando.`n`nFechar mesmo assim?"
   })
   $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
   $rs.SessionStateProxy.SetVariable('Elo', $j)
@@ -3319,7 +3627,7 @@ function Start-TTJanela {
     Write-TT 'TecnoTools aberto em janela. Este PowerShell faz o trabalho e volta quando ela fechar.' dim
     $j.Fila.Enqueue(@{ T = 'dados'; Linhas = @(Get-TTDadosJanela) })
     while (-not $fim.IsCompleted) {
-      if ($j.Aberta -and -not $visto) { $visto = $true; $term = Hide-TTTerminal }   # so depois de a janela aparecer: se ela falhar, o terminal esta la
+      if ($j.Aberta -and -not $visto) { $visto = $true; $j.Term = $term = Hide-TTTerminal }   # so depois de a janela aparecer: se ela falhar, o terminal esta la
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
       $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao 'Reiniciar agora? Salve tudo antes.') { Restart-Computer -Force } } } }

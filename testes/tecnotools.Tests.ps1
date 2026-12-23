@@ -318,6 +318,198 @@ Describe 'Ferramentas (opcao F)' {
     }
 }
 
+Describe 'Instalar aplicativos (opcao L)' {
+    $d = Join-Path (Get-Item $env:TEMP).FullName "tt-teste-apps-$PID"
+    AfterEach { if ([IO.Directory]::Exists($d)) { [IO.Directory]::Delete($d, $true) }; $script:TT_PrecisaReiniciar = $false; $script:TT_Janela = $null }
+    Mock Write-TT { $script:msg += "$Tipo $Msg" }
+    Mock Write-TTSeg { }
+    Mock Write-TTEspera { }
+    Mock Write-TTValor { }
+    Mock Add-TTLog { }
+    $TT_Dir = $d
+    It 'todo app vem do site do fabricante e tem uma conferencia so: assinatura (link da ultima) ou SHA256 (link com versao)' {
+        $l = @(Get-TTListaApps)
+        $ruins = foreach ($f in $l) {
+            if ($f.Url -notmatch '^https://(officecdn\.microsoft\.com|go\.microsoft\.com|aka\.ms|dl\.google\.com|ardownload2\.adobe\.com|github\.com/ip7z|download\.anydesk\.com)/') { "$($f.Nome): endereco" }
+            if ([bool]$f.Sha -eq [bool]$f.Assina -or ($f.Sha -and $f.Sha -cnotmatch '^[0-9a-f]{64}$')) { "$($f.Nome): conferencia" }
+            if ((Split-Path $f.Url -Leaf) -match '\d{4}[-_]' -and -not $f.Sha) { "$($f.Nome): link com versao pede Sha" }
+            if (-not $f.Detalhe -or -not $f.Tem -or (-not $f.Arg -and $f.Exe -notlike '*.msi')) { "$($f.Nome): dados" }
+        }
+        @($ruins) -join '; ' | Should BeNullOrEmpty
+        # Cada um apaga a propria pasta no fim: nao pode ser a de uma ferramenta da opcao F
+        $p = @($l + @(Get-TTListaFerramentas) | ForEach-Object { Get-TTPastaFerramenta $_ }); @($p | Select-Object -Unique).Count | Should Be $p.Count
+    }
+    It 'reconhece o que ja esta instalado pelo nome em Aplicativos' {
+        foreach ($c in 'Microsoft 365 Apps para empresas - pt-br = Microsoft 365 (Office)', 'Microsoft Office Home and Business 2021 - pt-br = Microsoft 365 (Office)', 'Office 16 Click-to-Run Extensibility Component = ',
+            'MSTeams = Teams', 'Microsoft Visual C++ v14 Redistributable (x64) - 14.50.35719 = Visual C++ x64', 'Microsoft Visual C++ 2015-2022 Redistributable (x86) - 14.38.33135 = Visual C++ x86',
+            'Microsoft Visual C++ 2010  x64 Redistributable - 10.0.40219 = ', 'Microsoft OneDrive = ', 'Google Chrome = Google Chrome', 'Adobe Acrobat (64-bit) = Adobe Acrobat Reader', '7-Zip 26.06 (x64) = 7-Zip', 'AnyDesk = AnyDesk') {
+            $n = ($c -split ' = ')[0]
+            "$n = $(@(Get-TTListaApps | Where-Object { $n -match $_.Tem } | ForEach-Object { $_.Nome }) -join ',')" | Should Be $c
+        }
+    }
+    Context 'instalar um' {
+        Mock Save-TTFerramenta { if ($script:baixa) { $p = "$d\ferramentas\X"; [void][IO.Directory]::CreateDirectory($p); [IO.File]::WriteAllText("$p\$($F.Exe)", 'x'); "$p\$($F.Exe)" } }
+        Mock Get-TTNomesInstalados { $script:tem }
+        Mock Invoke-TTPrograma {
+            $script:rodou += "$(Split-Path $Exe -Leaf) $Argumentos"; $script:tempo = $env:TEMP -eq "$d\ferramentas\X\temp" -and $env:TMP -eq $env:TEMP
+            $script:xml = if (Test-Path "$d\ferramentas\X\config.xml") { [IO.File]::ReadAllText("$d\ferramentas\X\config.xml") }
+            & $Linha '{'; & $Linha '  "success": true'; $script:cod
+        }
+        BeforeEach { $script:msg = @(); $script:rodou = @(); $script:baixa = $true; $script:cod = 0; $script:tem = 'Outro', 'Programa X' }
+        It 'roda com a TEMP na pasta protegida, apaga o instalador e devolve a TEMP' {
+            $antes = "$env:TEMP|$env:TMP"
+            Install-TTApp @{ Nome = 'X'; Exe = 'x.exe'; Arg = '/S /c "{0}\config.xml"'; Tem = '^Programa X'; Xml = '<a/>'; Depois = { Write-TT 'fim' ok } }
+            Install-TTApp @{ Nome = 'X'; Exe = 'x.msi'; Tem = '^Programa X' }
+            $script:rodou -join '; ' | Should Be "x.exe /S /c `"$d\ferramentas\X\config.xml`"; msiexec.exe /i `"$d\ferramentas\X\x.msi`" /qn /norestart"
+            $script:tempo | Should Be $true
+            "$env:TEMP|$env:TMP" | Should Be $antes
+            Test-Path "$d\ferramentas\X" | Should Be $false
+            $script:msg -join '; ' | Should Be 'dim "success": true; ok fim; dim "success": true'
+            $script:TT_PrecisaReiniciar | Should Be $false
+        }
+        It 'pede reinicio so quando o instalador pede' {
+            $script:cod = 3010; Install-TTApp @{ Nome = 'X'; Exe = 'x.exe'; Arg = '/S'; Tem = '^Programa X' }
+            $script:TT_PrecisaReiniciar | Should Be $true
+        }
+        It 'download que falhou, codigo de erro ou programa que nao aparece: erro com o motivo, e o instalador nao fica' {
+            foreach ($c in 'False 0 ^Programa X = nada foi instalado', 'True -2147024891 ^Programa X = codigo 0x80070005', 'True 17002 ^Programa X = codigo 17002', 'True 0 ^Nao tem = nao aparece instalado') {
+                $b, $n, $tem = ($c -split ' = ')[0] -split ' ', 3; $script:baixa = $b -eq 'True'; $script:cod = [int]$n
+                $e1 = try { Install-TTApp @{ Nome = 'X'; Exe = 'x.exe'; Arg = '/S'; Tem = $tem; Depois = { throw 'nao era para chegar aqui' } } } catch { $_.Exception.Message }
+                $e1 | Should Match ($c -split ' = ')[1]
+                Test-Path "$d\ferramentas\X" | Should Be $false
+            }
+            $script:rodou.Count | Should Be 3
+        }
+    }
+    Context 'a tela' {
+        Mock Get-TTNomesInstalados { $script:tem }
+        Mock Install-TTApp { $script:xml = $F.Xml; $script:fez += "$($F.Nome) $([regex]::Match("$($F.Xml)", 'Product ID="(\w+)"').Groups[1].Value)".Trim() }
+        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+        Mock Read-TTSimNao { $script:perg += 'confirma'; $script:sim }
+        Mock Read-TTUma { $script:plano }
+        Mock Read-TT { $script:plano }
+        BeforeEach { $script:msg = @(); $script:fez = @(); $script:perg = @(); $script:sim = $true; $script:tem = @('Google Chrome'); $script:quero = @('Microsoft 365 (Office)') }
+        It 'o plano escolhido vira o produto certo, na janela e no texto' {
+            foreach ($j in $null, @{ Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]' }) {
+                $script:TT_Janela = $j; $script:fez = @()
+                foreach ($p in 1..6) { $script:plano = "$p"; Invoke-TTInstalar }
+                @($script:fez | ForEach-Object { ($_ -split ' ')[-1] }) -join ' ' | Should Be 'O365BusinessRetail O365BusinessEEANoTeamsRetail O365ProPlusRetail O365ProPlusEEANoTeamsRetail O365HomePremRetail HomeBusiness2024Retail'
+            }
+        }
+        It 'o arquivo de configuracao do Office e XML valido, sem fixar 32 ou 64 bits' {
+            $script:plano = '1'; Invoke-TTInstalar
+            $x = [xml]$script:xml
+            $x.Configuration.Add.Product.ID | Should Be 'O365BusinessRetail'
+            $x.Configuration.Add.Product.Language.Fallback | Should Be 'pt-br'
+            $x.Configuration.Add.OfficeClientEdition | Should BeNullOrEmpty
+        }
+        It 'cancelar a licenca ou nao confirmar nao instala nada, nem os outros' {
+            $script:quero = 'Microsoft 365 (Office)', 'Teams'
+            $script:plano = '0'; Invoke-TTInstalar; $script:perg.Count | Should Be 0
+            $script:plano = '9'; Invoke-TTInstalar; $script:perg.Count | Should Be 0
+            $script:plano = '1'; $script:sim = $false; Invoke-TTInstalar; $script:perg.Count | Should Be 1
+            $script:fez.Count | Should Be 0
+        }
+        It 'avisa se ja tem outro Office; sem Office na escolha, nao pergunta a licenca' {
+            $script:tem = @('Microsoft Office Home and Business 2019 - pt-br'); $script:plano = '1'; Invoke-TTInstalar
+            "$($script:msg -like 'aviso Ja tem nesta maquina*')" | Should Match 'Home and Business 2019.*opcao O'
+            $script:itens[0].Estado | Should Be 'instalado'
+            $script:fez = @(); $script:msg = @(); $script:plano = $null; $script:quero = 'Teams', 'AnyDesk'; Invoke-TTInstalar
+            $script:fez -join '; ' | Should Be 'Teams; AnyDesk'
+            @($script:msg -like 'aviso*').Count | Should Be 0
+        }
+        It 'um que falha nao impede o proximo' {
+            Mock Install-TTApp { if ($F.Nome -eq 'Teams') { throw 'nada foi instalado' }; $script:fez += $F.Nome }
+            $script:quero = 'Teams', 'AnyDesk'; Invoke-TTInstalar
+            $script:fez -join '; ' | Should Be 'AnyDesk'
+            @($script:msg -like 'erro falhou: nada foi instalado').Count | Should Be 1
+        }
+    }
+}
+
+Describe 'Administradores da maquina (opcao U)' {
+    $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $m = 'S-1-5-21-1-2-3'; $dom = 'S-1-5-21-7-8-9'; $entra = 'S-1-12-1-5-6-7'
+    $nomes = @{ "$m-500" = 'PC\Administrador'; "$m-501" = 'PC\Convidado'; "$m-1001" = 'PC\ana'; "$m-1002" = 'PC\bruno'; "$m-1003" = 'PC\velho'; "$dom-512" = 'EMPRESA\Admins. do Dominio'; "$dom-513" = 'EMPRESA\Usuarios do Dominio'
+        "$dom-1200" = 'EMPRESA\carla'; "$entra-1" = 'AzureAD\DaniLima'; 'S-1-5-11' = 'AUTORIDADE NT\Usuarios autenticados'; 'S-1-1-0' = 'Todos'; $eu = 'PC\eu' }
+    Mock Get-TTSidsAdmins { $script:adm }
+    Mock Get-TTNomeSid { $nomes[$Sid] }
+    Mock Get-TTSidsLogados { "$m-1002" }
+    Mock Get-CimInstance { foreach ($u in "$m-500 True", "$m-501 True", "$m-1001 False Ana Souza", "$m-1002 False", "$m-1003 True") { $s, $x, $n = $u -split ' ', 3; if ($Filter -notlike '*Disabled*' -or $x -eq 'True') { [pscustomobject]@{ SID = $s; Disabled = $x -eq 'True'; FullName = $n } } } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
+    Mock Get-CimInstance { foreach ($s in "$m-1001", "$dom-1200", "$dom-9999", "$entra-1", 'S-1-5-82-1-2') { [pscustomobject]@{ SID = $s } } } -ParameterFilter { $ClassName -eq 'Win32_UserProfile' }
+    # O grupo de mentira: Add e Remove mudam $script:adm, como o Windows faria
+    Mock Get-TTGrupoAdmins { New-Object psobject | Add-Member ScriptMethod Invoke { param($o, $q) $s = $q -replace '^WinNT://'; $script:fez += "$o $s"
+            if ($script:recusa) { throw 'Acesso negado.' }; $script:adm = @(if ($o -eq 'Add') { $script:adm + $s } else { $script:adm | Where-Object { $_ -ne $s } }) } -PassThru }
+    Mock Write-TT { $script:msg += "$Tipo $Msg" }
+    Mock Write-TTSeg { }
+    Mock Write-TTValor { $script:msg += "$Rotulo=$Valor" }
+    Mock Add-TTLog { }
+    BeforeEach { $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @(); $script:recusa = $false }
+
+    It 'lista quem e administrador e as outras contas; o que e do Windows ou da empresa fica fixo' {
+        $script:adm = "$m-500", "$m-1001", "$m-1003", "$dom-512", "$dom-7777", "$entra-9", 'S-1-5-11', $eu
+        $c = @(Get-TTContasAdmins)
+        @($c | Where-Object Fixo | ForEach-Object Nome) -join '; ' | Should Be 'PC\Administrador; EMPRESA\Admins. do Dominio; Funcao do Entra ID'
+        @($c | Where-Object { -not $_.Fixo } | ForEach-Object { "$($_.Nome) $($_.Estado)" }) -join '; ' | Should Be "PC\ana admin; PC\velho admin; $dom-7777 admin; AUTORIDADE NT\Usuarios autenticados admin; PC\eu admin; PC\bruno comum; EMPRESA\carla comum; AzureAD\DaniLima comum"
+        $t = @{}; foreach ($x in $c) { $t[$x.Nome] = $x.Detalhe }
+        $t['PC\ana'], $t['PC\velho'], $t['PC\bruno'], $t["$dom-7777"], $t['EMPRESA\carla'], $t['AzureAD\DaniLima'] -join ' | ' |
+            Should Be 'conta local Ana Souza | conta local desativada | conta local; logado agora | conta apagada, ou dominio fora do ar | conta ou grupo do dominio | conta do Microsoft 365 (Entra ID)'
+        @($c | Where-Object Risco | ForEach-Object Nome) -join '; ' | Should Be 'PC\eu'   # tirar quem abriu o TecnoTools: em amarelo
+    }
+    It 'nunca deixa a maquina sem um administrador que consiga entrar' {
+        foreach ($c in "$m-500 $m-1001 = nao", "$m-500 $m-1001 $m-1003 = nao", "$m-500 $m-1001 $dom-7777 = nao", "$m-500 $m-1001 $m-1002 = sai", "$m-1001 $dom-512 = sai", "$m-1001 $entra-9 = sai") {
+            $script:adm = @(($c -split ' = ')[0] -split ' '); $script:fez = @()
+            $r = try { Set-TTAdmin "$m-1001" $false; 'sai' } catch { if ($_.Exception.Message -match 'sem administrador ativo') { 'nao' } else { $_.Exception.Message } }
+            "$(($c -split ' = ')[0]) = $r" | Should Be $c
+            $script:fez.Count | Should Be ([int]($r -eq 'sai'))
+        }
+    }
+    It 'recusa do Windows aparece com o motivo' {
+        $script:recusa = $true
+        $e1 = try { Set-TTAdmin "$m-1002" $true } catch { $_.Exception.Message }; $e1 | Should Match 'Acesso negado'
+    }
+    Context 'o Windows aceita e nao grava' {
+        Mock Get-TTGrupoAdmins { New-Object psobject | Add-Member ScriptMethod Invoke { } -PassThru }
+        It 'nao passa por feita' {
+            $e1 = try { Set-TTAdmin "$m-1002" $true } catch { $_.Exception.Message }; $e1 | Should Match 'nao gravou'
+        }
+    }
+    Context 'a tela' {
+        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+        Mock Read-TTSimNao { $script:sim }
+        Mock Read-TT { $script:digita }
+        Mock Get-TTSidConta { @($nomes.Keys | Where-Object { $nomes[$_] -eq $Conta })[0] }
+        BeforeEach { $script:sim = $true; $script:digita = '' }
+        It 'troca o unico administrador de uma vez: quem entra vai antes de quem sai' {
+            $script:quero = 'PC\ana', 'PC\bruno'; Invoke-TTAdmins
+            $script:fez -join '; ' | Should Be "Add $m-1002; Remove $m-1001"
+            $script:adm -join ' ' | Should Be "$m-500 $m-1002"
+            $script:msg -join ' | ' | Should Match 'Nao mudam por aqui=PC\\Administrador \(conta local desativada\).*sair do Windows e entrar de novo'
+        }
+        It 'sem o Sim nada muda' {
+            $script:sim = $false; $script:quero = 'PC\bruno'; Invoke-TTAdmins
+            $script:fez.Count | Should Be 0
+        }
+        It 'conta digitada: entra so pessoa ou grupo da empresa que exista e ainda nao seja administrador' {
+            $script:quero = 'Outra conta'
+            foreach ($c in 'EMPRESA\carla = Add', ' = Cancelado', 'EMPRESA\nao-existe = nao encontrada', 'Todos = nao serve', 'AUTORIDADE NT\Usuarios autenticados = nao serve', 'EMPRESA\Usuarios do Dominio = nao serve', 'PC\Convidado = nao serve', 'PC\ana = ja faz parte') {
+                $script:digita, $esperado = $c -split ' = '; $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @()
+                Invoke-TTAdmins
+                "$($script:digita) = $([regex]::Match("$($script:fez) $($script:msg)", 'Add|Cancelado|nao encontrada|nao serve|ja faz parte').Value)" | Should Be $c
+                $script:fez.Count | Should Be ([int]($esperado -eq 'Add'))
+            }
+        }
+    }
+}
+Describe 'Administradores da maquina: leitura de verdade' {
+    It 'acha o grupo pelo SID, em qualquer idioma, e as contas digitadas' {
+        @(Get-TTSidsAdmins) -match '-500$' | Should Not BeNullOrEmpty   # a conta interna sempre faz parte
+        $adm = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object SID -like '*-500')[0]
+        foreach ($c in $adm.Name, "$env:COMPUTERNAME\$($adm.Name)", " .\$($adm.Name) ") { Get-TTSidConta $c | Should Be $adm.SID }
+        foreach ($c in 'conta-que-nao-existe', 'ninguem@exemplo.invalid', 'DOMINIO-X\ninguem') { Get-TTSidConta $c | Should BeNullOrEmpty }
+    }
+}
+
 Describe 'Melhorias do Windows (opcao M)' {
     $k = "HKCU:\Software\TecnoTools-Teste-$PID"
     AfterEach { if (Test-Path $k) { Remove-Item $k -Recurse -Force }; $script:TT_Janela = $null }
@@ -608,6 +800,118 @@ Describe 'Menus e perguntas' {
         Mock Read-TTResposta { $script:enviado = $Pergunta; '0' }
         $script:TT_Janela = @{}; try { $null = Read-TTEscolha $l } finally { $script:TT_Janela = $null }
         @($script:enviado.Itens | ForEach-Object { $_.Grupo }) -join ',' | Should Be 'Um,Um,Dois,'
+    }
+}
+
+Describe 'Impressao (opcao I)' {
+    # Funcoes no lugar dos comandos do Windows: nada e impresso, nenhum servico para
+    function Get-PrintJob { param($PrinterName) if ($script:filas.Count) { $q = $script:filas[0]; if ($script:filas.Count -gt 1) { $script:filas = @($script:filas | Select-Object -Skip 1) }; $q.J } }
+    function Get-Printer { param($Name) [pscustomobject]@{ PrinterStatus = $script:estado } }
+    function Fila { $script:filas = @($args | ForEach-Object { @{ J = $_ } }) }
+    function Trabalho($Id, $St = 'Normal') { [pscustomobject]@{ Id = $Id; JobStatus = $St } }
+    $papel = [pscustomobject]@{ Name = 'Brother'; PortName = 'IP_10.0.0.9'; DriverName = 'Brother HL-L5102DW' }
+    $pdf = [pscustomobject]@{ Name = 'Microsoft Print to PDF'; PortName = 'PORTPROMPT:'; DriverName = 'Microsoft Print To PDF' }
+    BeforeEach { $script:dito = @(); $script:perguntou = @(); $script:sim = $true; $script:estado = 'Normal' }
+    Mock Write-TT { $script:dito += "$Tipo $Msg" }
+    Mock Add-TTLog { }
+    Mock Read-TTSimNao { $script:perguntou += $Pergunta; $script:sim }
+
+    It 'separa impressora de papel das que so geram arquivo' {
+        $v = foreach ($x in @('PORTPROMPT:', 'Microsoft Print To PDF'), @('nul:', 'Send to Microsoft OneNote 16 Driver'), @('Documents\*.pdf', 'Adobe PDF Converter'), @('SHRFAX:', 'Microsoft Shared Fax Driver'),
+            @('IP_10.0.0.9', 'Brother HL-L5102DW'), @('USB001', 'HP LaserJet Pro M404'), @('WSD-1', 'Microsoft IPP Class Driver'), @('TS001', 'Remote Desktop Easy Print')) {
+            [int](Test-TTImpressoraVirtual ([pscustomobject]@{ PortName = $x[0]; DriverName = $x[1] })) }
+        $v -join '' | Should Be '11110000'
+    }
+    It 'comando preso no Windows nao segura o TecnoTools; o que responde devolve o valor, e o erro chega inteiro' {
+        $t = [Diagnostics.Stopwatch]::StartNew()
+        { Invoke-TTComPrazo { param($n) [Threading.Thread]::Sleep(15000) } 'x' 1 } | Should Throw 'sem resposta em 1 s'
+        $t.Elapsed.TotalSeconds | Should BeLessThan 6
+        Invoke-TTComPrazo { param($n) "ola $n" } 'x' 20 | Should Be 'ola x'
+        { Invoke-TTComPrazo { param($n) throw "ruim $n" } 'x' 20 } | Should Throw 'ruim x'
+    }
+    It 'pagina que sai da fila: so conta como feita se quem atende confirmar o papel' {
+        Mock Invoke-TTComPrazo { 0 }
+        Fila @(Trabalho 1) @((Trabalho 1), (Trabalho 2)) @((Trabalho 1), (Trabalho 2 'Printing')) @(Trabalho 1)
+        Invoke-TTPaginaTeste $papel 5
+        $script:dito -join ' | ' | Should Match 'ok O Windows entregou a pagina.*ok Saiu no papel'
+        $script:perguntou.Count | Should Be 1
+        $script:sim = $false; Fila $null
+        { Invoke-TTPaginaTeste $papel 5 } | Should Throw 'nao saiu no papel'
+    }
+    It 'pagina presa na fila: diz o motivo e nao pergunta do papel' {
+        Mock Invoke-TTComPrazo { 0 }
+        foreach ($c in @('Error, PaperOut', 'Normal', 'sem papel'), @('Normal', 'Offline', 'desligada ou fora da rede'), @('Normal', 'Normal', 'nao respondeu')) {
+            $script:estado = $c[1]; Fila $null @(Trabalho 7 $c[0])
+            { Invoke-TTPaginaTeste $papel 0 } | Should Throw $c[2]
+        }
+        $script:perguntou.Count | Should Be 0
+    }
+    It 'Windows recusou ou nao respondeu: falha com o motivo' {
+        Fila $null
+        Mock Invoke-TTComPrazo { 5 }
+        { Invoke-TTPaginaTeste $papel 1 } | Should Throw 'codigo 5'
+        Mock Invoke-TTComPrazo { throw 'sem resposta em 60 s' }
+        { Invoke-TTPaginaTeste $papel 1 } | Should Throw 'nao foi enviada: sem resposta em 60 s'
+    }
+    It 'so com PDF e OneNote: a pagina de teste avisa, sem perguntar nem enviar nada' {
+        function Get-Printer { $pdf }
+        Fila $null; $script:enviou = 0
+        Mock Invoke-TTPaginaTeste { $script:enviou++ }
+        Mock Write-TTSeg { }; Mock Write-TTValor { }
+        Mock Read-TTEscolha { $Itens | Where-Object Nome -eq 'Imprimir pagina de teste' }
+        Mock Read-TT { throw 'nao era para perguntar' }
+        Invoke-TTImpressao
+        $script:dito -join ' | ' | Should Match 'erro falhou: nenhuma impressora de papel'
+        $script:enviou | Should Be 0
+    }
+    It 'spooler: apaga a fila, mostra o processo novo e nao diz que reiniciou se o processo for o mesmo' {
+        $d = "$TestDrive\fila"; [void][IO.Directory]::CreateDirectory($d); 'a.spl', 'a.shd' | ForEach-Object { [IO.File]::WriteAllText("$d\$_", 'x') }
+        $script:pids = 10, 20; $script:fez = @()
+        Mock Get-CimInstance { $n, $script:pids = $script:pids; [pscustomobject]@{ State = 'Running'; ProcessId = $n } }
+        Mock Stop-Service { $script:fez += 'para' }
+        Mock Start-Service { $script:fez += "liga com $(@(Get-ChildItem $d).Count)" }
+        Restart-TTSpooler $d
+        $script:fez -join ', ' | Should Be 'para, liga com 0'
+        $script:dito -join ' | ' | Should Match 'ok Fila: 2 arquivo\(s\) apagado\(s\)\. \| ok Spooler reiniciado: \d\d:\d\d:\d\d \(processo antigo 10, novo 20\)'
+        $script:pids = 20, 20; $script:dito = @()
+        { Restart-TTSpooler } | Should Throw 'nao reiniciou'
+        $script:dito.Count | Should Be 0
+    }
+    Context 'iniciar e parar o spooler' {
+        Mock Get-CimInstance { [pscustomobject]@{ State = $script:svc; StartMode = $script:modo; ProcessId = $(if ($script:svc -eq 'Running') { 30 } else { 0 }) } }
+        Mock Start-Service { $script:fez += 'liga'; if (-not $script:teima) { $script:svc = 'Running' } }
+        Mock Stop-Service { $script:fez += 'para'; if (-not $script:teima) { $script:svc = 'Stopped' } }
+        Mock Set-Service { $script:fez += "modo $StartupType"; $script:modo = 'Auto' }
+        BeforeEach { $script:fez = @(); $script:teima = $false; $script:modo = 'Auto'; $script:svc = 'Stopped' }
+        It 'iniciar liga, parar para, e quem ja estava assim nao muda' {
+            Start-TTSpooler; Start-TTSpooler; Stop-TTSpooler; Stop-TTSpooler
+            $script:fez -join ', ' | Should Be 'liga, para'
+            $script:dito -join ' | ' | Should Match 'Spooler ligado: \S+ \(processo 30\).*ja estava ligado.*Spooler parado: \S+ \(processo 30 encerrado\).*ja estava parado'
+        }
+        It 'nao diz que ligou ou parou se o Windows nao obedeceu' {
+            $script:teima = $true
+            { Start-TTSpooler } | Should Throw 'nao ligou'
+            $script:svc = 'Running'; { Stop-TTSpooler } | Should Throw 'nao parou'
+            $script:dito.Count | Should Be 0
+        }
+        It 'spooler desativado: iniciar so ativa com o Sim, e reiniciar nem para (ficaria sem ele)' {
+            $script:modo = 'Disabled'; $script:sim = $false
+            { Start-TTSpooler } | Should Throw 'cancelado'
+            $script:svc = 'Running'; { Restart-TTSpooler } | Should Throw 'desativado'
+            $script:fez.Count | Should Be 0
+            $script:svc = 'Stopped'; $script:sim = $true; Start-TTSpooler
+            $script:fez -join ', ' | Should Be 'modo Automatic, liga'
+        }
+        It 'uma opcao do spooler por vez, e parar vai sozinho' {
+            Mock Write-TTSeg { }; Mock Write-TTValor { }
+            Mock Invoke-TTItens { $script:fez += 'executou'; $false }
+            foreach ($c in @('Reiniciar o spooler', 'Iniciar o spooler'), @('Parar o spooler', 'Imprimir pagina de teste'), @('Iniciar o spooler', 'Imprimir pagina de teste'), @('Parar o spooler')) {
+                $script:quer = $c; Mock Read-TTEscolha { $Itens | Where-Object { $_.Nome -in $script:quer } }
+                Fila $null; Invoke-TTImpressao
+                $script:fez += '|'
+            }
+            $script:fez -join ' ' | Should Be '| | executou | executou |'
+        }
     }
 }
 
