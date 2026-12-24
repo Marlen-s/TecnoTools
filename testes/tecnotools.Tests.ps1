@@ -427,7 +427,7 @@ Describe 'Instalar aplicativos (opcao L)' {
     }
 }
 
-Describe 'Administradores da maquina (opcao U)' {
+Describe 'Usuarios da maquina (opcao U)' {
     $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $m = 'S-1-5-21-1-2-3'; $dom = 'S-1-5-21-7-8-9'; $entra = 'S-1-12-1-5-6-7'
     $nomes = @{ "$m-500" = 'PC\Administrador'; "$m-501" = 'PC\Convidado'; "$m-1001" = 'PC\ana'; "$m-1002" = 'PC\bruno'; "$m-1003" = 'PC\velho'; "$dom-512" = 'EMPRESA\Admins. do Dominio'; "$dom-513" = 'EMPRESA\Usuarios do Dominio'
@@ -435,6 +435,7 @@ Describe 'Administradores da maquina (opcao U)' {
     Mock Get-TTSidsAdmins { $script:adm }
     Mock Get-TTNomeSid { $nomes[$Sid] }
     Mock Get-TTSidsLogados { "$m-1002" }
+    Mock Get-TTLigacao { $script:lig }
     Mock Get-CimInstance { foreach ($u in "$m-500 True", "$m-501 True", "$m-1001 False Ana Souza", "$m-1002 False", "$m-1003 True") { $s, $x, $n = $u -split ' ', 3; if ($Filter -notlike '*Disabled*' -or $x -eq 'True') { [pscustomobject]@{ SID = $s; Disabled = $x -eq 'True'; FullName = $n } } } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
     Mock Get-CimInstance { foreach ($s in "$m-1001", "$dom-1200", "$dom-9999", "$entra-1", 'S-1-5-82-1-2') { [pscustomobject]@{ SID = $s } } } -ParameterFilter { $ClassName -eq 'Win32_UserProfile' }
     # O grupo de mentira: Add e Remove mudam $script:adm, como o Windows faria
@@ -444,7 +445,7 @@ Describe 'Administradores da maquina (opcao U)' {
     Mock Write-TTSeg { }
     Mock Write-TTValor { $script:msg += "$Rotulo=$Valor" }
     Mock Add-TTLog { }
-    BeforeEach { $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @(); $script:recusa = $false }
+    BeforeEach { $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @(); $script:recusa = $false; $script:lig = 'dominio empresa.local' }
 
     It 'lista quem e administrador e as outras contas; o que e do Windows ou da empresa fica fixo' {
         $script:adm = "$m-500", "$m-1001", "$m-1003", "$dom-512", "$dom-7777", "$entra-9", 'S-1-5-11', $eu
@@ -481,32 +482,107 @@ Describe 'Administradores da maquina (opcao U)' {
         Mock Get-TTSidConta { @($nomes.Keys | Where-Object { $nomes[$_] -eq $Conta })[0] }
         BeforeEach { $script:sim = $true; $script:digita = '' }
         It 'troca o unico administrador de uma vez: quem entra vai antes de quem sai' {
-            $script:quero = 'PC\ana', 'PC\bruno'; Invoke-TTAdmins
+            $script:quero = 'PC\ana', 'PC\bruno'; Invoke-TTUsuarios
             $script:fez -join '; ' | Should Be "Add $m-1002; Remove $m-1001"
             $script:adm -join ' ' | Should Be "$m-500 $m-1002"
             $script:msg -join ' | ' | Should Match 'Nao mudam por aqui=PC\\Administrador \(conta local desativada\).*sair do Windows e entrar de novo'
         }
         It 'sem o Sim nada muda' {
-            $script:sim = $false; $script:quero = 'PC\bruno'; Invoke-TTAdmins
+            $script:sim = $false; $script:quero = 'PC\bruno'; Invoke-TTUsuarios
             $script:fez.Count | Should Be 0
         }
-        It 'conta digitada: entra so pessoa ou grupo da empresa que exista e ainda nao seja administrador' {
-            $script:quero = 'Outra conta'
-            foreach ($c in 'EMPRESA\carla = Add', ' = Cancelado', 'EMPRESA\nao-existe = nao encontrada', 'Todos = nao serve', 'AUTORIDADE NT\Usuarios autenticados = nao serve', 'EMPRESA\Usuarios do Dominio = nao serve', 'PC\Convidado = nao serve', 'PC\ana = ja faz parte') {
-                $script:digita, $esperado = $c -split ' = '; $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @()
-                Invoke-TTAdmins
-                "$($script:digita) = $([regex]::Match("$($script:fez) $($script:msg)", 'Add|Cancelado|nao encontrada|nao serve|ja faz parte').Value)" | Should Be $c
-                $script:fez.Count | Should Be ([int]($esperado -eq 'Add'))
+        It 'conta digitada: administrador sai, outra entra; so pessoa ou grupo da empresa' {
+            $script:quero = 'Outra conta, por nome ou e-mail'
+            foreach ($c in 'EMPRESA\carla = Add', 'PC\ana = Remove', ' = Cancelado', 'EMPRESA\nao-existe = nao encontrada', 'Todos = nao serve', 'AUTORIDADE NT\Usuarios autenticados = nao serve', 'EMPRESA\Usuarios do Dominio = nao serve', 'PC\Convidado = nao serve', 'PC\Administrador = nao muda por aqui') {
+                $script:digita, $esperado = $c -split ' = '; $script:adm = @("$m-500", "$m-1001", "$m-1002"); $script:fez = @(); $script:msg = @()
+                Invoke-TTUsuarios
+                "$($script:digita) = $([regex]::Match("$($script:fez) $($script:msg)", 'Add|Remove|Cancelado|nao encontrada|nao serve|nao muda por aqui').Value)" | Should Be $c
+                $script:fez.Count | Should Be ([int]($esperado -in 'Add', 'Remove'))
             }
+        }
+        It 'a mesma conta marcada na lista e digitada: nao faz duas vezes' {
+            $script:quero = 'Outra conta, por nome ou e-mail', 'PC\bruno'; $script:digita = 'PC\bruno'; Invoke-TTUsuarios
+            $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'ja esta marcada'
+        }
+    }
+    Context 'e-mail da empresa' {
+        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+        Mock Read-TTSimNao { $true }
+        Mock Read-TT { $script:digita }
+        It 'em maquina no Entra ID adiciona e tira; fora dela explica por que nao' {
+            $script:dani = "$entra-1"
+            $script:quero = 'Outra conta, por nome ou e-mail'; $script:digita = 'dani@empresa.com'
+            Mock Get-TTSidConta { if ($Conta -eq 'dani@empresa.com' -and $script:lig) { $script:dani } }
+            $script:lig = 'Entra ID'; Invoke-TTUsuarios; Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be "Add $entra-1; Remove $entra-1"
+            $script:msg -join ' | ' | Should Match 'AzureAD\\DaniLima \(dani@empresa.com\)'
+            ($script:itens | Where-Object Nome -like 'AzureAD*').Count | Should Not Be 0
+            $script:fez = @(); $script:msg = @(); $script:digita = 'nova@empresa.com'; Invoke-TTUsuarios
+            $script:msg -join ' ' | Should Match 'nunca entrou neste PC.*ID de objeto'
+            foreach ($d in 'dani@empresa.com', '73d664e4-0886-4a73-b745-c694da45ddb4') { $script:lig = @(); $script:msg = @(); $script:digita = $d; Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'nao esta ligada ao Entra ID' }
+            $script:fez.Count | Should Be 0
+        }
+    }
+    Context 'criar conta e trocar senha' {
+        # Conta de mentira: anota o que o Windows receberia
+        Mock Get-TTUsuarioAdsi { $script:fez += "$(if ($Novo) { 'nova' } else { 'abre' }) $Nome"
+            New-Object psobject | Add-Member ScriptMethod SetPassword { param($p) if ($p -eq 'fraca') { throw 'A senha nao atende a politica.' }; $script:fez += "senha $p" } -PassThru | Add-Member ScriptMethod SetInfo { $script:fez += 'grava' } -PassThru |
+                Add-Member ScriptMethod Get { 0x221 } -PassThru | Add-Member ScriptMethod Put { param($k, $v) $script:fez += "$k 0x{0:x}" -f $v } -PassThru }
+        Mock Get-TTSidConta { if ($script:fez -contains 'grava') { "$m-1010" } elseif ($Conta -like '*\ana') { "$m-1001" } }
+        Mock Get-TTGrupo { New-Object psobject | Add-Member ScriptMethod Invoke { param($o, $q) $script:fez += "grupo Usuarios $o" } -PassThru }
+        Mock Get-TTSidsGrupo { "$m-1010" }
+        Mock Get-LocalUser { [pscustomobject]@{ PrincipalSource = $script:origem } }
+        Mock Read-TTEscolha { @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+        Mock Read-TTSimNao { if ($Pergunta -like 'Tornar*') { $script:vira } else { $script:sim } }
+        Mock Read-TT { $r, $script:resp = $script:resp; $r }
+        Mock Read-TTLinha { $r, $script:senhas = $script:senhas; if ($r) { ConvertTo-SecureString $r -AsPlainText -Force } else { New-Object securestring } }
+        BeforeEach { $script:sim = $true; $script:vira = $false; $script:origem = 'Local'; $script:log = @(); $script:quero = 'Criar usuario local' }
+        Mock Add-TTLog { $script:log += "$args $Linha $Texto $Msg" }
+
+        It 'cria com senha sem vencimento e no grupo Usuarios; administrador so com o Sim' {
+            $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be 'nova joao; senha Ab1; grava; grupo Usuarios Add; abre joao; UserFlags 0x10221; grava'
+            $script:fez = @(); $script:vira = $true; $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
+            $script:fez[-1] | Should Be "Add $m-1010"
+        }
+        It 'a senha nunca aparece na tela nem no log' {
+            $script:resp = @('joao'); $script:senhas = 'Segredo-1', 'Segredo-1'; Invoke-TTUsuarios
+            "$($script:msg) $($script:log)" | Should Not Match 'Segredo'
+        }
+        It 'nome ruim ou repetido pergunta de novo; senhas diferentes tambem; vazio cancela' {
+            $script:resp = 'x@y.com', 'ana', 'a/b', 'um-nome-comprido-demais', 'joao'; $script:senhas = 'Ab1', 'ab1', 'Ab2', 'Ab2'; Invoke-TTUsuarios
+            @($script:msg -match 'Digite outro nome').Count | Should Be 4
+            @($script:msg -match 'nao ficaram iguais').Count | Should Be 1
+            $script:fez -contains 'senha Ab2' | Should Be $true
+            $script:fez = @(); $script:resp = @(''); Invoke-TTUsuarios; $script:resp = @('joao'); $script:senhas = @(''); Invoke-TTUsuarios
+            $script:sim = $false; $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
+            $script:fez.Count | Should Be 0
+        }
+        It 'senha recusada pelo Windows aparece com o motivo, e a conta nao e criada' {
+            $script:resp = @('joao'); $script:senhas = 'fraca', 'fraca'; Invoke-TTUsuarios
+            $script:msg -join ' ' | Should Match 'falhou: A senha nao atende'
+            $script:fez -join '; ' | Should Be 'nova joao'
+        }
+        It 'troca a senha da conta escolhida (administradores primeiro); conta Microsoft pessoal nao troca por aqui' {
+            $script:quero = 'Trocar a senha de uma conta local'
+            $script:resp = @('1'); $script:senhas = 'Nova1', 'Nova1'
+            Mock Get-CimInstance { [pscustomobject]@{ SID = "$m-1002"; Name = 'bruno'; Disabled = $false }, [pscustomobject]@{ SID = "$m-501"; Name = 'Convidado'; Disabled = $true }, [pscustomobject]@{ SID = "$m-1001"; Name = 'ana'; Disabled = $false } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
+            Invoke-TTUsuarios; $script:fez -join '; ' | Should Be 'abre ana; senha Nova1'
+            $script:fez = @(); $script:resp = @('2'); $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios; $script:fez[0] | Should Be 'abre bruno'
+            $script:fez = @(); $script:resp = @('3'); Invoke-TTUsuarios; $script:fez.Count | Should Be 0
+            $script:origem = 'MicrosoftAccount'; $script:resp = @('1'); $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios
+            $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'account.microsoft.com'
         }
     }
 }
-Describe 'Administradores da maquina: leitura de verdade' {
+Describe 'Usuarios da maquina: leitura de verdade' {
     It 'acha o grupo pelo SID, em qualquer idioma, e as contas digitadas' {
         @(Get-TTSidsAdmins) -match '-500$' | Should Not BeNullOrEmpty   # a conta interna sempre faz parte
         $adm = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object SID -like '*-500')[0]
         foreach ($c in $adm.Name, "$env:COMPUTERNAME\$($adm.Name)", " .\$($adm.Name) ") { Get-TTSidConta $c | Should Be $adm.SID }
         foreach ($c in 'conta-que-nao-existe', 'ninguem@exemplo.invalid', 'DOMINIO-X\ninguem') { Get-TTSidConta $c | Should BeNullOrEmpty }
+        Get-TTSidConta '73d664e4-0886-4a73-b745-c694da45ddb4' | Should Be 'S-1-12-1-1943430372-1249052806-2496021943-3034400218'   # ID de objeto do Entra
+        Test-TTNomeUsuario $env:COMPUTERNAME | Should Match 'nome do computador'; Test-TTNomeUsuario $adm.Name | Should Match 'ja existe'; Test-TTNomeUsuario 'tt-livre' | Should BeNullOrEmpty
     }
 }
 

@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.9.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.10.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -3037,19 +3037,24 @@ function Invoke-TTInicializacao {
   if (Invoke-TTItens $sel 'Inicializacao') { Write-TT 'Vale a partir do proximo login.' dim }
 }
 
-# ---------- administradores da maquina (opcao U) ----------
+# ---------- usuarios e administradores da maquina (opcao U) ----------
 # Tudo pelo SID: o nome do grupo muda com o idioma do Windows, e conta apagada ou do Entra ID nem sempre tem nome.
 # ADSI em vez do Get-LocalGroupMember, que para no primeiro membro que nao existe mais.
 function Get-TTNomeSid([string]$Sid) { try { (New-Object Security.Principal.SecurityIdentifier $Sid).Translate([Security.Principal.NTAccount]).Value } catch {} }
-function Get-TTGrupoAdmins { [ADSI]"WinNT://./$((Get-TTNomeSid 'S-1-5-32-544') -replace '.*\\'),group" }
-function Get-TTSidsAdmins {
-  foreach ($m in @((Get-TTGrupoAdmins).Invoke('Members'))) {
+function Get-TTGrupo([string]$Sid) { [ADSI]"WinNT://./$((Get-TTNomeSid $Sid) -replace '.*\\'),group" }
+function Get-TTGrupoAdmins { Get-TTGrupo 'S-1-5-32-544' }
+function Get-TTSidsAdmins { Get-TTSidsGrupo 'S-1-5-32-544' }
+function Get-TTSidsGrupo([string]$Sid) {
+  foreach ($m in @((Get-TTGrupo $Sid).Invoke('Members'))) {
     (New-Object Security.Principal.SecurityIdentifier ([byte[]]$m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null)), 0).Value
   }
 }
 # Conta digitada -> SID (nada se nao existir). E-mail pode ser do dominio ou do Microsoft 365 (Entra ID).
+# ID de objeto do Entra: o SID e S-1-12-1 mais os 16 bytes dele, em quatro numeros; serve para quem nunca entrou na maquina.
+$TT_Guid = '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 function Get-TTSidConta([string]$Conta) {
   $c = $Conta.Trim() -replace '^\.\\', "$env:COMPUTERNAME\"
+  if ($c -match $TT_Guid) { $b = ([guid]$c).ToByteArray(); return 'S-1-12-1-' + (@(0, 4, 8, 12 | ForEach-Object { [BitConverter]::ToUInt32($b, $_) }) -join '-') }
   foreach ($n in @($c) + $(if ($c -match '^[^\\]+@') { "AzureAD\$c" })) {
     try { return (New-Object Security.Principal.NTAccount $n).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
   }
@@ -3074,7 +3079,7 @@ function Get-TTContasAdmins {
       if ($s -eq $eu) { 'abriu o TecnoTools' })
     [pscustomobject]@{ Nome = $(if ($nome) { $nome } elseif ($entra) { 'Funcao do Entra ID' } else { $s }); Sid = $s; Detalhe = $de -join '; '; Ativo = $ativo; Risco = $ativo -and $s -eq $eu
       Estado = $(if ($ativo) { 'admin' } else { 'comum' }); Grupo = $(if ($ativo) { 'Administradores agora' } else { 'Outras contas da maquina' })
-      Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Digitar = $false; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
+      Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
   }
 }
 function Set-TTAdmin([string]$Sid, [bool]$Admin) {
@@ -3088,28 +3093,125 @@ function Set-TTAdmin([string]$Sid, [bool]$Admin) {
   try { [void](Get-TTGrupoAdmins).Invoke($(if ($Admin) { 'Add' } else { 'Remove' }), "WinNT://$Sid") } catch { throw $_.Exception.GetBaseException().Message }
   if ((@(Get-TTSidsAdmins) -contains $Sid) -ne $Admin) { throw 'o Windows nao gravou a mudanca' }
 }
-function Invoke-TTAdmins {
-  Write-TT 'Administradores da maquina' titulo
-  $todas = @(Get-TTContasAdmins)
+# A que a maquina esta ligada: Entra ID, dominio, os dois (hibrida) ou nada
+function Get-TTLigacao {
+  if (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo' -ErrorAction SilentlyContinue) { 'Entra ID' }
+  $cs = Get-CimInstance Win32_ComputerSystem; if ($cs.PartOfDomain) { "dominio $($cs.Domain)" }
+}
+# Contas locais por ADSI, como os grupos: os cmdlets New-LocalUser e afins falham em algumas versoes do PowerShell 7.
+function Get-TTUsuarioAdsi([string]$Nome, [switch]$Novo) { if ($Novo) { ([ADSI]"WinNT://$env:COMPUTERNAME,computer").Create('user', $Nome) } else { [ADSI]"WinNT://$env:COMPUTERNAME/$Nome,user" } }
+function ConvertFrom-TTSegredo([securestring]$S) { (New-Object Management.Automation.PSCredential 'x', $S).GetNetworkCredential().Password }
+# Pede duas vezes, ate as duas baterem. $null = cancelou.
+function Read-TTNovaSenha([string]$Conta) {
+  $le = { param($Txt) if ($script:TT_Janela) { Read-TTCampo $Txt -Senha } else { Write-TTSeg "  $Txt " ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra; Read-TTLinha -Senha } }
+  while ($true) {
+    $a = & $le "Senha nova de $Conta"; if (-not $a -or $a.Length -eq 0) { return }
+    $b = & $le 'A mesma senha, de novo'; if (-not $b -or $b.Length -eq 0) { return }
+    if ((ConvertFrom-TTSegredo $a) -ceq (ConvertFrom-TTSegredo $b)) { return $a }
+    Write-TT 'As duas senhas nao ficaram iguais. Digite de novo.' aviso
+  }
+}
+# Por que o nome nao serve; nada se serve
+function Test-TTNomeUsuario([string]$Nome) {
+  if ($Nome -match '@') { 'isto e um e-mail: para conta da empresa, use "Outra conta, por nome ou e-mail"' }
+  elseif ($Nome.Length -gt 20) { 'o Windows aceita ate 20 letras' }
+  elseif ($Nome -match '["/\\\[\]:;|=,+*?<>]|^[. ]+$|\.$') { 'nome com caractere que o Windows nao aceita' }
+  elseif ($Nome -eq $env:COMPUTERNAME) { 'o Windows nao aceita usuario com o nome do computador' }
+  elseif (Get-TTSidConta "$env:COMPUTERNAME\$Nome") { "ja existe '$Nome' nesta maquina" }
+}
+function New-TTUsuarioLocal([string]$Nome, [securestring]$Senha, [bool]$Admin) {
+  try { $u = Get-TTUsuarioAdsi $Nome -Novo; [void]$u.SetPassword((ConvertFrom-TTSegredo $Senha)); [void]$u.SetInfo() } catch { throw $_.Exception.GetBaseException().Message }
+  $sid = Get-TTSidConta "$env:COMPUTERNAME\$Nome"
+  if (-not $sid) { throw 'o Windows nao gravou a conta' }
+  # Fora do grupo Usuarios a conta nem aparece na tela de entrada
+  try { [void](Get-TTGrupo 'S-1-5-32-545').Invoke('Add', "WinNT://$sid") } catch { $erro = $_.Exception.GetBaseException().Message }
+  if (@(Get-TTSidsGrupo 'S-1-5-32-545') -notcontains $sid) { throw "a conta foi criada, mas nao entrou no grupo Usuarios: $erro" }
+  # Senha sem vencimento, como nas contas criadas pelas Configuracoes: senao ela venceria em 42 dias
+  try { $u = Get-TTUsuarioAdsi $Nome; [void]$u.Put('UserFlags', ($u.Get('UserFlags') -bor 0x10000)); [void]$u.SetInfo() } catch { Write-TT "A conta foi criada, mas a senha vai vencer: $($_.Exception.GetBaseException().Message)" aviso }
+  if ($Admin) { try { Set-TTAdmin $sid $true } catch { throw "a conta foi criada, mas nao virou administradora: $($_.Exception.Message)" } }
+}
+function Set-TTSenhaLocal([string]$Nome, [securestring]$Senha) {
+  try { [void](Get-TTUsuarioAdsi $Nome).SetPassword((ConvertFrom-TTSegredo $Senha)) } catch { throw $_.Exception.GetBaseException().Message }
+}
+# As tres perguntas abaixo acertam o item antes de confirmar. Devolvem $true para seguir.
+function Read-TTItemCriar($Item) {
+  do {
+    $perg = 'Nome do usuario novo, como vai aparecer para entrar no Windows'
+    $n = "$(if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg })".Trim()
+    if (-not $n) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+    $x = Test-TTNomeUsuario $n; if ($x) { Write-TT "$(ConvertTo-TTFrase $x). Digite outro nome." aviso }
+  } while ($x)
+  $s = Read-TTNovaSenha "$env:COMPUTERNAME\$n"
+  if (-not $s) { Write-TT 'Cancelado: sem senha a conta nao e criada.' dim; return $false }
+  $adm = Read-TTSimNao "Tornar $env:COMPUTERNAME\$n administrador? Nao = usuario comum"
+  $Item.Nome = "Criar $env:COMPUTERNAME\$n ($(if ($adm) { 'administrador' } else { 'usuario comum' }))"; $Item.Risco = $adm
+  $Item.Dados = @{ Nome = $n; Senha = $s; Admin = $adm }; $true
+}
+function Read-TTItemSenha($Item) {
+  $adm = @(Get-TTSidsAdmins)
+  $loc = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object SID -notmatch '-50[1-4]$' | Sort-Object @{ e = { $adm -notcontains $_.SID } }, Disabled, Name)
+  $lista = @(for ($i = 0; $i -lt $loc.Count; $i++) { @{ Id = $i + 1; Nome = $loc[$i].Name; Estado = $(if ($adm -contains $loc[$i].SID) { 'admin' } else { 'comum' }); Detalhe = $(if ($loc[$i].Disabled) { 'conta local desativada' } else { "conta local $($loc[$i].FullName)".Trim() }) } })
+  if ($script:TT_Janela) { $n = Read-TTUma 'Trocar a senha de qual conta?' $lista -Literal }
+  else {
+    foreach ($l in $lista) { Write-TTSeg ("   {0,2}  " -f $l.Id) destaque -SemQuebra; Write-TTSeg ("{0,-22}{1,-8}" -f $l.Nome, $l.Estado) texto -SemQuebra; Write-TTSeg $l.Detalhe dim }
+    $n = Read-TT 'Numero da conta (Enter = cancelar)'
+  }
+  if ("$n" -notmatch '^\d{1,4}$' -or [int]$n -lt 1 -or [int]$n -gt $loc.Count) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  $u = $loc[[int]$n - 1]
+  if ("$((Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PrincipalSource)" -eq 'MicrosoftAccount') { Write-TT "$env:COMPUTERNAME\$($u.Name) entra com uma conta Microsoft pessoal: a senha se troca em account.microsoft.com." erro; return $false }
+  Write-TT 'Trocando por aqui, a pessoa perde as senhas salvas no navegador e os arquivos criptografados. Se ela lembra a senha atual, prefira Ctrl+Alt+Del.' aviso
+  $s = Read-TTNovaSenha "$env:COMPUTERNAME\$($u.Name)"
+  if (-not $s) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  if ($u.Disabled) { Write-TT 'A conta esta desativada, e trocar a senha nao ativa.' aviso }
+  $Item.Nome = "Trocar a senha de $env:COMPUTERNAME\$($u.Name)"; $Item.Dados = @{ Nome = $u.Name; Senha = $s }; $true
+}
+# Administrador digitado sai; outra conta entra.
+function Read-TTItemOutra($Item, [array]$Todas, [string[]]$Ligacao) {
+  $perg = "Conta: $($Item.Aceita)"
+  $c = "$(if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg })".Trim()
+  if (-not $c) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  $entra = $Ligacao -contains 'Entra ID'; $guid = $c -match $TT_Guid
+  $sid = if ($entra -or -not $guid) { Get-TTSidConta $c }
+  if (-not $sid) {
+    Write-TT "Conta nao encontrada: '$c'. $(
+      if ($entra -and $c -match '@') { 'Confira o e-mail. Se a pessoa nunca entrou neste PC, ela precisa entrar uma vez; ou digite o ID de objeto dela (portal do Entra, em Usuarios).' }
+      elseif (-not $Ligacao -and ($guid -or $c -match '@')) { 'Esta maquina nao esta ligada ao Entra ID nem a um dominio: aqui so vale conta local.' }
+      elseif ($guid) { 'O ID de objeto so vale em maquina ligada ao Entra ID.' }
+      else { 'A conta do dominio precisa da rede da empresa.' })" erro
+    return $false
+  }
+  $nome = Get-TTNomeSid $sid; if (-not $nome) { $nome = "conta do Entra ID $c" } elseif ($c -match '@') { $nome = "$nome ($c)" }
+  # Todos, Usuarios do Dominio, Convidado...: tornariam qualquer um administrador
+  if ($sid -notmatch '^S-1-(5-21|12-1)-' -or $sid -match '^S-1-5-21-.*-5(0[1-4]|1[3-5])$') { Write-TT "$nome nao serve: digite a conta de uma pessoa ou um grupo da equipe de TI." erro; return $false }
+  $ja = $Todas | Where-Object { $_.Ativo -and $_.Sid -eq $sid } | Select-Object -First 1
+  if ($ja.Fixo) { Write-TT "$nome e do Windows ou da empresa: nao muda por aqui." erro; return $false }
+  $Item.Sid = $sid; $Item.Nome = $nome; $Item.Ativo = [bool]$ja; $Item.Risco = [bool]$ja.Risco; $true
+}
+function Invoke-TTUsuarios {
+  Write-TT 'Usuarios da maquina' titulo
+  $lig = @(Get-TTLigacao); $todas = @(Get-TTContasAdmins)
+  Write-TTValor 'Ligada a' $(if ($lig) { $lig -join ' e ' } else { 'nada (so contas locais)' })
   $fixos = @($todas | Where-Object Fixo | ForEach-Object { "$($_.Nome) ($($_.Detalhe))" } | Select-Object -Unique)
   if ($fixos) { Write-TTValor 'Nao mudam por aqui' ($fixos -join ', ') }
-  Write-TT 'Escolher um administrador tira; escolher outra conta torna administrador.' dim   # aqui em cima: na janela, a dica da lista fica no fim da rolagem
-  $itens = @($todas | Where-Object { -not $_.Fixo } | Sort-Object @{ e = { -not $_.Ativo } }, Nome) + [pscustomobject]@{ Nome = 'Outra conta'; Sid = ''; Ativo = $false; Digitar = $true
-    Grupo = 'Fora da lista'; Detalhe = 'digitar: usuario local, DOMINIO\usuario ou e-mail do Microsoft 365'; Acao = { param($a) Set-TTAdmin $a.Sid $true } }
+  Write-TT 'Nas contas da lista: marcar um administrador tira; marcar outra conta torna administrador.' dim   # aqui em cima: na janela, a dica da lista fica no fim da rolagem
+  $aceita = @(if ($lig -contains 'Entra ID') { 'e-mail do Microsoft 365' }; if ($lig -like 'dominio*') { 'DOMINIO\usuario' }; 'usuario local') -join ' ou '
+  $itens = @(
+    [pscustomobject]@{ Nome = 'Criar usuario local'; Detalhe = 'pergunta o nome, a senha e se vai ser administrador'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null
+      Pergunta = { param($a) Read-TTItemCriar $a }; Acao = { param($a) New-TTUsuarioLocal $a.Dados.Nome $a.Dados.Senha $a.Dados.Admin } }
+    [pscustomobject]@{ Nome = 'Trocar a senha de uma conta local'; Detalhe = 'administrador ou nao; nao pede a senha antiga'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null
+      Pergunta = { param($a) Read-TTItemSenha $a }; Acao = { param($a) Set-TTSenhaLocal $a.Dados.Nome $a.Dados.Senha } }
+    [pscustomobject]@{ Nome = 'Outra conta, por nome ou e-mail'; Detalhe = "adiciona ou tira dos administradores: $aceita$(if (-not $lig) { ' (e-mail so com a maquina no Entra ID)' })"; Aceita = $aceita; Grupo = 'Contas'; Sid = ''; Ativo = $false; Risco = $false
+      Pergunta = { param($a) Read-TTItemOutra $a $todas $lig }; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
+    $todas | Where-Object { -not $_.Fixo } | Sort-Object @{ e = { -not $_.Ativo } }, Nome
+  )
   $sel = @(Read-TTEscolha $itens 'Administrador instala programas e muda o Windows: deixe so quem precisa.')
-  foreach ($a in @($sel | Where-Object Digitar)) {
-    $perg = 'Conta: usuario local, DOMINIO\usuario ou e-mail do Microsoft 365'
-    $c = if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg }
-    if (-not "$c".Trim()) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
-    $a.Sid = Get-TTSidConta $c
-    if (-not $a.Sid) { Write-TT "Conta nao encontrada: '$c'. A do dominio precisa da rede da empresa; a do Microsoft 365, de uma maquina ligada ao Entra ID." erro; return }
-    $a.Nome = Get-TTNomeSid $a.Sid
-    # Todos, Usuarios do Dominio, Convidado...: tornariam qualquer um administrador
-    if ($a.Sid -notmatch '^S-1-(5-21|12-1)-' -or $a.Sid -match '^S-1-5-21-.*-5(0[1-4]|1[3-5])$') { Write-TT "$($a.Nome) nao serve: digite a conta de uma pessoa ou um grupo da equipe de TI." erro; return }
-    if ($todas | Where-Object { $_.Ativo -and $_.Sid -eq $a.Sid }) { Write-TT "$($a.Nome) ja faz parte dos administradores." ok; return }
+  foreach ($a in @($sel | Where-Object Pergunta)) {
+    if (-not (& $a.Pergunta $a)) { return }
+    if ($a.Sid -and @($sel | Where-Object Sid -eq $a.Sid).Count -gt 1) { Write-TT "$($a.Nome) ja esta marcada na lista: use um dos dois. Nada foi alterado." aviso; return }
   }
   # Quem entra vai primeiro: da para trocar o unico administrador de uma vez
-  if (Invoke-TTItens @($sel | Sort-Object { [bool]$_.Ativo }) 'Administradores' 'tornar administrador', 'tirar de administrador') { Write-TT 'Vale quando a pessoa sair do Windows e entrar de novo.' aviso }
+  if ((Invoke-TTItens @($sel | Sort-Object { [bool]$_.Ativo }) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and ($sel | Where-Object { $null -ne $_.Ativo })) {
+    Write-TT 'Ser ou deixar de ser administrador vale quando a pessoa sair do Windows e entrar de novo.' aviso }
 }
 
 function Show-TTDadosChamado {
@@ -3171,7 +3273,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
     @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
-    @{ Tecla = 'U'; Texto = 'Usuarios administradores da maquina (tornar ou tirar)'; Acao = { Invoke-TTAdmins } }
+    @{ Tecla = 'U'; Texto = 'Usuarios da maquina: criar, trocar senha, tornar ou tirar administrador'; Acao = { Invoke-TTUsuarios } }
     @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, AIDA64, IP Scanner, Autoruns...)'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
@@ -3218,7 +3320,7 @@ function Show-TTMenu([array]$Itens) {
 $TT_Acentos = @{}
 foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
-  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|ligado|gravando|logado|registrado|instalado|usando|lenta)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|desativada|ligada|ligado|gravando|logado|registrado|instalado|usando|lenta)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
     param($m)
     $n = $TT_Acentos[$m.Value.ToLower()]
