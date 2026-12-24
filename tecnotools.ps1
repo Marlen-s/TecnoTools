@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.10.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.11.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -3082,14 +3082,15 @@ function Get-TTContasAdmins {
       Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
   }
 }
-function Set-TTAdmin([string]$Sid, [bool]$Admin) {
-  if (-not $Admin) {
-    # Tem de sobrar alguem que consiga entrar: conta desativada ou apagada nao conta
-    $des = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True AND Disabled=True' | ForEach-Object { $_.SID })
-    if (-not @(Get-TTSidsAdmins | Where-Object { $_ -ne $Sid -and $_ -notin $des -and ($_ -like 'S-1-12-1-*' -or (Get-TTNomeSid $_)) })) {
-      throw 'a maquina ficaria sem administrador ativo; torne outra conta administradora antes'
-    }
+# Tirando esta conta, tem de sobrar alguem que consiga entrar: conta desativada ou apagada nao conta
+function Assert-TTSobraAdmin([string]$Sid) {
+  $des = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True AND Disabled=True' | ForEach-Object { $_.SID })
+  if (-not @(Get-TTSidsAdmins | Where-Object { $_ -ne $Sid -and $_ -notin $des -and ($_ -like 'S-1-12-1-*' -or (Get-TTNomeSid $_)) })) {
+    throw 'a maquina ficaria sem administrador ativo; torne outra conta administradora antes'
   }
+}
+function Set-TTAdmin([string]$Sid, [bool]$Admin) {
+  if (-not $Admin) { Assert-TTSobraAdmin $Sid }
   try { [void](Get-TTGrupoAdmins).Invoke($(if ($Admin) { 'Add' } else { 'Remove' }), "WinNT://$Sid") } catch { throw $_.Exception.GetBaseException().Message }
   if ((@(Get-TTSidsAdmins) -contains $Sid) -ne $Admin) { throw 'o Windows nao gravou a mudanca' }
 }
@@ -3133,7 +3134,29 @@ function New-TTUsuarioLocal([string]$Nome, [securestring]$Senha, [bool]$Admin) {
 function Set-TTSenhaLocal([string]$Nome, [securestring]$Senha) {
   try { [void](Get-TTUsuarioAdsi $Nome).SetPassword((ConvertFrom-TTSegredo $Senha)) } catch { throw $_.Exception.GetBaseException().Message }
 }
-# As tres perguntas abaixo acertam o item antes de confirmar. Devolvem $true para seguir.
+function Set-TTContaAtiva([string]$Nome, [string]$Sid, [bool]$Ativa) {
+  if (-not $Ativa) { Assert-TTSobraAdmin $Sid }
+  try {
+    $u = Get-TTUsuarioAdsi $Nome; $f = $u.Get('UserFlags')
+    [void]$u.Put('UserFlags', $(if ($Ativa) { $f -band -bnot 2 } else { $f -bor 2 })); [void]$u.SetInfo()   # 2 = conta desativada
+  } catch { throw $_.Exception.GetBaseException().Message }
+  if ([bool]((Get-TTUsuarioAdsi $Nome).Get('UserFlags') -band 2) -eq $Ativa) { throw 'o Windows nao gravou a mudanca' }
+}
+function Remove-TTUsuarioAdsi([string]$Nome) { [void]([ADSI]"WinNT://$env:COMPUTERNAME,computer").Delete('user', $Nome) }
+function Remove-TTContaLocal([string]$Nome, [string]$Sid, [bool]$Arquivos) {
+  Assert-TTSobraAdmin $Sid
+  $perfil = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" -ErrorAction SilentlyContinue
+  if ($perfil.Loaded) { throw 'a conta esta em uso: a pessoa precisa sair do Windows (ou reinicie o computador)' }
+  # A conta sai antes dos arquivos: se o Windows recusar, nada se perdeu
+  try { Remove-TTUsuarioAdsi $Nome } catch { throw $_.Exception.GetBaseException().Message }
+  if (@(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | ForEach-Object { $_.SID }) -contains $Sid) { throw 'o Windows nao excluiu a conta' }
+  if (-not $perfil) { return }
+  if (-not $Arquivos) { Write-TT "Os arquivos continuam em $($perfil.LocalPath)" dim; return }
+  Write-TTEspera 'Apagando os arquivos da conta...'
+  $erro = ''; try { $perfil | Remove-CimInstance -ErrorAction Stop } catch { $erro = ": $($_.Exception.Message.Trim())" }
+  if ($erro -or (Test-Path -LiteralPath $perfil.LocalPath)) { throw "a conta foi excluida, mas sobrou arquivo em $($perfil.LocalPath)$erro" }
+}
+# As perguntas abaixo acertam o item antes de confirmar. Devolvem $true para seguir.
 function Read-TTItemCriar($Item) {
   do {
     $perg = 'Nome do usuario novo, como vai aparecer para entrar no Windows'
@@ -3147,23 +3170,53 @@ function Read-TTItemCriar($Item) {
   $Item.Nome = "Criar $env:COMPUTERNAME\$n ($(if ($adm) { 'administrador' } else { 'usuario comum' }))"; $Item.Risco = $adm
   $Item.Dados = @{ Nome = $n; Senha = $s; Admin = $adm }; $true
 }
-function Read-TTItemSenha($Item) {
-  $adm = @(Get-TTSidsAdmins)
-  $loc = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object SID -notmatch '-50[1-4]$' | Sort-Object @{ e = { $adm -notcontains $_.SID } }, Disabled, Name)
-  $lista = @(for ($i = 0; $i -lt $loc.Count; $i++) { @{ Id = $i + 1; Nome = $loc[$i].Name; Estado = $(if ($adm -contains $loc[$i].SID) { 'admin' } else { 'comum' }); Detalhe = $(if ($loc[$i].Disabled) { 'conta local desativada' } else { "conta local $($loc[$i].FullName)".Trim() }) } })
-  if ($script:TT_Janela) { $n = Read-TTUma 'Trocar a senha de qual conta?' $lista -Literal }
+# Escolhe uma conta local (administradores primeiro). Nada = cancelou.
+function Read-TTContaLocal([string]$Pergunta, [switch]$SemInterna) {
+  $adm = @(Get-TTSidsAdmins); $logado = @(Get-TTSidsLogados); $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $loc = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object { $_.SID -notmatch '-50[1-4]$' -and -not ($SemInterna -and $_.SID -like '*-500') } | Sort-Object @{ e = { $adm -notcontains $_.SID } }, Disabled, Name)
+  $lista = @(for ($i = 0; $i -lt $loc.Count; $i++) {
+    $u = $loc[$i]; $de = @($(if ($u.Disabled) { 'conta local desativada' } else { "conta local $($u.FullName)".Trim() }); if ($logado -contains $u.SID) { 'logado agora' }; if ($u.SID -eq $eu) { 'abriu o TecnoTools' })
+    @{ Id = $i + 1; Nome = $u.Name; Estado = $(if ($adm -contains $u.SID) { 'admin' } else { 'comum' }); Detalhe = $de -join '; ' } })
+  if (-not $lista) { Write-TT 'Nenhuma conta local para escolher.' aviso; return }
+  if ($script:TT_Janela) { $n = Read-TTUma $Pergunta $lista -Literal }
   else {
+    Write-TTSeg "  $Pergunta" texto
     foreach ($l in $lista) { Write-TTSeg ("   {0,2}  " -f $l.Id) destaque -SemQuebra; Write-TTSeg ("{0,-22}{1,-8}" -f $l.Nome, $l.Estado) texto -SemQuebra; Write-TTSeg $l.Detalhe dim }
     $n = Read-TT 'Numero da conta (Enter = cancelar)'
   }
-  if ("$n" -notmatch '^\d{1,4}$' -or [int]$n -lt 1 -or [int]$n -gt $loc.Count) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
-  $u = $loc[[int]$n - 1]
+  if ("$n" -notmatch '^\d{1,4}$' -or [int]$n -lt 1 -or [int]$n -gt $loc.Count) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
+  $loc[[int]$n - 1]
+}
+function Read-TTItemSenha($Item) {
+  $u = Read-TTContaLocal 'Trocar a senha de qual conta?'; if (-not $u) { return $false }
   if ("$((Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PrincipalSource)" -eq 'MicrosoftAccount') { Write-TT "$env:COMPUTERNAME\$($u.Name) entra com uma conta Microsoft pessoal: a senha se troca em account.microsoft.com." erro; return $false }
   Write-TT 'Trocando por aqui, a pessoa perde as senhas salvas no navegador e os arquivos criptografados. Se ela lembra a senha atual, prefira Ctrl+Alt+Del.' aviso
   $s = Read-TTNovaSenha "$env:COMPUTERNAME\$($u.Name)"
   if (-not $s) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   if ($u.Disabled) { Write-TT 'A conta esta desativada, e trocar a senha nao ativa.' aviso }
   $Item.Nome = "Trocar a senha de $env:COMPUTERNAME\$($u.Name)"; $Item.Dados = @{ Nome = $u.Name; Senha = $s }; $true
+}
+function Read-TTItemAtivar($Item) {
+  $u = Read-TTContaLocal 'Desativar ou reativar qual conta?'; if (-not $u) { return $false }
+  $quem = "$env:COMPUTERNAME\$($u.Name)"
+  if ($u.Disabled) {
+    # A conta interna Administrador vem sem senha: ativada assim, qualquer um entraria
+    if (-not (Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PasswordLastSet) { Write-TT "$quem nunca teve senha: use primeiro 'Trocar a senha de uma conta local'. Nada foi alterado." erro; return $false }
+  } elseif ($u.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-TT "$quem abriu o TecnoTools: entre com outra conta para desativar esta." erro; return $false }
+  elseif (@(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso agora: a pessoa segue trabalhando e so nao entra de novo." aviso }
+  $Item.Nome = "$(if ($u.Disabled) { 'Reativar' } else { 'Desativar' }) $quem"; $Item.Risco = -not $u.Disabled
+  $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Ativa = [bool]$u.Disabled }; $true
+}
+function Read-TTItemExcluir($Item) {
+  $u = Read-TTContaLocal 'Excluir qual conta?' -SemInterna; if (-not $u) { return $false }
+  $quem = "$env:COMPUTERNAME\$($u.Name)"; $perfil = Get-CimInstance Win32_UserProfile -Filter "SID='$($u.SID)'" -ErrorAction SilentlyContinue
+  if ($u.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-TT "$quem abriu o TecnoTools: entre com outra conta para excluir esta." erro; return $false }
+  if ($perfil.Loaded -or @(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso: a pessoa precisa sair do Windows (ou reinicie o computador). Nada foi alterado." erro; return $false }
+  Write-TT 'Excluir nao tem volta: outra conta com o mesmo nome nao recupera os acessos. Para so bloquear a entrada, use "Desativar".' aviso
+  $pasta = $perfil.LocalPath
+  $apaga = $pasta -and (Read-TTSimNao "Apagar tambem os arquivos em $pasta (Documentos, Area de Trabalho, Downloads...)? Nao = a pasta fica")
+  $Item.Nome = "Excluir $quem$(if ($apaga) { " e APAGAR $pasta" } elseif ($pasta) { " e manter $pasta" })"
+  $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Arquivos = [bool]$apaga }; $true
 }
 # Administrador digitado sai; outra conta entra.
 function Read-TTItemOutra($Item, [array]$Todas, [string[]]$Ligacao) {
@@ -3202,6 +3255,10 @@ function Invoke-TTUsuarios {
       Pergunta = { param($a) Read-TTItemSenha $a }; Acao = { param($a) Set-TTSenhaLocal $a.Dados.Nome $a.Dados.Senha } }
     [pscustomobject]@{ Nome = 'Outra conta, por nome ou e-mail'; Detalhe = "adiciona ou tira dos administradores: $aceita$(if (-not $lig) { ' (e-mail so com a maquina no Entra ID)' })"; Aceita = $aceita; Grupo = 'Contas'; Sid = ''; Ativo = $false; Risco = $false
       Pergunta = { param($a) Read-TTItemOutra $a $todas $lig }; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
+    [pscustomobject]@{ Nome = 'Desativar ou reativar uma conta local'; Detalhe = 'bloqueia a entrada sem apagar nada'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null; Fim = $true
+      Pergunta = { param($a) Read-TTItemAtivar $a }; Acao = { param($a) Set-TTContaAtiva $a.Dados.Nome $a.Dados.Sid $a.Dados.Ativa } }
+    [pscustomobject]@{ Nome = 'Excluir uma conta local'; Detalhe = 'nao tem volta, por isso vai sozinho; pergunta se apaga tambem os arquivos'; Grupo = 'Contas'; Ativo = $null; Risco = $true; Dados = $null; Exclui = '*'
+      Pergunta = { param($a) Read-TTItemExcluir $a }; Acao = { param($a) Remove-TTContaLocal $a.Dados.Nome $a.Dados.Sid $a.Dados.Arquivos } }
     $todas | Where-Object { -not $_.Fixo } | Sort-Object @{ e = { -not $_.Ativo } }, Nome
   )
   $sel = @(Read-TTEscolha $itens 'Administrador instala programas e muda o Windows: deixe so quem precisa.')
@@ -3209,8 +3266,8 @@ function Invoke-TTUsuarios {
     if (-not (& $a.Pergunta $a)) { return }
     if ($a.Sid -and @($sel | Where-Object Sid -eq $a.Sid).Count -gt 1) { Write-TT "$($a.Nome) ja esta marcada na lista: use um dos dois. Nada foi alterado." aviso; return }
   }
-  # Quem entra vai primeiro: da para trocar o unico administrador de uma vez
-  if ((Invoke-TTItens @($sel | Sort-Object { [bool]$_.Ativo }) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and ($sel | Where-Object { $null -ne $_.Ativo })) {
+  # Quem entra vai primeiro, quem sai ou e desativado vai por ultimo: da para trocar o unico administrador de uma vez
+  if ((Invoke-TTItens @($sel | Sort-Object { if ($_.Fim) { 2 } else { [int][bool]$_.Ativo } }) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and ($sel | Where-Object { $null -ne $_.Ativo })) {
     Write-TT 'Ser ou deixar de ser administrador vale quando a pessoa sair do Windows e entrar de novo.' aviso }
 }
 
@@ -3273,7 +3330,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
     @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
-    @{ Tecla = 'U'; Texto = 'Usuarios da maquina: criar, trocar senha, tornar ou tirar administrador'; Acao = { Invoke-TTUsuarios } }
+    @{ Tecla = 'U'; Texto = 'Usuarios da maquina: criar, senha, desativar, excluir, administradores'; Acao = { Invoke-TTUsuarios } }
     @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, AIDA64, IP Scanner, Autoruns...)'; Acao = { Invoke-TTFerramentas } }
     @{ Secao = "BIOS ($($m.Marca))" }
     @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }

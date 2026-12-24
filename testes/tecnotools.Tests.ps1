@@ -574,6 +574,63 @@ Describe 'Usuarios da maquina (opcao U)' {
             $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'account.microsoft.com'
         }
     }
+    Context 'desativar, reativar e excluir' {
+        # Contas de mentira em $script:contas: nome -> SID, desativada, ja teve senha
+        Mock Get-CimInstance { foreach ($n in @($script:contas.Keys)) { $c = $script:contas[$n]; if ($Filter -notlike '*Disabled*' -or $c.Des) { [pscustomobject]@{ SID = $c.Sid; Name = $n; Disabled = $c.Des } } } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
+        Mock Get-CimInstance { if ($Filter -match "SID='(.+)'" -and $matches[1] -in "$m-1001", "$m-1002") { New-CimInstance -ClientOnly -Namespace root/cimv2 -ClassName Win32_UserProfile -Property @{ SID = $matches[1]; LocalPath = "TestDrive:\$($matches[1])"; Loaded = $script:aberto } } } -ParameterFilter { $ClassName -eq 'Win32_UserProfile' }
+        Mock Remove-CimInstance { $script:fez += 'apaga pasta' }
+        Mock Remove-TTUsuarioAdsi { if ($script:recusa) { throw 'Acesso negado.' }; $script:fez += "exclui $Nome"; $script:contas.Remove($Nome) }
+        Mock Get-TTUsuarioAdsi { $script:alvo = $script:contas[$Nome]; New-Object psobject | Add-Member ScriptMethod Get { if ($script:alvo.Des) { 0x223 } else { 0x221 } } -PassThru | Add-Member ScriptMethod SetInfo { } -PassThru |
+            Add-Member ScriptMethod Put { param($k, $v) $script:fez += "$k 0x{0:x}" -f $v; if (-not $script:recusa) { $script:alvo.Des = [bool]($v -band 2) } } -PassThru }
+        Mock Get-LocalUser { [pscustomobject]@{ PasswordLastSet = $(if ("$SID" -notlike '*-500') { Get-Date }) } }
+        Mock Get-TTSidsLogados { $script:on }
+        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
+        Mock Read-TTSimNao { $script:msg += $Pergunta; if ($Pergunta -like 'Apagar*') { $script:apaga } else { $script:sim } }
+        Mock Read-TT { $r, $script:resp = $script:resp; $r }
+        BeforeEach { $script:sim = $true; $script:apaga = $false; $script:aberto = $false; $script:on = @(); $script:adm = @("$m-500", "$m-1001", $eu)
+            $script:contas = [ordered]@{ Administrador = @{ Sid = "$m-500"; Des = $true }; ana = @{ Sid = "$m-1001"; Des = $false }; bruno = @{ Sid = "$m-1002"; Des = $false }; velho = @{ Sid = "$m-1003"; Des = $true } } }
+        $desat = 'Desativar ou reativar uma conta local'; $excl = 'Excluir uma conta local'
+        # ordem da lista: ana (admin), Administrador (admin desativado), bruno, velho
+
+        It 'desativa e reativa; Administrador interno sem senha nao e ativado' {
+            $script:quero = $desat; $script:resp = @('3'); Invoke-TTUsuarios; $script:contas.bruno.Des | Should Be $true; $script:fez -join '; ' | Should Be 'UserFlags 0x223'
+            $script:fez = @(); $script:resp = @('4'); Invoke-TTUsuarios; $script:contas.velho.Des | Should Be $false; $script:fez -join '; ' | Should Be 'UserFlags 0x221'
+            $script:fez = @(); $script:resp = @('2'); Invoke-TTUsuarios; $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'nunca teve senha'
+        }
+        It 'nao desativa nem exclui o ultimo administrador ativo' {
+            $script:adm = @("$m-500", "$m-1001"); $script:resp = '1', '1'
+            foreach ($q in $desat, $excl) { $script:quero = $q; $script:msg = @(); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'falhou: a maquina ficaria sem administrador ativo' }
+            $script:fez.Count | Should Be 0
+        }
+        It 'troca de administrador de uma vez: o novo entra antes de o antigo ser desativado' {
+            $script:adm = @("$m-500", "$m-1001"); $script:quero = $desat, 'PC\bruno'; $script:resp = @('1'); Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be "Add $m-1002; UserFlags 0x223"
+        }
+        It 'excluir: vai sozinho, a conta interna nao aparece, e os arquivos so saem com o Sim' {
+            $script:quero = $excl; $script:resp = @('2'); Invoke-TTUsuarios   # sem o Administrador, o 2 e o bruno
+            $script:fez -join '; ' | Should Be 'exclui bruno'; $script:msg -join ' ' | Should Match 'e manter TestDrive.*Os arquivos continuam em'
+            @($script:itens | Where-Object { $_.Nome -ne $excl -and -not (Test-TTConflito ($script:itens | Where-Object Nome -eq $excl) $_) }).Count | Should Be 0
+            $script:fez = @(); $script:msg = @(); $script:apaga = $true; $script:resp = @('1'); Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be 'exclui ana; apaga pasta'; $script:msg -join ' ' | Should Match 'e APAGAR TestDrive'
+        }
+        It 'excluir: sem a confirmacao, com a conta em uso ou com recusa do Windows, nenhum arquivo e apagado' {
+            $script:quero = $excl; $script:apaga = $true
+            $script:sim = $false; $script:resp = @('2'); Invoke-TTUsuarios
+            $script:sim = $true; $script:aberto = $true; $script:resp = @('2'); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'em uso'
+            $script:aberto = $false; $script:on = "$m-1002"; $script:resp = @('2'); Invoke-TTUsuarios
+            $script:on = @(); $script:recusa = $true; $script:resp = @('2'); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'falhou: Acesso negado'
+            $script:fez.Count | Should Be 0
+        }
+        It 'pasta que nao sai inteira aparece como falha' {
+            [void](New-Item "TestDrive:\$m-1002" -ItemType Directory); $script:quero = $excl; $script:apaga = $true; $script:resp = @('2'); Invoke-TTUsuarios
+            $script:msg -join ' ' | Should Match 'falhou: a conta foi excluida, mas sobrou arquivo'; $script:fez[-1] | Should Be 'apaga pasta'
+        }
+        It 'a conta que abriu o TecnoTools nao se desativa nem se exclui' {
+            $script:contas = [ordered]@{ eu = @{ Sid = $eu; Des = $false }; ana = @{ Sid = "$m-1001"; Des = $false } }; $script:resp = '2', '2'
+            foreach ($q in $desat, $excl) { $script:quero = $q; $script:msg = @(); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'eu abriu o TecnoTools' }
+            $script:fez.Count | Should Be 0
+        }
+    }
 }
 Describe 'Usuarios da maquina: leitura de verdade' {
     It 'acha o grupo pelo SID, em qualquer idioma, e as contas digitadas' {
