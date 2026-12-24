@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.12.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.13.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1405,6 +1405,7 @@ function Get-TTCatalogoApps {
     @{ C = 'nunca'; P = 'Waves|MaxxAudio|Dolby|Realtek|Dell Audio|SmartByte'; M = 'audio ou rede' }
     @{ C = 'nunca'; P = 'Lenovo ?(Hotkeys|Pen|Power Management|PM Device|Intelligent Thermal|Utility|Fn)|LenovoUtility|LenovoHotkeys|ThinkPad'; M = 'teclas, caneta ou energia da Lenovo' }
     @{ C = 'nunca'; P = 'Driver(?! ?(Booster|Easy|Pack|Updater|Genius))|Firmware|BIOS|Chipset|Thunderbolt|Synaptics|\bELAN|Intel(?!li|bras)'; M = 'driver ou firmware' }
+    @{ C = 'nunca'; P = '^Microsoft Edge (WebView2|Update)'; M = 'usado pelo Teams, pelo Outlook e por outros programas' }
     @{ C = 'remover'; P = 'SupportAssist'; M = 'suporte Dell para consumidor; pesado, roda em segundo plano' }
     @{ C = 'remover'; P = 'Dell ?Optimizer|Dell Core Services|Dell ?TechHub'; M = 'otimizador Dell; o TecnoTools faz os ajustes' }
     @{ C = 'remover'; P = 'Dell ?Digital ?Delivery|Dell ?Customer ?Connect|PartnerPromo|My ?Dell|Dell ?Mobile ?Connect'; M = 'propaganda e cadastro da Dell' }
@@ -1418,6 +1419,7 @@ function Get-TTCatalogoApps {
     @{ C = 'opcional'; P = '^Microsoft\.OutlookForWindows$'; M = 'Outlook novo; o classico do Office continua' }
     @{ C = 'opcional'; P = '^Microsoft\.(Todos|PowerAutomateDesktop)$'; M = 'To Do / Power Automate: remova se o cliente nao usa' }
     @{ C = 'opcional'; P = '^Microsoft\.MicrosoftOfficeHub$|^aimgr$'; M = 'app "Copilot" do M365 e gerenciador de IA local do M365' }
+    @{ C = 'opcional'; P = '^Microsoft Edge$'; M = 'navegador do Windows; fecha se estiver aberto, e volta pela opcao L' }
     @{ C = 'atualizador'; P = 'Dell Command \| Update|Dell ?Update|DellCommandUpdate'; M = 'atualiza drivers e BIOS da Dell' }
     @{ C = 'atualizador'; P = 'Lenovo System Update|Commercial Vantage|LenovoSettingsforEnterprise|Lenovo ?Vantage|LenovoCompanion'; M = 'atualiza drivers e BIOS da Lenovo' }
   )
@@ -1465,8 +1467,8 @@ function Get-TTAppsFabrica([switch]$Todos) {
   }
   try { $prov = @(Get-TTProvisionados) } catch {}
   # Componentes do sistema, frameworks e pacotes de idioma nunca entram na lista geral. A Microsoft Store tambem nao:
-  # o Windows deixa remover, mas sem ela os outros apps nao voltam.
-  $sistema = @('Microsoft.WindowsStore', 'Microsoft.StorePurchaseApp') + @($appx | Where-Object { $_.IsFramework -or $_.IsResourcePackage -or $_.NonRemovable -or "$($_.SignatureKind)" -eq 'System' } | ForEach-Object Name)
+  # o Windows deixa remover, mas sem ela os outros apps nao voltam. O pacote do Edge sai junto com o programa.
+  $sistema = @('Microsoft.WindowsStore', 'Microsoft.StorePurchaseApp', 'Microsoft.MicrosoftEdge.Stable') + @($appx | Where-Object { $_.IsFramework -or $_.IsResourcePackage -or $_.NonRemovable -or "$($_.SignatureKind)" -eq 'System' } | ForEach-Object Name)
   $nomes = @($appx.Name) + @($prov.DisplayName) | Where-Object { $_ } | Select-Object -Unique
   foreach ($n in $nomes) {
     $r = Get-TTRegraApp $n
@@ -1494,13 +1496,19 @@ function Get-TTComandoRemocao($App) {
   $u = "$($App.Desinstalar)"
   if (-not $u) { return $null }
   if ($u -match 'msiexec' -and $u -match '(\{[0-9A-Fa-f\-]{36}\})') { return @('msiexec.exe', "/x $($Matches[1]) /qn /norestart") }
-  Split-TTComando $u
+  $c = Split-TTComando $u
+  if ($App.Nome -eq 'Microsoft Edge' -and $c[1] -notmatch '--force-uninstall') { $c[1] = "$($c[1]) --force-uninstall".Trim() }
+  $c
 }
 # Mostra o que vai rodar como administrador, para o tecnico conferir antes de confirmar.
 function Show-TTComandoRemocao($App) {
   if ($App.Tipo -ne 'Programa') { return }
   $cmd = Get-TTComandoRemocao $App
   if ($cmd) { Write-TTSeg ("       executa: {0} {1}" -f $cmd[0], $cmd[1]) $(if ($App.Usuario) { 'aviso' } else { 'dim' }) }
+  if ($App.Nome -eq 'Microsoft Edge') {
+    Write-TT 'O Edge aberto fecha na hora: salve antes. PDF que abria nele vai pedir outro programa.' aviso
+    Write-TT 'Favoritos e senhas ficam no perfil. Uma atualizacao do Windows pode trazer o Edge de volta.' dim
+  }
 }
 
 # Roda o desinstalador, espera ele e tudo o que ele abrir (muitos se copiam para a TEMP e o primeiro processo sai na hora)
@@ -1538,6 +1546,30 @@ function Remove-TTAppx([string[]]$Pacotes, [string[]]$Provisionados) {
   }
   $ok
 }
+# Fora da Europa, o desinstalador do Edge so funciona (senao, codigo 93) quando acha o programa do Edge antigo: basta um
+# arquivo vazio no lugar dele, que sai no fim. O WebView2 e outro programa e fica. Sem outro navegador, nao remove.
+$TT_EdgeAntigo = "$env:SystemRoot\SystemApps\Microsoft.MicrosoftEdge_8wekyb3d8bbwe"
+function Test-TTOutroNavegador {
+  [bool]@(Get-ChildItem 'HKLM:\SOFTWARE\Clients\StartMenuInternet', "$(Get-TTRaizUsuario)\Software\Clients\StartMenuInternet" -ErrorAction SilentlyContinue | Where-Object PSChildName -notmatch '^(Microsoft Edge|IEXPLORE)')
+}
+function Remove-TTEdge($App) {
+  if (-not (Test-TTOutroNavegador)) { Write-TT 'O Edge e o unico navegador desta maquina. Instale outro antes (o Chrome esta na opcao L).' aviso; return $false }
+  $cmd = Get-TTComandoRemocao $App; $arq = "$TT_EdgeAntigo\MicrosoftEdge.exe"
+  $pasta = Test-Path -LiteralPath $TT_EdgeAntigo; $tinha = Test-Path -LiteralPath $arq
+  try {
+    if (-not $pasta) { [void](New-Item $TT_EdgeAntigo -ItemType Directory -ErrorAction Stop) }
+    if (-not $tinha) { [void](New-Item $arq -ItemType File -ErrorAction Stop) }
+    $cod = Start-TTDesinstalador $cmd[0] $cmd[1] $App.Chave
+    for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $App.Chave); $i++) { Start-Sleep -Seconds 1 }
+  } catch { Write-TT "Falha ao remover o Edge: $($_.Exception.Message)" erro }
+  finally {
+    if (-not $tinha) { Remove-Item -LiteralPath $arq -Force -ErrorAction SilentlyContinue }
+    if (-not $pasta) { try { [IO.Directory]::Delete($TT_EdgeAntigo) } catch {} }   # so sai se ficou vazia
+  }
+  if (Test-Path -LiteralPath $App.Chave) { if ($cod) { Write-TT "O desinstalador do Edge parou com o codigo $cod." aviso }; return $false }
+  [void](Remove-TTAppx @(Get-AppxPackage -AllUsers -Name Microsoft.MicrosoftEdge.Stable -ErrorAction SilentlyContinue).PackageFullName @())
+  $true
+}
 function Remove-TTApp($App) {
   if ($App.Tipo -eq 'App da Store') {
     $ok = Remove-TTAppx $App.Pacotes $App.Provisionado
@@ -1545,6 +1577,7 @@ function Remove-TTApp($App) {
     return ($ok -and $resta -eq 0)
   }
   $cmd = Get-TTComandoRemocao $App
+  if ($cmd -and $App.Nome -eq 'Microsoft Edge') { return Remove-TTEdge $App }
   if (-not $cmd) { Write-TT "Sem desinstalador registrado: $($App.Nome)" aviso; return $false }
   if ($cmd[0] -ne 'msiexec.exe' -and -not $App.Silencioso) { Write-TT 'O desinstalador do fabricante vai abrir: siga as telas dele.' dim }
   try {
@@ -1864,6 +1897,8 @@ function Get-TTListaApps {
         # O instalador deixa o Teams pronto para quem entrar no Windows de agora em diante; quem esta logado recebe aqui
         if ((Get-TTRaizUsuario) -eq 'HKCU:') { try { Add-AppxPackage -RegisterByFamilyName -MainPackage MSTeams_8wekyb3d8bbwe -ErrorAction Stop } catch {} }
         Write-TT 'Se o Teams nao aparecer no menu Iniciar, saia do Windows e entre de novo.' aviso } }
+    @{ Grupo = 'Microsoft'; Nome = 'Microsoft Edge'; Detalhe = 'para quem removeu e quer de volta'; Tem = '^Microsoft Edge$'
+      Exe = 'MicrosoftEdgeSetup.exe'; Arg = '/silent /install'; Url = 'https://go.microsoft.com/fwlink/?linkid=2109047&Channel=Stable&language=pt-br'; Assina = $ms }
     @{ Grupo = 'Microsoft'; Nome = 'Visual C++ x64'; Detalhe = 'para o erro de VCRUNTIME140.dll ou MSVCP140.dll faltando'; Tem = "$vc \(x64\)"
       Exe = 'vc_redist.x64.exe'; Arg = '/install /passive /norestart'; Url = 'https://aka.ms/vc14/vc_redist.x64.exe'; Assina = $ms }
     @{ Grupo = 'Microsoft'; Nome = 'Visual C++ x86'; Detalhe = 'o mesmo, para programas de 32 bits'; Tem = "$vc \(x86\)"
@@ -3333,7 +3368,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'M'; Texto = 'Melhorias do Windows (tweaks: recomendados para a empresa e adicionais)'; Acao = { Invoke-TTMelhorias } }
     @{ Secao = 'LIMPEZA E APPS' }
     @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Usado = $true; Acao = { Invoke-TTLimpeza } }
-    @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox...)'; Acao = { Invoke-TTAppsFabrica } }
+    @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox, Edge...)'; Acao = { Invoke-TTAppsFabrica } }
     @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
     @{ Tecla = 'L'; Texto = 'Instalar aplicativos (Microsoft 365, Teams, AnyDesk, Chrome...)'; Acao = { Invoke-TTInstalar } }
     @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }

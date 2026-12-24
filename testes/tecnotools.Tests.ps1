@@ -68,7 +68,7 @@ Describe 'Catalogo de apps de fabrica (a primeira regra que bate decide)' {
     It 'nunca remove driver, audio, seguranca e ferramentas de TI' {
         foreach ($n in 'Waves MaxxAudio Service Application', 'Realtek Audio Driver', 'AppUp.IntelArcSoftware', 'AppUp.ThunderboltControlCenter',
                        'Dell Command | Configure', 'Dell Peripheral Manager', 'Dell Encryption', 'Lenovo Hotkeys', 'Intel(R) Chipset Device Software',
-                       'ELAN Touchpad 15.8', 'Intel(R) Graphics Driver') {
+                       'ELAN Touchpad 15.8', 'Intel(R) Graphics Driver', 'Microsoft Edge WebView2 Runtime') {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> nunca"
         }
     }
@@ -78,8 +78,8 @@ Describe 'Catalogo de apps de fabrica (a primeira regra que bate decide)' {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> remover"
         }
     }
-    It 'Outlook novo, To Do e o app Copilot do M365 so saem se escolhidos' {
-        foreach ($n in 'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.MicrosoftOfficeHub', 'aimgr') {
+    It 'Edge, Outlook novo, To Do e o app Copilot do M365 so saem se escolhidos' {
+        foreach ($n in 'Microsoft.OutlookForWindows', 'Microsoft.Todos', 'Microsoft.MicrosoftOfficeHub', 'aimgr', 'Microsoft Edge') {
             "$n -> $((Get-TTRegraApp $n).C)" | Should Be "$n -> opcional"
         }
     }
@@ -170,6 +170,41 @@ Describe 'Espera do desinstalador' {
         Mock Start-TTDesinstalador { $script:rodou = "$Exe|$Argumentos|$Chave" }
         Set-TTItemPrivacidade ([pscustomobject]@{ Reg = @(); Appx = @(); Win32 = @('Microsoft Copilot') })
         $script:rodou | Should Be 'C:\x\setup.exe|--uninstall --force-uninstall|Registry::x'
+    }
+}
+
+Describe 'Remover o Edge' {
+    # Nada do Edge de verdade: chave de teste, pasta temporaria no lugar da SystemApps e desinstalador simulado
+    $chave = 'HKCU:\Software\TecnoTools-Edge\App'; $f = Join-Path (Get-Item $env:TEMP).FullName "tt-edge-$PID"; $TT_EdgeAntigo = $f
+    $app = [pscustomobject]@{ Tipo = 'Programa'; Nome = 'Microsoft Edge'; Desinstalar = '"C:\x\setup.exe" --uninstall --msedge'; Silencioso = $false; Chave = $chave }
+    function Get-AppxPackage { }
+    Mock Write-TT { $script:dito += "$Tipo $Msg" }
+    Mock Start-Sleep { }
+    Mock Test-TTOutroNavegador { $script:outro }
+    Mock Start-TTDesinstalador { $script:rodou = "$Exe|$Argumentos|$(Test-Path "$TT_EdgeAntigo\MicrosoftEdge.exe")"; if ($script:sai) { Remove-Item $Chave }; 19 }
+    BeforeEach { New-Item $chave -Force | Out-Null; $script:dito = @(); $script:rodou = ''; $script:outro = $true; $script:sai = $true }
+    AfterEach { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\TecnoTools-Edge', $false); if ([IO.Directory]::Exists($f)) { [IO.Directory]::Delete($f, $true) } }
+    It 'forca o desinstalador da Microsoft com o arquivo do Edge antigo no lugar, e apaga o arquivo e a pasta no fim' {
+        Remove-TTApp $app | Should Be $true
+        $script:rodou | Should Be 'C:\x\setup.exe|--uninstall --msedge --force-uninstall|True'
+        Test-Path $f | Should Be $false
+    }
+    It 'Edge antigo de verdade na maquina (Windows 10) fica como estava' {
+        [void][IO.Directory]::CreateDirectory($f); [IO.File]::WriteAllText("$f\MicrosoftEdge.exe", 'antigo')
+        Remove-TTApp $app | Should Be $true
+        [IO.File]::ReadAllText("$f\MicrosoftEdge.exe") | Should Be 'antigo'
+    }
+    It 'sem outro navegador nao remove nada' {
+        $script:outro = $false
+        Remove-TTApp $app | Should Be $false
+        $script:rodou | Should Be ''
+        $script:dito -join ' ' | Should Match 'unico navegador'
+    }
+    It 'se o Edge continua, nao diz que removeu, mostra o codigo e limpa a pasta' {
+        $script:sai = $false
+        Remove-TTApp $app | Should Be $false
+        $script:dito -join ' ' | Should Match 'codigo 19'
+        Test-Path $f | Should Be $false
     }
 }
 
@@ -352,7 +387,7 @@ Describe 'Instalar aplicativos (opcao L)' {
     It 'reconhece o que ja esta instalado pelo nome em Aplicativos' {
         foreach ($c in 'Microsoft 365 Apps para empresas - pt-br = Microsoft 365 (Office)', 'Microsoft Office Home and Business 2021 - pt-br = Microsoft 365 (Office)', 'Office 16 Click-to-Run Extensibility Component = ',
             'MSTeams = Teams', 'Microsoft Visual C++ v14 Redistributable (x64) - 14.50.35719 = Visual C++ x64', 'Microsoft Visual C++ 2015-2022 Redistributable (x86) - 14.38.33135 = Visual C++ x86',
-            'Microsoft Visual C++ 2010  x64 Redistributable - 10.0.40219 = ', 'Microsoft OneDrive = ', 'Google Chrome = Google Chrome', 'Adobe Acrobat (64-bit) = Adobe Acrobat Reader', '7-Zip 26.06 (x64) = 7-Zip', 'WinRAR 7.30 (64-bit) = WinRAR', 'AnyDesk = AnyDesk') {
+            'Microsoft Visual C++ 2010  x64 Redistributable - 10.0.40219 = ', 'Microsoft OneDrive = ', 'Google Chrome = Google Chrome', 'Adobe Acrobat (64-bit) = Adobe Acrobat Reader', '7-Zip 26.06 (x64) = 7-Zip', 'WinRAR 7.30 (64-bit) = WinRAR', 'AnyDesk = AnyDesk', 'Microsoft Edge = Microsoft Edge', 'Microsoft Edge WebView2 Runtime = ') {
             $n = ($c -split ' = ')[0]
             "$n = $(@(Get-TTListaApps | Where-Object { $n -match $_.Tem } | ForEach-Object { $_.Nome }) -join ',')" | Should Be $c
         }
