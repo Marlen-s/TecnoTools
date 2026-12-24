@@ -240,7 +240,8 @@ Describe 'Ferramentas (opcao F)' {
         Mock Write-TTEspera { }
         Mock Add-TTLog { }
         Mock Protect-TTPasta { [void][IO.Directory]::CreateDirectory($Caminho) }   # a de verdade pede administrador
-        Mock Invoke-WebRequest { $script:baixado = $OutFile; [IO.File]::Copy($script:origem, $OutFile) }
+        Mock Invoke-WebRequest { $script:baixado = $OutFile; $script:link = "$Uri"; [IO.File]::Copy($script:origem, $OutFile) }
+        Mock Invoke-WebRequest { if (-not $script:pagina) { throw 'fora do ar' }; [pscustomobject]@{ Content = $script:pagina } } -ParameterFilter { "$Uri" -like '*/baixar.htm' }
         $TT_Dir = $d; $w = "$env:SystemRoot\System32\where.exe"
         BeforeEach {
             $script:TT_PastaSegura = $true; $script:msg = @(); $script:origem = $w
@@ -256,6 +257,14 @@ Describe 'Ferramentas (opcao F)' {
         It 'executavel unico assinado: fica com o nome do programa' {
             Save-TTFerramenta @{ Nome = 'W'; Url = 'https://exemplo.invalid/latest'; Exe = 'w.exe'; Assina = 'Microsoft Windows'; Ini = 'a=1' } | Should Be "$d\ferramentas\W\w.exe"
             [IO.File]::ReadAllText("$d\ferramentas\W\w.ini") | Should Be 'a=1'
+        }
+        It 'fabricante sem link fixo: baixa a versao mais nova da pagina dele, nunca beta; com a pagina fora do ar, a de reserva' {
+            $f = @{ Nome = 'R'; Url = 'https://exemplo.invalid/rar/r-730br.exe'; Pagina = 'https://exemplo.invalid/baixar.htm'; Link = '/rar/r-\d+br\.exe'; Exe = 'r.exe'; Assina = 'Microsoft Windows' }
+            foreach ($c in '<a href="/rar/r-1000br.exe"><a href="/rar/r-731br.exe"><a href="/rar/r-1010b1br.exe"><a href="/rar/r-2000.exe"> = r-1000br', 'pagina sem os links = r-730br', ' = r-730br') {
+                $script:pagina, $certo = $c -split ' = '
+                Save-TTFerramenta $f | Should Be "$d\ferramentas\R\r.exe"
+                $script:link | Should Be "https://exemplo.invalid/rar/$certo.exe"
+            }
         }
         It 'SHA diferente, outra assinatura, zip estragado ou sem o programa: nada fica na maquina nem e aberto' {
             $zip = (Get-FileHash "$d\a.zip").Hash
@@ -330,10 +339,11 @@ Describe 'Instalar aplicativos (opcao L)' {
     It 'todo app vem do site do fabricante e tem uma conferencia so: assinatura (link da ultima) ou SHA256 (link com versao)' {
         $l = @(Get-TTListaApps)
         $ruins = foreach ($f in $l) {
-            if ($f.Url -notmatch '^https://(officecdn\.microsoft\.com|go\.microsoft\.com|aka\.ms|dl\.google\.com|ardownload2\.adobe\.com|github\.com/ip7z|download\.anydesk\.com)/') { "$($f.Nome): endereco" }
+            if ($f.Url -notmatch '^https://(officecdn\.microsoft\.com|go\.microsoft\.com|aka\.ms|dl\.google\.com|ardownload2\.adobe\.com|github\.com/ip7z|www\.rarlab\.com|download\.anydesk\.com)/') { "$($f.Nome): endereco" }
             if ([bool]$f.Sha -eq [bool]$f.Assina -or ($f.Sha -and $f.Sha -cnotmatch '^[0-9a-f]{64}$')) { "$($f.Nome): conferencia" }
             if ((Split-Path $f.Url -Leaf) -match '\d{4}[-_]' -and -not $f.Sha) { "$($f.Nome): link com versao pede Sha" }
             if (-not $f.Detalhe -or -not $f.Tem -or (-not $f.Arg -and $f.Exe -notlike '*.msi')) { "$($f.Nome): dados" }
+            if ($f.Pagina -and (-not $f.Assina -or ([uri]$f.Pagina).Host -ne ([uri]$f.Url).Host -or $f.Url -notmatch "$($f.Link)$")) { "$($f.Nome): pagina" }
         }
         @($ruins) -join '; ' | Should BeNullOrEmpty
         # Cada um apaga a propria pasta no fim: nao pode ser a de uma ferramenta da opcao F
@@ -342,18 +352,19 @@ Describe 'Instalar aplicativos (opcao L)' {
     It 'reconhece o que ja esta instalado pelo nome em Aplicativos' {
         foreach ($c in 'Microsoft 365 Apps para empresas - pt-br = Microsoft 365 (Office)', 'Microsoft Office Home and Business 2021 - pt-br = Microsoft 365 (Office)', 'Office 16 Click-to-Run Extensibility Component = ',
             'MSTeams = Teams', 'Microsoft Visual C++ v14 Redistributable (x64) - 14.50.35719 = Visual C++ x64', 'Microsoft Visual C++ 2015-2022 Redistributable (x86) - 14.38.33135 = Visual C++ x86',
-            'Microsoft Visual C++ 2010  x64 Redistributable - 10.0.40219 = ', 'Microsoft OneDrive = ', 'Google Chrome = Google Chrome', 'Adobe Acrobat (64-bit) = Adobe Acrobat Reader', '7-Zip 26.06 (x64) = 7-Zip', 'AnyDesk = AnyDesk') {
+            'Microsoft Visual C++ 2010  x64 Redistributable - 10.0.40219 = ', 'Microsoft OneDrive = ', 'Google Chrome = Google Chrome', 'Adobe Acrobat (64-bit) = Adobe Acrobat Reader', '7-Zip 26.06 (x64) = 7-Zip', 'WinRAR 7.30 (64-bit) = WinRAR', 'AnyDesk = AnyDesk') {
             $n = ($c -split ' = ')[0]
             "$n = $(@(Get-TTListaApps | Where-Object { $n -match $_.Tem } | ForEach-Object { $_.Nome }) -join ',')" | Should Be $c
         }
     }
     Context 'instalar um' {
         Mock Save-TTFerramenta { if ($script:baixa) { $p = "$d\ferramentas\X"; [void][IO.Directory]::CreateDirectory($p); [IO.File]::WriteAllText("$p\$($F.Exe)", 'x'); "$p\$($F.Exe)" } }
-        Mock Get-TTNomesInstalados { $script:tem }
+        Mock Get-TTNomesInstalados { if ($script:demora-- -le 0) { $script:tem } }
+        Mock Start-Sleep { }
         Mock Invoke-TTPrograma {
             $script:rodou += "$(Split-Path $Exe -Leaf) $Argumentos"; $script:tempo = $env:TEMP -eq "$d\ferramentas\X\temp" -and $env:TMP -eq $env:TEMP
             $script:xml = if (Test-Path "$d\ferramentas\X\config.xml") { [IO.File]::ReadAllText("$d\ferramentas\X\config.xml") }
-            & $Linha '{'; & $Linha '  "success": true'; $script:cod
+            & $Linha '{'; & $Linha "E`0s`0t`0a`0"; & $Linha '  "success": true'; $script:cod
         }
         BeforeEach { $script:msg = @(); $script:rodou = @(); $script:baixa = $true; $script:cod = 0; $script:tem = 'Outro', 'Programa X' }
         It 'roda com a TEMP na pasta protegida, apaga o instalador e devolve a TEMP' {
@@ -366,6 +377,12 @@ Describe 'Instalar aplicativos (opcao L)' {
             Test-Path "$d\ferramentas\X" | Should Be $false
             $script:msg -join '; ' | Should Be 'dim "success": true; ok fim; dim "success": true'
             $script:TT_PrecisaReiniciar | Should Be $false
+        }
+        It 'instalador que termina antes de o programa entrar na lista (WinRAR) nao vira falha' {
+            $script:demora = 3
+            Install-TTApp @{ Nome = 'X'; Exe = 'x.exe'; Arg = '/S'; Tem = '^Programa X'; Depois = { Write-TT 'fim' ok } }
+            $script:msg[-1] | Should Be 'ok fim'
+            Assert-MockCalled Start-Sleep -Exactly 3 -Scope It
         }
         It 'pede reinicio so quando o instalador pede' {
             $script:cod = 3010; Install-TTApp @{ Nome = 'X'; Exe = 'x.exe'; Arg = '/S'; Tem = '^Programa X' }

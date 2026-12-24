@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.11.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.12.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1774,8 +1774,16 @@ function Save-TTFerramenta([hashtable]$F) {
     $arq = Join-Path $dest 'baixado.tmp'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $ProgressPreference = 'SilentlyContinue'   # no 5.1 a barra de progresso deixa o download muito mais lento
+    $url = $F.Url
+    if ($F.Pagina) {
+      try {
+        $pag = Invoke-WebRequest -Uri $F.Pagina -UserAgent 'PowerShell' -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop
+        $novo = [regex]::Matches($pag.Content, $F.Link) | ForEach-Object { $_.Value } | Sort-Object { [long]($_ -replace '\D') } | Select-Object -Last 1
+        if ($novo) { $url = ([uri]$F.Pagina).GetLeftPart('Authority') + $novo }
+      } catch {}   # pagina fora do ar: vale o Url
+    }
     # O 5.1 se apresenta como navegador, e para navegador o SourceForge manda uma pagina em vez do arquivo
-    Invoke-WebRequest -Uri $F.Url -OutFile $arq -UserAgent 'PowerShell' -UseBasicParsing -ErrorAction Stop
+    Invoke-WebRequest -Uri $url -OutFile $arq -UserAgent 'PowerShell' -UseBasicParsing -ErrorAction Stop
     if ($F.Sha -and (Get-FileHash -LiteralPath $arq -Algorithm SHA256).Hash -ne $F.Sha) { throw 'o arquivo mudou desde que foi testado (SHA256 diferente)' }
     if ($F.Url -match '\.zip$') {
       Add-Type -AssemblyName System.IO.Compression.FileSystem   # Expand-Archive falha em alguns PowerShell 5.1
@@ -1788,7 +1796,7 @@ function Save-TTFerramenta([hashtable]$F) {
       if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne $F.Assina) { throw "a assinatura de $($F.Assina) nao confere ($($sig.Status))" }
     }
     if ($F.Ini) { [IO.File]::WriteAllText([IO.Path]::ChangeExtension($exe, 'ini'), $F.Ini) }
-    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: {1} baixado de {2}" -f (Get-Date), $F.Nome, $F.Url)
+    Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Ferramentas: {1} baixado de {2}" -f (Get-Date), $F.Nome, $url)
     $exe
   } catch {
     Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
@@ -1842,7 +1850,8 @@ function Invoke-TTFerramentas {
 # ---------- instalar aplicativos (opcao L) ----------
 # O instalador do fabricante, baixado e conferido como as ferramentas (Save-TTFerramenta) e apagado no fim. Com Assina, o link
 # entrega sempre a ultima versao; com Sha, a versao do link (o Reader se atualiza sozinho depois). Tem = o nome em Aplicativos
-# quando ja esta instalado. Risco (amarelo) = pede licenca paga em empresa. OneDrive nao entra: vem com o Windows e com o Office.
+# quando ja esta instalado. Pagina + Link = fabricante sem link fixo: a ultima versao sai da pagina dele, e o Url fica de
+# reserva. Risco (amarelo) = pede licenca paga em empresa. OneDrive nao entra: vem com o Windows e com o Office.
 function Get-TTListaApps {
   $ms = 'Microsoft Corporation'; $vc = '^Microsoft Visual C\+\+ (v14|2015|2017|2019)\S* Redistributable'
   @(
@@ -1866,12 +1875,16 @@ function Get-TTListaApps {
       Url = 'https://ardownload2.adobe.com/pub/adobe/acrobat/win/AcrobatDC/2600322210/AcroRdrDCx642600322210_pt_BR.exe'; Sha = '704f9110a610714ee08d05f93d15781b0d40466e07148a66c07d13519892e6b1' }
     @{ Grupo = 'Dia a dia'; Nome = '7-Zip'; Detalhe = 'abre zip, rar e 7z'; Tem = '^7-Zip'; Exe = '7z.exe'; Arg = '/S'
       Url = 'https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.exe'; Sha = '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec' }
+    # O WinRAR nao se atualiza sozinho e ja teve falha explorada em ataques: instala sempre o mais novo da pagina oficial
+    @{ Grupo = 'Dia a dia'; Nome = 'WinRAR'; Detalhe = 'abre rar, zip e 7z (40 dias de teste; empresa: licenca paga)'; Tem = '^WinRAR'; Exe = 'winrar.exe'; Arg = '-s1'; Risco = $true
+      Url = 'https://www.rarlab.com/rar/winrar-x64-730br.exe'; Pagina = 'https://www.rarlab.com/download.htm'; Link = '/rar/winrar-x64-\d+br\.exe'; Assina = 'win.rar GmbH' }
     @{ Grupo = 'Acesso remoto'; Nome = 'AnyDesk'; Detalhe = 'abre junto com o Windows (empresa: licenca paga)'; Tem = '^AnyDesk'; Risco = $true
       Exe = 'AnyDesk.exe'; Arg = "--install `"${env:ProgramFiles(x86)}\AnyDesk`" --start-with-win --create-shortcuts --create-desktop-icon --silent"
       Url = 'https://download.anydesk.com/AnyDesk.exe'; Assina = 'AnyDesk Software GmbH'
       Depois = {
-        $id = ''   # leva alguns segundos para sair, e o AnyDesk so entrega para quem captura a saida
-        for ($i = 0; $i -lt 10 -and $id -notmatch '^\d{6,}$'; $i++) { Start-Sleep -Seconds 2; $id = (& "${env:ProgramFiles(x86)}\AnyDesk\AnyDesk.exe" --get-id | Out-String).Trim() }
+        Write-TTEspera 'Esperando o ID do AnyDesk (ate 80 segundos)...'
+        $id = ''   # so sai depois de conectar, e se a primeira tentativa falha o AnyDesk espera 1 minuto para a outra
+        for ($i = 0; $i -lt 30 -and $id -notmatch '^\d{6,}$'; $i++) { Start-Sleep -Seconds 2; $id = (& "${env:ProgramFiles(x86)}\AnyDesk\AnyDesk.exe" --get-id | Out-String).Trim() }
         if ($id -match '^\d{6,}$') { Write-TT "ID do AnyDesk nesta maquina: $id" ok } else { Write-TT 'Abra o AnyDesk para ver o ID desta maquina.' aviso } } }
   )
 }
@@ -1891,7 +1904,10 @@ function Install-TTApp([hashtable]$F) {
     $env:TEMP = $env:TMP = (New-Item "$pasta\temp" -ItemType Directory -ErrorAction Stop).FullName   # protegida, como nas ferramentas
     Write-TTEspera "Instalando $($F.Nome)..."
     $exe, $par = if ($arq -like '*.msi') { "$env:SystemRoot\System32\msiexec.exe", "/i `"$arq`" /qn /norestart" } else { $arq, ($F.Arg -f $pasta) }
-    $cod = Invoke-TTPrograma $exe $par { param($Txt) if ($Txt -match '\w') { Write-TT $Txt.Trim() dim } }
+    # Linha com caractere nulo = aviso do msiexec que o instalador do Teams chama, em outra codificacao: sairia embaralhada
+    $cod = Invoke-TTPrograma $exe $par { param($Txt) if ($Txt -match '\w' -and $Txt -notmatch '\x00') { Write-TT $Txt.Trim() dim } }
+    # O do WinRAR termina antes de o programa entrar na lista: espera um pouco, ainda com a pasta e a TEMP dele no lugar
+    if ($cod -in 0, 1638, 1641, 3010) { for ($i = 0; $i -lt 20 -and -not (@(Get-TTNomesInstalados) -match $F.Tem); $i++) { Start-Sleep -Seconds 1 } }
   } finally {
     $env:TEMP, $env:TMP = $antes
     Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue
