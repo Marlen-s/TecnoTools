@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.13.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.13.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -1443,13 +1443,13 @@ function Get-TTAppsFabrica([switch]$Todos) {
   $achados = New-Object Collections.Generic.List[object]
   # Programas (Win32) dos 3 lugares do registro; SystemComponent = escondidos do Painel de Controle
   $vistos = @{}
-  foreach ($p in @(Get-TTProgramasRegistro ($TT_ChavesProgramas + 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'))) {
+  foreach ($p in @(Get-TTProgramasRegistro ($TT_ChavesProgramas + "$(Get-TTRaizUsuario)\Software\Microsoft\Windows\CurrentVersion\Uninstall"))) {
     if (-not $p.DisplayName -or $p.SystemComponent -eq 1 -or $p.ParentKeyName -or $vistos[$p.DisplayName]) { continue }
     $r = Get-TTRegraApp $p.DisplayName
     if (-not $r -and -not ($Todos -and $p.UninstallString)) { continue }
     $vistos[$p.DisplayName] = $true
-    # Entradas do HKCU podem ser escritas por qualquer programa sem administrador: nunca vem marcadas
-    $usuario = "$($p.PSPath)" -match 'HKEY_CURRENT_USER'
+    # Entradas do usuario podem ser escritas por qualquer programa sem administrador: nunca vem marcadas
+    $usuario = "$($p.PSPath)" -match 'HKEY_(CURRENT_USER|USERS)\\'
     $motivo = if ($usuario -and $r) { "$($r.M) [instalado so para o usuario: confira o desinstalador]" } else { $r.M }
     $achados.Add([pscustomobject]@{
       Nome = $p.DisplayName; Versao = "$($p.DisplayVersion)"; Tipo = 'Programa'; Categoria = $r.C; Motivo = $motivo; Padrao = ($r.C -eq 'remover' -and -not $usuario); Usuario = $usuario
@@ -1500,11 +1500,11 @@ function Get-TTComandoRemocao($App) {
   if ($App.Nome -eq 'Microsoft Edge' -and $c[1] -notmatch '--force-uninstall') { $c[1] = "$($c[1]) --force-uninstall".Trim() }
   $c
 }
-# Mostra o que vai rodar como administrador, para o tecnico conferir antes de confirmar.
+# Mostra o que vai rodar, para o tecnico conferir antes de confirmar.
 function Show-TTComandoRemocao($App) {
   if ($App.Tipo -ne 'Programa') { return }
   $cmd = Get-TTComandoRemocao $App
-  if ($cmd) { Write-TTSeg ("       executa: {0} {1}" -f $cmd[0], $cmd[1]) $(if ($App.Usuario) { 'aviso' } else { 'dim' }) }
+  if ($cmd) { Write-TTSeg ("       executa{2}: {0} {1}" -f $cmd[0], $cmd[1], $(if ($App.Chave -match 'HKEY_USERS\\') { ' na conta de quem esta logado' })) $(if ($App.Usuario) { 'aviso' } else { 'dim' }) }
   if ($App.Nome -eq 'Microsoft Edge') {
     Write-TT 'O Edge aberto fecha na hora: salve antes. PDF que abria nele vai pedir outro programa.' aviso
     Write-TT 'Favoritos e senhas ficam no perfil. Uma atualizacao do Windows pode trazer o Edge de volta.' dim
@@ -1515,6 +1515,7 @@ function Show-TTComandoRemocao($App) {
 # e devolve o codigo de saida. Alguns abrem o navegador no fim, e o Start-Process -Wait ficaria preso ate alguem fechar a
 # pagina: por isso ele roda em outra thread e, com o programa fora da lista e o desinstalador encerrado, so espera mais $Sobra s.
 function Start-TTDesinstalador([string]$Exe, [string]$Argumentos, [string]$Chave, [int]$Sobra = 30) {
+  if ($Chave -match 'HKEY_USERS\\(S-1-[^\\]+)\\') { return Start-TTDesinstaladorUsuario $Matches[1] $Exe $Argumentos $Chave $Sobra }
   $saida = New-Object 'Management.Automation.PSDataCollection[psobject]'
   $ps = [PowerShell]::Create().AddScript({ param($e, $a) $ErrorActionPreference = 'Stop'
     $p = @{ FilePath = $e; Wait = $true; PassThru = $true }; if ($a) { $p.ArgumentList = $a }; Start-Process @p }).AddArgument($Exe).AddArgument($Argumentos)
@@ -1526,6 +1527,23 @@ function Start-TTDesinstalador([string]$Exe, [string]$Argumentos, [string]$Chave
     if ($ps.InvocationStateInfo.State -eq 'Failed') { throw $ps.InvocationStateInfo.Reason }   # ex.: o desinstalador nao existe mais
     if ($saida.Count) { $saida[0].ExitCode }
   } finally { $ps.Dispose() }
+}
+# Programa so de quem esta logado, com o TecnoTools aberto por outra conta: aqui o desinstalador mexeria no registro e nas
+# pastas da conta errada. Uma tarefa agendada o roda na conta e na tela da pessoa (3 = so com ela logada), sem administrador.
+function Start-TTDesinstaladorUsuario([string]$Sid, [string]$Exe, [string]$Argumentos, [string]$Chave, [int]$Sobra) {
+  $aspas = { "'$([Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($args[0]))'" }
+  $cod = "`$p = Start-Process $(& $aspas $Exe) $(if ($Argumentos) { "-ArgumentList $(& $aspas $Argumentos)" }) -Wait -PassThru -ErrorAction Stop; exit `$p.ExitCode"
+  $ag = New-Object -ComObject Schedule.Service; $ag.Connect(); $raiz = $ag.GetFolder('\'); $nome = "TecnoTools - desinstalar $([guid]::NewGuid())"
+  $d = $ag.NewTask(0); $d.Principal.UserId = $Sid; $d.Principal.LogonType = 3
+  $d.Settings.DisallowStartIfOnBatteries = $false; $d.Settings.StopIfGoingOnBatteries = $false
+  $x = $d.Actions.Create(0); $x.Path = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+  $x.Arguments = "-NoProfile -WindowStyle Hidden -Command `"$($cod -replace '(\\*)"', '$1$1\"')`""
+  $t = $raiz.RegisterTaskDefinition($nome, $d, 6, $null, $null, 3); $n = 0
+  try {
+    [void]$t.Run($null)
+    do { Start-Sleep -Milliseconds 500 } while ($t.State -in 2, 4 -and ((Test-Path -LiteralPath $Chave) -or ++$n -lt $Sobra * 2))   # 2 = na fila, 4 = rodando
+    $t.LastTaskResult
+  } finally { $raiz.DeleteTask($nome, 0) }
 }
 # Tira o app da Store de todos os usuarios e da lista dos que se instalam sozinhos em usuario novo (provisionados).
 # O Remove-AppxPackage -AllUsers ja costuma tirar dessa lista; ai o segundo comando para com "nao pode encontrar o arquivo",

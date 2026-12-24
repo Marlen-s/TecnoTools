@@ -165,6 +165,18 @@ Describe 'Espera do desinstalador' {
         Remove-TTApp $app | Should Be $true
         $script:TT_PrecisaReiniciar | Should Be $true
     }
+    It 'TecnoTools aberto por outra conta: lista os programas de quem esta logado, sem marcar, e roda o desinstalador na conta dele' {
+        function Get-AppxPackage { }
+        Mock Get-TTProvisionados { }
+        Mock Get-TTRaizUsuario { 'Registry::HKEY_USERS\S-1-12-1-9' }
+        Mock Get-TTProgramasRegistro { $script:raizes = $Raizes; [pscustomobject]@{ DisplayName = 'Dell SupportAssist'; UninstallString = '"C:\u\un.exe" /S'; PSPath = 'Microsoft.PowerShell.Core\Registry::HKEY_USERS\S-1-12-1-9\Software\x\App' } }
+        Mock Start-TTDesinstaladorUsuario { $script:rodou = "$Sid|$Exe|$Argumentos"; 0 }
+        $app = @(Get-TTAppsFabrica)[0]
+        $script:raizes[-1] | Should Be 'Registry::HKEY_USERS\S-1-12-1-9\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+        "$($app.Usuario) $($app.Padrao)" | Should Be 'True False'
+        [void](Remove-TTApp $app)
+        $script:rodou | Should Be 'S-1-12-1-9|C:\u\un.exe|/S'
+    }
     It 'o Copilot (opcao P) usa a mesma espera' {
         Mock Get-TTProgramaWin32 { [pscustomobject]@{ UninstallString = '"C:\x\setup.exe" --uninstall'; PSPath = 'Registry::x' } }
         Mock Start-TTDesinstalador { $script:rodou = "$Exe|$Argumentos|$Chave" }
