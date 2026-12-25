@@ -140,6 +140,16 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
+### Modo atendimento na interface nova (2.20)
+
+1. Abra **Novo atendimento** e informe número do chamado, analista e problema relatado. Escolha N1 ou N2. Cliente e solicitante são opcionais.
+2. Inicie a ficha e use as ferramentas normalmente. Volte por **Atendimento** para consultar a linha do tempo e registrar observações. A execução de uma ferramenta não comprova que a falha foi resolvida.
+3. Para **Escalar para N2** ou **Devolver ao N1**, descreva o que falta fazer. Para encerrar, descreva o resultado e marque a validação somente se o solicitante confirmou a solução.
+4. Revise e copie separadamente a nota interna e a resposta ao cliente. Somente o campo público complementa a mensagem sugerida ao cliente. O cronômetro pausa durante a revisão e enquanto o próximo analista não assume.
+5. Confirme a passagem ou o encerramento. Na mesma janela, o próximo analista pode informar o nome e assumir a ficha com a linha do tempo. Em outro computador, use o resumo copiado no sistema de chamados.
+
+**A confirmação é local.** O TecnoTools não envia mensagens nem atualiza o sistema de chamados. Registre os textos nesse sistema antes de fechar a janela, reiniciar o PC ou começar outra ficha. A ficha fica em memória e os dados digitados não entram no histórico do equipamento.
+
 ### Painéis da interface nova
 
 | Painel | Uso no atendimento |

@@ -1797,6 +1797,12 @@ Describe 'Janela (opcao J)' {
                 $TT_Interface | Should Be $esperada
                 $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
                 $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
+                $busca += 'PagChamado','AtTempo','AtTitulo','AtAviso','AtRolagem','AtCadastro','AtN1','AtN2'
+                $busca += 'AtNumero','AtAnalista','AtCliente','AtSolicitante','AtProblema','AtPC','AtIniciar','AtCabecalho'
+                $busca += 'AtIdentidade','AtQueixa','AtContexto','AtTrabalho','AtRecebido','AtAnterior','AtFerramentas','AtImportar'
+                $busca += 'AtNotas','AtResultado','AtPublico','AtValidado','AtEncerrar','AtEscalar','AtDescartar','AtLinhaTitulo'
+                $busca += 'AtLinha','AtRevisao','AtInstrucao','AtCopiarInterno','AtTipoNota','AtInterno','AtCopiarCliente','AtResposta'
+                $busca += 'AtDecisao','AtConfirmar','AtVoltar','AtPassagem','AtSucessor','AtAssumir','AtNova','AtAcesso'
                 $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','OfficeN1','OfficeN2','LegendaProblemas','FavoritosInicio'
                 $busca += 'Limpar365','FerramentasBusca','Painel365','Guias365','Ficha365','Fechar365','Titulo365','Itens365','Notas365','Copiar365','Zerar365','Estado365'
                 foreach ($nome in $busca) { [bool]$w.FindName($nome) | Should Be ($esperada -eq 'nova') }
@@ -1806,6 +1812,83 @@ Describe 'Janela (opcao J)' {
         } finally {
             $env:TECNOTOOLS_INTERFACE = $antes
             $env:TECNOTOOLS_SEM_MENU = $semMenu
+        }
+    }
+    It 'acompanha o chamado, separa os textos, transfere, encerra e limpa a ficha' {
+        $antes=$env:TECNOTOOLS_INTERFACE
+        $semMenu=$env:TECNOTOOLS_SEM_MENU
+        try {
+            $env:TECNOTOOLS_INTERFACE='nova'; $env:TECNOTOOLS_SEM_MENU='1'
+            . $arquivo
+            $script:TT_Maq=@{Equipamento='Notebook de teste';Portatil=$true;Marca='Dell'}
+            $Elo=New-TTElo
+            $Elo.Computador='PC-TESTE'
+            $Elo.Preferencias=$Elo.ArquivoPC='INVALIDO'
+            $cenario={
+                $ErrorActionPreference='Stop'
+                $st.AvisoFav=$false; $st.Memoria=$false
+                function Clicar($id) { $c[$id].RaiseEvent([Windows.RoutedEventArgs]::new($clique)) }
+                Clicar AtAcesso
+                if ($c.PagChamado.Visibility -ne 'Visible') {throw 'Ficha nao abriu'}
+                Clicar AtIniciar
+                if ($st.Ficha) {throw 'Aceitou ficha sem numero'}
+                $c.AtNumero.Text='10482'
+                $c.AtCliente.Text='Empresa Exemplo'
+                $c.AtSolicitante.Text='Carla'
+                $c.AtAnalista.Text='Lucas'
+                $c.AtProblema.Text='Outlook fecha ao abrir anexos. A falha acontece desde ontem.'
+                $st.WindowsAt='Windows 11 Pro (build 26300)'
+                Clicar AtIniciar
+                Clicar AtFerramentas
+                $c.Guias365.Children[0].Tag.Marcados[0]=$true
+                $c.Guias365.Children[0].Tag.Notas='teste privado'
+                Tratar @{ T='inicio'; Tecla='office-n1'; Titulo='Outlook e OneDrive'; Detalhe='Diagnostico local' }
+                Tratar @{ T='linha'; Tipo='aviso'; Texto='Aviso com dados confidenciais' }
+                Tratar @{ T='fim'; Reiniciar=$false }
+                IrAt
+                Clicar AtImportar
+                if ($c.AtNotas.Text -notmatch 'teste privado') {throw 'Notas nao importadas'}
+                $c.AtNotas.Text='Falha reproduzida no aplicativo. O mesmo anexo abriu no navegador.'
+                $c.AtResultado.Text='Verificar o perfil local e testar os suplementos do Outlook.'
+                $c.AtPublico.Text='Confirmamos que o anexo abre pelo navegador.'
+                Tratar @{ T='atividade'; Nome='DNS'; Estado='Executado'; Cor='ok'; Detalhe='Rede' }
+                Clicar AtEscalar
+                if ($st.Ficha.Relogio.IsRunning -or $c.AtInterno.Text -notmatch 'DNS') {throw 'Erro na revisao'}
+                Clicar AtVoltar
+                if (-not $st.Ficha.Relogio.IsRunning) {throw 'Tempo nao retomado'}
+                Clicar AtEscalar
+                if ($c.AtInterno.Text -notmatch 'Com aviso' -or $c.AtResposta.Text -match 'Lucas|suplementos|confidenciais') { throw 'Erro na separacao' }
+                Clicar AtConfirmar
+                if ($st.Ficha.Etapa -ne 'transferida') {throw 'Falha na passagem'}
+                $c.AtSucessor.Text='Ana'
+                Clicar AtAssumir
+                if ($st.Ficha.Nivel -ne 'N2') { throw 'Erro nivel' }
+                $c.AtResultado.Text='Abertura testada com o suplemento desativado.'
+                if ($c.AtAnterior.Text -notmatch 'Lucas' -or $c.AtPublico.Text) {throw 'Erro no repasse'}
+                Clicar AtEscalar
+                if ($c.AtInterno.Text -notmatch 'N2 -> N1') {throw 'Destino incorreto'}
+                Clicar AtVoltar
+                Clicar AtEncerrar
+                if ($c.AtResposta.Text -match 'resolvido') {throw 'Validacao presumida'}
+                Clicar AtVoltar
+                $c.AtValidado.IsChecked=$true
+                Clicar AtEncerrar
+                Clicar AtConfirmar
+                if ($st.Ficha.Etapa -ne 'fechada') {throw 'Erro fechamento'}
+                if ($c.AtResposta.Text -notmatch 'resolvido' -or $c.AtInterno.Text -notmatch 'Ana') {throw 'Erro na nota final'}
+                Clicar AtNova
+                if ($st.Ficha -or $c.AtNotas.CanUndo -or $c.AtAnterior.Text -or (TemNotas365)) {throw 'Restaram dados'}
+                $Elo.Testado=$true
+            }
+            # Executa os cliques sem abrir a janela e confirma o descarte final.
+            $codigo=$TT_JanelaCodigo.ToString().Replace('[void]$w.ShowDialog()',$cenario.ToString())
+            $codigo=$codigo -replace '(?m)\[Windows.MessageBox\]::Show\(.*?\)(?= -ne ''Yes'')',"'Yes'"
+            & ([scriptblock]::Create($codigo))
+            $Elo.Erro | Should BeNullOrEmpty
+            $Elo.Testado | Should Be $true
+        } finally {
+            $env:TECNOTOOLS_INTERFACE=$antes
+            $env:TECNOTOOLS_SEM_MENU=$semMenu
         }
     }
     It 'a evidencia HTML escapa dados da maquina e nao permite scripts' {

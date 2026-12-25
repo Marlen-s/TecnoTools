@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.19.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.20.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2609,6 +2609,12 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
   } while ($x)
   $sel
 }
+# Metadados permitidos para a nota interna. Sem saida livre, respostas ou mensagens de excecao.
+function Add-TTEventoAtendimento($Nome,$Estado,$Cor,$Detalhe) {
+  if ($TT_Interface -eq 'nova' -and $script:TT_Janela.EmAtendimento) {
+    $script:TT_Janela.Fila.Enqueue(@{ T='atividade'; Nome=ConvertTo-TTAcento $Nome; Estado=ConvertTo-TTAcento $Estado; Cor=$Cor; Detalhe=ConvertTo-TTAcento $Detalhe })
+  }
+}
 # Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
 function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar', 'desligar'), [switch]$Ponto, [string]$Efeito) {
   if (-not $Sel) { Write-TT 'Nada selecionado. Nada foi alterado.' dim; return $false }
@@ -2626,6 +2632,11 @@ function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar
     }
     catch {
       if ($_.Exception.Message -like 'cancelado*') { $r = 'cancelado'; Write-TT 'Cancelado. Este item nao foi alterado.' dim } else { $r = "falhou: $($_.Exception.Message.Trim())"; Write-TT $r erro }
+    }
+    if ($script:TT_Janela.EmAtendimento -and $Area -in 'Aplicativos','Melhorias','Impressao','Rede','Reparo') {
+      $verbo = if ($null -eq $a.Ativo) { 'executar' } else { $Verbos[[int]$a.Ativo] }
+      $statusAt = switch ($r) { 'feito' { 'Executado','ok' } 'cancelado' { 'Cancelado','dim' } default { 'Falhou','erro' } }
+      Add-TTEventoAtendimento $a.Nome $statusAt[0] $statusAt[1] "$Area - $verbo"
     }
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  {1}: {2} -> {3}" -f (Get-Date), $Area, $a.Nome, $r)
   }
@@ -3057,6 +3068,7 @@ function Invoke-TTOfficeLocal([switch]$Reparos) {
   $nivel = if ($opcao.Risco) { 'perigo' } else { 'cuidado' }
   if (-not (Read-TTSimNao "$($opcao.Nome) no perfil $($d.Usuario)?" $nivel $opcao.Detalhe 'Continuar' 'Cancelar')) { return }
   Start-TTOfficeLocal $d $opcao
+  Add-TTEventoAtendimento $opcao.Nome 'Solicitado' azul 'Validar o resultado no computador'
   switch ($opcao.Id) {
     1 { Write-TT 'Modo seguro solicitado. Se funcionar, investigue os suplementos do Outlook classico.' dim }
     2 { Write-TT 'Selecione Microsoft 365 > Modificar > Reparo Rapido. Para o novo Outlook, use Opcoes avancadas > Reparar, se disponivel.' dim }
@@ -3119,6 +3131,10 @@ function Invoke-TTRedeRapida {
     $linhas += @{ Nome='Disco livre'; Valor=Format-TTBytes (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free }
   } catch { $linhas += @{ Nome='Sistema'; Valor='Dados locais incompletos'; Cor='aviso' } }
   $linhas += @(Get-TTProvasRede)
+  foreach ($prova in $linhas | Where-Object { $_.Cor -in 'ok','aviso','erro' }) {
+    $estadoAt = @{ok='Respondeu'; aviso='Com aviso'; erro='Falhou'}[$prova.Cor]
+    Add-TTEventoAtendimento $prova.Nome $estadoAt $prova.Cor 'Triagem de rede'
+  }
   foreach ($l in $linhas) { Write-TTValor $l.Nome $l.Valor $(if ($l.Cor) { $l.Cor } else { 'texto' }) }
   if ($linhas.Cor -contains 'erro' -or $linhas.Cor -contains 'aviso') { Write-TT 'Para investigar e escolher reparos, abra a opcao N.' aviso }
   if (-not $script:TT_PastaSegura) { Write-TT 'Evidencia nao salva: pasta sem protecao.' aviso; return }
@@ -3132,6 +3148,7 @@ function Invoke-TTRedeRapida {
     $arq = Join-Path $pasta ("Rede-{0:yyyyMMdd-HHmmss}-{1}.html" -f $data, [guid]::NewGuid().ToString('N').Substring(0,6))
     [IO.File]::WriteAllText($arq, (ConvertTo-TTEvidencia $linhas $data), [Text.Encoding]::UTF8)
     Write-TT 'Evidencia interna salva. Revise os dados de rede antes de compartilhar.' ok
+    Add-TTEventoAtendimento 'Evidencia de rede' 'Salva' ok (Split-Path $arq -Leaf)
     Write-TTValor 'Arquivo' $arq
     if (Read-TTSimNao 'Mostrar o arquivo na pasta?' -Sim 'Mostrar' -Nao 'Fechar') { Start-Process explorer.exe -ArgumentList ('/select,"' + $arq + '"') }
   } catch { Write-TT 'Falha ao salvar ou exibir a evidencia. Use Copiar texto.' aviso }
@@ -3897,7 +3914,108 @@ $TT_InterfacePadrao = 'classica'   # classica ou nova
 $TT_Interface = if ($env:TECNOTOOLS_INTERFACE -in 'classica','nova') { $env:TECNOTOOLS_INTERFACE } else { $TT_InterfacePadrao }
 $TT_Suporte = ''
 $TT_N2 = ''
+$TT_Ficha = ''
 if ($TT_Interface -eq 'nova') {
+  $TT_Ficha = @'
+      <DockPanel x:Name="PagChamado" Visibility="Collapsed" Margin="0,0,8,0">
+        <DockPanel.Resources>
+          <Style TargetType="TextBox" BasedOn="{StaticResource Caixa}">
+            <Setter Property="CaretBrush" Value="White"/><Setter Property="Padding" Value="11,8"/>
+            <Setter Property="Margin" Value="0,5,0,12"/><Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="MaxLength" Value="160"/>
+          </Style>
+          <Style x:Key="AtLongo" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="MaxLength" Value="0"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AcceptsReturn" Value="True"/>
+            <Setter Property="MinHeight" Value="78"/><Setter Property="MaxHeight" Value="160"/>
+          </Style>
+        </DockPanel.Resources>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+          <TextBlock x:Name="AtTempo" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#58DDCD" FontFamily="Consolas" FontSize="16"/>
+          <TextBlock x:Name="AtTitulo" Style="{StaticResource Titulao}" Text="Novo atendimento"/>
+        </DockPanel>
+        <TextBlock x:Name="AtAviso" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#FFB340" Margin="0,8,0,0"/>
+        <ScrollViewer x:Name="AtRolagem" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel Margin="0,0,8,0">
+            <StackPanel x:Name="AtCadastro">
+              <TextBlock Text="A ficha fica nesta janela. Copie os textos antes de sair. N&#227;o inclua senhas nem c&#243;digos de acesso." Foreground="#AEC1CF" TextWrapping="Wrap" Margin="0,0,0,16"/>
+              <Border Background="#101D2A" CornerRadius="14" Padding="18,16">
+                <StackPanel>
+                  <WrapPanel Margin="0,0,0,14">
+                    <TextBlock Text="N&#205;VEL INICIAL" Foreground="#58DDCD" FontSize="12" FontWeight="SemiBold" Margin="0,1,18,0"/>
+                    <RadioButton x:Name="AtN1" IsChecked="True" Content="N1" Foreground="White" Margin="0,0,18,0"/>
+                    <RadioButton x:Name="AtN2" Content="N2" Foreground="White"/>
+                  </WrapPanel>
+                  <UniformGrid Columns="2">
+                    <StackPanel Margin="0,0,6,0"><TextBlock Text="N&#186; do chamado *"/><TextBox x:Name="AtNumero" AutomationProperties.Name="N&#250;mero do chamado" MaxLength="50"/></StackPanel>
+                    <StackPanel Margin="6,0,0,0"><TextBlock Text="Analista *"/><TextBox x:Name="AtAnalista" AutomationProperties.Name="Analista"/></StackPanel>
+                    <StackPanel Margin="0,0,6,0"><TextBlock Text="Cliente"/><TextBox x:Name="AtCliente" AutomationProperties.Name="Cliente"/></StackPanel>
+                    <StackPanel Margin="6,0,0,0"><TextBlock Text="Solicitante"/><TextBox x:Name="AtSolicitante" AutomationProperties.Name="Solicitante"/></StackPanel>
+                  </UniformGrid>
+                  <TextBlock Text="Problema relatado *"/>
+                  <TextBox x:Name="AtProblema" Style="{StaticResource AtLongo}" AutomationProperties.Name="Problema relatado"/>
+                  <TextBlock x:Name="AtPC" TextWrapping="Wrap" Foreground="#AEC1CF" FontSize="13"/>
+                </StackPanel>
+              </Border>
+              <Button x:Name="AtIniciar" Style="{StaticResource Botao}" Background="#096F70" Foreground="White" Content="Iniciar atendimento" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+            </StackPanel>
+            <Border x:Name="AtCabecalho" Background="#152534" CornerRadius="12" Padding="16,12" Margin="0,0,0,14" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock x:Name="AtIdentidade" Foreground="#58DDCD" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock x:Name="AtQueixa" TextWrapping="Wrap" Margin="0,6"/>
+                <TextBlock x:Name="AtContexto" Foreground="#AEC1CF" FontSize="13" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Border>
+            <StackPanel x:Name="AtTrabalho" Visibility="Collapsed">
+              <StackPanel x:Name="AtRecebido" Visibility="Collapsed">
+                <TextBlock Text="Passagem recebida" Foreground="#58DDCD"/>
+                <TextBox x:Name="AtAnterior" Style="{StaticResource AtLongo}" AutomationProperties.Name="Passagem recebida" IsReadOnly="True" MaxHeight="120"/>
+              </StackPanel>
+              <WrapPanel Margin="0,0,0,10">
+                <Button x:Name="AtFerramentas" Style="{StaticResource Botao}" Background="#096F70" Content="Abrir ferramentas" Margin="0,0,8,6"/>
+                <Button x:Name="AtImportar" Style="{StaticResource Botao}" Content="Incluir triagem 365" Margin="0,0,8,6"/>
+              </WrapPanel>
+              <TextBlock Text="Notas internas &#183; testes, altera&#231;&#245;es, erros e refer&#234;ncias de evid&#234;ncias" TextWrapping="Wrap"/>
+              <TextBox x:Name="AtNotas" Style="{StaticResource AtLongo}" AutomationProperties.Name="Notas internas"/>
+              <TextBlock Text="Solu&#231;&#227;o aplicada ou pend&#234;ncia para o pr&#243;ximo n&#237;vel" TextWrapping="Wrap"/>
+              <TextBox x:Name="AtResultado" Style="{StaticResource AtLongo}" AutomationProperties.Name="Solu&#231;&#227;o ou pend&#234;ncia" MinHeight="60"/>
+              <TextBlock Text="O que informar ao cliente (opcional)" TextWrapping="Wrap"/>
+              <TextBox x:Name="AtPublico" Style="{StaticResource AtLongo}" AutomationProperties.Name="O que informar ao cliente" MinHeight="54"/>
+              <CheckBox x:Name="AtValidado" Content="Solu&#231;&#227;o validada com o solicitante" Foreground="White" Margin="0,0,0,14"/>
+              <WrapPanel>
+                <Button x:Name="AtEncerrar" Content="Revisar encerramento" Style="{StaticResource Botao}" Background="#096F70" Margin="0,0,8,6"/>
+                <Button x:Name="AtEscalar" Content="Escalar para N2" Style="{StaticResource Botao}" Margin="0,0,8,6"/>
+                <Button x:Name="AtDescartar" Content="Descartar ficha" Style="{StaticResource Link}" Foreground="#FFB340" Margin="6,0,0,6"/>
+              </WrapPanel>
+              <TextBlock x:Name="AtLinhaTitulo" FontSize="12" FontWeight="SemiBold" Foreground="#58DDCD" Margin="0,16,0,8" TextWrapping="Wrap"/>
+              <StackPanel x:Name="AtLinha"/>
+            </StackPanel>
+            <StackPanel x:Name="AtRevisao" Visibility="Collapsed">
+              <TextBlock x:Name="AtInstrucao" TextWrapping="Wrap" Foreground="#AEC1CF" Margin="0,0,0,12"/>
+              <DockPanel>
+                <Button x:Name="AtCopiarInterno" Style="{StaticResource Link}" Content="Copiar nota interna" DockPanel.Dock="Right"/>
+                <TextBlock x:Name="AtTipoNota" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
+              </DockPanel>
+              <TextBox x:Name="AtInterno" Style="{StaticResource AtLongo}" MinHeight="155" MaxHeight="245" AutomationProperties.Name="Nota interna"/>
+              <DockPanel>
+                <Button x:Name="AtCopiarCliente" Style="{StaticResource Link}" Content="Copiar resposta" DockPanel.Dock="Right"/>
+                <TextBlock Text="Resposta ao cliente" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBox x:Name="AtResposta" Style="{StaticResource AtLongo}" MinHeight="92" AutomationProperties.Name="Resposta ao cliente"/>
+              <WrapPanel x:Name="AtDecisao">
+                <Button x:Name="AtConfirmar" Style="{StaticResource Botao}" Background="#096F70" Margin="0,0,8,6"/>
+                <Button x:Name="AtVoltar" Content="Voltar &#224; ficha" Style="{StaticResource Botao}" Margin="0,0,8,6"/>
+              </WrapPanel>
+              <StackPanel x:Name="AtPassagem" Visibility="Collapsed">
+                <TextBlock Text="Quem vai assumir nesta esta&#231;&#227;o?"/>
+                <TextBox x:Name="AtSucessor" AutomationProperties.Name="Novo analista"/>
+                <Button x:Name="AtAssumir" Style="{StaticResource Botao}" Background="#096F70" HorizontalAlignment="Left" Margin="0,0,0,8"/>
+              </StackPanel>
+              <Button x:Name="AtNova" Content="Novo atendimento" Style="{StaticResource Botao}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+'@
   $TT_Suporte = @'
           <WrapPanel x:Name="FavoritosInicio" Margin="0,0,0,4"/>
           <StackPanel x:Name="AcoesN1" Margin="0,0,0,12">
@@ -3958,7 +4076,10 @@ if ($TT_Interface -eq 'nova') {
       </Border>
 '@
   $TT_Inicio = @'
-        <TextBlock DockPanel.Dock="Top" Text="Central de atendimento" Style="{StaticResource Titulao}" FontSize="26" Margin="0,0,0,12"/>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,8,12">
+          <Button x:Name="AtAcesso" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#096F70" Content="Novo atendimento" Margin="8,0,0,0"/>
+          <TextBlock Text="Central de atendimento" Style="{StaticResource Titulao}" FontSize="26" VerticalAlignment="Center"/>
+        </DockPanel>
         <Grid DockPanel.Dock="Top" Margin="0,0,8,16">
           <TextBox x:Name="Sintoma" AutomationProperties.Name="Sintomas ou ferramentas" Style="{StaticResource Caixa}" CaretBrush="White" Padding="38,10,74,10"/>
           <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Margin="14,0" VerticalAlignment="Center" Foreground="#58DDCD" IsHitTestVisible="False"/>
@@ -4139,7 +4260,7 @@ $TT_JanelaXaml = @'
           </StackPanel></Border>
         </StackPanel></ScrollViewer>
       </DockPanel>
-      <DockPanel x:Name="PagOpcoes" Visibility="Collapsed">
+<!--Ficha-->      <DockPanel x:Name="PagOpcoes" Visibility="Collapsed">
         <TextBlock x:Name="TituloSecao" DockPanel.Dock="Top" Style="{StaticResource Titulao}" Margin="0,0,0,14"/>
         <ScrollViewer x:Name="RolaOpcoes" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Opcoes" Margin="0,0,8,0"/></ScrollViewer>
       </DockPanel>
@@ -4206,7 +4327,7 @@ $TT_JanelaXaml = @'
 </Window>
 '@
 
-$TT_JanelaXaml = $TT_JanelaXaml.Replace('<!--Marca-->', $TT_Marca).Replace('<!--Inicio-->', $TT_Inicio).Replace('<!--Equipamento-->', $TT_Equipamento).Replace('<!--Suporte-->', $TT_Suporte).Replace('<!--N2-->', $TT_N2)
+$TT_JanelaXaml = $TT_JanelaXaml.Replace('<!--Marca-->', $TT_Marca).Replace('<!--Inicio-->', $TT_Inicio).Replace('<!--Equipamento-->', $TT_Equipamento).Replace('<!--Suporte-->', $TT_Suporte).Replace('<!--N2-->', $TT_N2).Replace('<!--Ficha-->', $TT_Ficha)
 $TT_CoresJanela = @{ texto = '#E8ECF2'; dim = '#AEC1CF'; ok = '#32D074'; aviso = '#FFB340'; erro = '#FF6961'; azul = '#58DDCD'; ciano = '#9AD2EC'; destaque = '#58DDCD'
   botao = '#096F70'; tecla = '#263145'; cartao = '#152534'; escolhido = '#123F45'; fundoPerigo = '#2A1518'; perigoVazio = '#7A2620'; perigoCheio = '#D92D20' }
 if ($TT_Interface -eq 'classica') {
@@ -4288,6 +4409,7 @@ $TT_JanelaCodigo = {
 
   # ---- paginas
   function Pagina([string]$Nome, [double]$De = 14) {
+    if ($c.PagChamado) { Mostra PagChamado ($Nome -eq 'PagChamado') }
     foreach ($n in 'PagInicio', 'PagOpcoes', 'PagCaminho', 'PagTarefa') { Mostra $n ($n -eq $Nome) }
     Chega $c[$Nome] X $De
   }
@@ -4321,6 +4443,7 @@ $TT_JanelaCodigo = {
   function Cancelar { if ($st.Espera -ne 'pergunta') { $st.Cancelou = $true }; Responder '0' }
   function Abrir([string]$Tecla, [int]$Passo = -1) {
     if ($st.Ocupado) { return }
+    if ($st.Ficha.Etapa -eq 'revisao') { IrAt; AvisoAt (FraseAt 'Volte &#224; ficha para registrar mais ferramentas ou confirme a revis&#227;o.'); return }
     # Aberta de dentro do caminho (tecla ou atalho do resultado): conta como o passo dela que falta fazer, e Voltar volta ao caminho
     $st.Rota = $c.PagCaminho.Visibility -eq 'Visible' -or ($c.PagTarefa.Visibility -eq 'Visible' -and $st.Rota)
     if ($st.Rota) { for ($k = 0; $k -lt $st.Cam.Passos.Count -and $Passo -lt 0; $k++) { if ($st.Cam.Passos[$k].Id -eq $Tecla -and -not $st.Res[$k]) { $Passo = $k } } }
@@ -4375,6 +4498,10 @@ $TT_JanelaCodigo = {
     if (-not $st.Relogio) { return }
     $seg = [int]$st.Relogio.Elapsed.TotalSeconds
     $st.Relogio = $null
+    if ($st.Ficha.Etapa -eq 'ativa') {
+      $estado=@('Cancelada','Finalizada','Com aviso','Com erro')[$resultado]
+      EventoAt $st.FerramentaAt $estado @('dim','ok','aviso','erro')[$resultado] (Tempo $seg)
+    }
     $linha = '{0:yyyy-MM-dd HH:mm:ss}|{1}|{2}|{3}' -f (Get-Date),$st.Tecla,$resultado,$seg
     $st.Historico = @($linha) + @($st.Historico | Select-Object -First 99)
     try {
@@ -4563,6 +4690,250 @@ $TT_JanelaCodigo = {
     $st.Consulta = @{ PS=$psConsulta; Fim=$psConsulta.BeginInvoke(); Corpo=$st.Corpo; Relogio=[Diagnostics.Stopwatch]::StartNew() }
   }
 
+  # Atendimento local. A ficha vive nos controles WPF e em $st.Ficha, nunca no historico do PC.
+  function FraseAt([string]$valor) { [Net.WebUtility]::HtmlDecode($valor) }
+  function DuracaoAt($f) {
+    $tempoAt = $f.Relogio.Elapsed
+    '{0:00}:{1:00}:{2:00}' -f [math]::Floor($tempoAt.TotalHours),$tempoAt.Minutes,$tempoAt.Seconds
+  }
+  function DestinoAt($f) { if ($f.Nivel -eq 'N1') { 'N2' } else { 'N1' } }
+  function AvisoAt($texto,$cor='aviso') {
+    $c.AtAviso.Foreground=$pincel[$cor]
+    $c.AtAviso.Text=$texto
+  }
+  function RelogioAt {
+    $f=$st.Ficha
+    if (-not $f) { return }
+    $duracao = DuracaoAt $f
+    if ($c.AtTempo.Text -ne $duracao) {
+      $c.AtTempo.Text=$duracao
+      if ($f.Etapa -eq 'ativa') { $st.NavAt.Text="$($f.Nivel)  $duracao" }
+    }
+  }
+  function EventoAt($nome,$estado,$tom,$detalhe) {
+    $f=$st.Ficha
+    if (-not $f -or $f.Etapa -ne 'ativa') { return }
+    $f.Eventos.Add(@{ Hora=Get-Date; Nome=$nome; Estado=$estado; Cor=$tom; Detalhe=$detalhe; Nivel=$f.Nivel; Analista=$f.Analista })
+  }
+  function GerarTextosAt($f,$notas,$resultado,[bool]$validado,[bool]$transferir) {
+    $destino = DestinoAt $f
+    $nl=[Environment]::NewLine
+    $tipo = if ($transferir) { "Passagem $($f.Nivel) -> $destino" } else { 'Encerramento' }
+    $linhas = @(
+      "$tipo | Chamado $($f.Numero)"
+      "Analista $($f.Nivel): $($f.Analista)"
+      if ($f.Cliente) { "Cliente: $($f.Cliente)" }
+      if ($f.Solicitante) { "Solicitante: $($f.Solicitante)" }
+      "Equipamento: $($Elo.Computador) | $($Elo.Equipamento)"
+      if ($st.WindowsAt) { "Sistema: $($st.WindowsAt)" }
+      ('{0} {1:dd/MM/yyyy HH:mm} | {2} {3:dd/MM/yyyy HH:mm} | {4} em atendimento' -f (FraseAt 'In&#237;cio'),$f.Inicio,(FraseAt 'Revis&#227;o'),$f.Revisado,(DuracaoAt $f))
+      ''
+      "Problema relatado: $($f.Problema)"
+      ''
+      'Atividades no TecnoTools'
+      foreach ($item in $f.Eventos) {
+        '{0:dd/MM HH:mm:ss} | {1} | {2} | {3} | {4} | {5}' -f $item.Hora,$item.Nivel,$item.Analista,$item.Nome,$item.Estado,$item.Detalhe
+      }
+      if (-not $f.Eventos.Count) { 'Nenhuma ferramenta executada durante a ficha.' }
+      if ($notas) { ''; FraseAt 'Notas internas e evid&#234;ncias'; $notas }
+      if ($Elo.Reinicio) { ''; 'O TecnoTools indica que o computador precisa ser reiniciado.' }
+      ''
+      if ($transferir) { (FraseAt 'Pend&#234;ncia para ') + $destino } else { FraseAt 'Resultado informado pelo analista' }
+      $resultado
+      if (-not $transferir) { if ($validado) { FraseAt 'Solu&#231;&#227;o validada com o solicitante.' } else { FraseAt 'Sem confirma&#231;&#227;o do solicitante registrada.' } }
+    )
+    # A mensagem externa nunca recebe notas, identificadores, nomes do PC ou saida dos comandos.
+    $cliente = if ($transferir) {
+      if ($destino -eq 'N2') { FraseAt 'Seu chamado precisa de uma an&#225;lise mais detalhada da equipe de segundo n&#237;vel. O atendimento continua em aberto.' }
+      else { FraseAt 'A pr&#243;xima etapa &#233; revisar o resultado com a equipe de primeiro n&#237;vel. O atendimento continua em aberto.' }
+    } elseif ($validado) {
+      FraseAt 'Conforme a valida&#231;&#227;o realizada com voc&#234;, o problema foi resolvido. Se voltar a acontecer, avise a equipe de suporte.'
+    } else {
+      FraseAt 'Por favor, teste novamente e nos informe se o problema persiste. Se ainda ocorrer, indique o hor&#225;rio e a mensagem de erro.'
+    }
+    @{ Interno=$linhas -join $nl; Cliente=$cliente }
+  }
+  function MostrarAt {
+    $f=$st.Ficha
+    $ativa=$f.Etapa -eq 'ativa'
+    $Elo.EmAtendimento=$ativa
+    $revisando=$f.Etapa -eq 'revisao'
+    $final=$f.Etapa -in 'fechada','transferida'
+    Mostra AtRecebido ([bool]$c.AtAnterior.Text)
+    Mostra AtCadastro (-not $f)
+    Mostra AtCabecalho ([bool]$f)
+    Mostra AtTrabalho $ativa
+    Mostra AtRevisao ($revisando -or $final)
+    Mostra AtDecisao $revisando
+    Mostra AtNova $final
+    Mostra AtPassagem ($f.Etapa -eq 'transferida')
+    $c.AtRolagem.ScrollToTop()
+    $c.AtTempo.Text=''
+    $c.AtAcesso.Content=if ($f) { 'Ver atendimento' } else { 'Novo atendimento' }
+    $Elo.Txt.novo=if ($f) { 'Ver atendimento' } else { 'Novo atendimento' }
+    $st.NavAt.Text='Atendimento'
+    if (-not $f) { $c.AtTitulo.Text='Novo atendimento'; return }
+    $destino=DestinoAt $f
+    $c.AtIdentidade.Text="$($f.Nivel)   /   $($f.Analista)   /   Chamado $($f.Numero)"
+    $c.AtQueixa.Text=$f.Problema
+    $c.AtContexto.Text=(@($f.Cliente,$f.Solicitante,$Elo.Computador,$f.Inicio.ToString('dd/MM HH:mm')) | Where-Object { $_ }) -join '   /   '
+    RelogioAt
+    if ($ativa) {
+      $c.AtTitulo.Text='Em atendimento'
+      $c.AtEscalar.Content=if ($destino -eq 'N2') { 'Escalar para N2' } else { 'Devolver ao N1' }
+      $c.AtLinhaTitulo.Text="LINHA DO TEMPO   /   $($f.Eventos.Count)"
+      $c.AtLinha.Children.Clear()
+      if (-not $f.Eventos.Count) { [void]$c.AtLinha.Children.Add((Texto 'As ferramentas executadas a partir de agora aparecem aqui.' dim 13)) }
+      foreach ($item in $f.Eventos) {
+        $x=@{Nome=$item.Nome; Estado=$item.Estado; Cor=$item.Cor; Detalhe="$($item.Hora.ToString('HH:mm:ss'))   /   $($item.Nivel)   /   $($item.Analista)   /   $($item.Detalhe)"}
+        $linha=Moldar (Conteudo $x) $pincel.cartao 10 '12,9'; $linha.Margin='0,0,0,6'
+        $c.AtLinha.Children.Insert(0,$linha)
+      }
+      return
+    }
+    $st.NavAt.Text=if ($revisando) { FraseAt 'Revis&#227;o' } elseif ($f.Transferir) { "Passagem $destino" } else { 'Encerrado' }
+    $c.AtTitulo.Text=if ($revisando) { 'Revisar textos' } elseif ($f.Transferir) { "Passagem para $destino" } else { 'Atendimento encerrado' }
+    $c.AtTipoNota.Text=if ($f.Transferir) { "Resumo para $destino" } else { 'Nota interna' }
+    $c.AtInstrucao.Text=if ($revisando) { FraseAt 'Edite os textos e copie cada um para o campo correto. A confirma&#231;&#227;o &#233; local e n&#227;o envia mensagens nem altera o chamado externo.' }
+      else { FraseAt 'Registro conclu&#237;do nesta janela. Cole os textos no sistema de chamados antes de sair ou iniciar outra ficha.' }
+    $c.AtConfirmar.Content=if ($f.Transferir) { "Confirmar passagem para $destino" } else { 'Confirmar encerramento' }
+    $c.AtAssumir.Content="Assumir como $destino"
+    $c.AtInterno.IsReadOnly=$c.AtResposta.IsReadOnly=$final
+  }
+  function IrAt {
+    if ($st.Ocupado) { return }
+    if ($c.Menu.SelectedItem.Tag.Painel -eq 'chamado') { Secao } else { $c.Menu.SelectedItem=$st.ItemAt }
+    $st.ItemAt.BringIntoView()
+  }
+  function LimparCaixaAt($campo) {
+    $campo.IsUndoEnabled=$false; $campo.Clear(); $campo.IsUndoEnabled=$true
+  }
+  function ReiniciarAt {
+    if ([Windows.MessageBox]::Show($w,(FraseAt 'Apagar a ficha, as revis&#245;es e as notas do 365 desta janela? Copie o que precisar antes de continuar.'),'Novo atendimento','YesNo','Question','No') -ne 'Yes') { return }
+    foreach ($nome in 'AtNumero','AtAnalista','AtCliente','AtSolicitante','AtProblema','AtNotas','AtResultado','AtInterno','AtResposta','AtSucessor','AtPublico','AtAnterior') {
+      LimparCaixaAt $c[$nome]
+    }
+    $c.AtLinha.Children.Clear()
+    $c.AtIdentidade.Text=$c.AtQueixa.Text=$c.AtContexto.Text=''
+    $c.AtN1.IsChecked=$true; $c.AtValidado.IsChecked=$false
+    $st.Ficha=$null
+    ZerarRoteirosAt
+    AvisoAt ''
+    MostrarAt
+    [void]$c.AtNumero.Focus()
+  }
+  function ZerarRoteirosAt {
+    [void](LimparFichas365 -Confirmado)
+    LimparCaixaAt $c.Notas365
+    $st.Cam=$null; $st.Passo=-1; $st.Fim=$false; $st.Res=@(); $st.Rota=$false
+    LimparCaixaAt $c.Sintoma
+    Mostra Ficha365 $false
+  }
+  function IniciarAt {
+    if ($st.Ficha) { return }
+    foreach ($nome in 'AtNumero','AtAnalista','AtProblema') {
+      if (-not $c[$nome].Text.Trim()) {
+        AvisoAt (FraseAt 'Preencha n&#250;mero, analista e problema relatado.')
+        [void]$c[$nome].Focus(); return
+      }
+    }
+    if (($st.Cam -or (TemNotas365)) -and [Windows.MessageBox]::Show($w,(FraseAt 'Iniciar uma ficha limpa? O roteiro em andamento e as notas do 365 ser&#227;o descartados.'),'Novo atendimento','YesNo','Question','No') -ne 'Yes') { return }
+    ZerarRoteirosAt
+    $st.Ficha=@{
+      Etapa='ativa'; Inicio=Get-Date; Relogio=[Diagnostics.Stopwatch]::StartNew()
+      Numero=$c.AtNumero.Text.Trim(); Analista=$c.AtAnalista.Text.Trim(); Cliente=$c.AtCliente.Text.Trim()
+      Solicitante=$c.AtSolicitante.Text.Trim(); Problema=$c.AtProblema.Text.Trim()
+      Nivel=$(if ($c.AtN2.IsChecked) { 'N2' } else { 'N1' })
+      Eventos=New-Object Collections.Generic.List[object]
+    }
+    AvisoAt ''
+    MostrarAt
+  }
+  function RevisarAt([bool]$transferir) {
+    $f=$st.Ficha
+    if ($f.Etapa -ne 'ativa') { return }
+    if (-not $c.AtResultado.Text.Trim()) {
+      AvisoAt $(if ($transferir) { FraseAt 'Descreva a pend&#234;ncia para o pr&#243;ximo n&#237;vel.' } else { 'Descreva o resultado do atendimento.' })
+      [void]$c.AtResultado.Focus(); return
+    }
+    $f.Revisado=Get-Date; $f.Relogio.Stop(); $f.Transferir=$transferir
+    $rascunho=GerarTextosAt $f $c.AtNotas.Text.Trim() $c.AtResultado.Text.Trim() $c.AtValidado.IsChecked $transferir
+    if ($c.AtPublico.Text.Trim()) { $rascunho.Cliente=$c.AtPublico.Text.Trim()+[Environment]::NewLine+[Environment]::NewLine+$rascunho.Cliente }
+    $f.Etapa='revisao'; $f.Rascunho=$rascunho
+    $c.AtInterno.Text=$rascunho.Interno
+    $c.AtResposta.Text=$rascunho.Cliente
+    AvisoAt ''
+    MostrarAt
+  }
+  function VoltarAt {
+    $f=$st.Ficha
+    if ($f.Etapa -ne 'revisao') { return }
+    if (($c.AtInterno.Text -cne $f.Rascunho.Interno -or $c.AtResposta.Text -cne $f.Rascunho.Cliente) -and
+        [Windows.MessageBox]::Show($w,(FraseAt 'Voltar &#224; ficha e descartar as edi&#231;&#245;es feitas na revis&#227;o?'),'Atendimento','YesNo','Question','No') -ne 'Yes') { return }
+    $f.Etapa='ativa'; $f.Relogio.Start()
+    AvisoAt ''
+    MostrarAt
+  }
+  function ConfirmarAt {
+    $f=$st.Ficha
+    if ($f.Etapa -ne 'revisao') { return }
+    if (-not $c.AtInterno.Text.Trim() -or -not $c.AtResposta.Text.Trim()) { AvisoAt 'Preencha os dois textos antes de confirmar.'; return }
+    $f.Etapa=if ($f.Transferir) { 'transferida' } else { 'fechada' }
+    AvisoAt ''
+    MostrarAt
+  }
+  function AssumirAt {
+    $f=$st.Ficha
+    if ($f.Etapa -ne 'transferida') { return }
+    $sucessor=$c.AtSucessor.Text.Trim()
+    if (-not $sucessor) { AvisoAt 'Informe o nome de quem vai assumir.'; [void]$c.AtSucessor.Focus(); return }
+    $c.AtAnterior.Text=$c.AtInterno.Text
+    $f.Etapa='ativa'
+    $alvo=DestinoAt $f
+    EventoAt "Passagem para $alvo" 'Confirmada' azul $c.AtResultado.Text.Trim()
+    $f.Nivel=$alvo; $f.Analista=$sucessor; $f.Relogio.Start()
+    foreach ($nome in 'AtSucessor','AtResultado','AtPublico','AtInterno','AtResposta') { LimparCaixaAt $c[$nome] }
+    $c.AtValidado.IsChecked=$false
+    AvisoAt ''
+    MostrarAt
+  }
+  function PrepararAt {
+    $c.AtPC.Text="$($Elo.Computador)   /   $($Elo.Equipamento)"
+    foreach ($campo in 'AtNumero','AtAnalista','AtProblema','AtInterno','AtResposta','AtSucessor','AtNotas','AtResultado','AtPublico') {
+      $c[$campo].Add_TextChanged({ AvisoAt '' })
+    }
+    $c.AtAcesso.Add_Click({ IrAt })
+    $c.AtIniciar.Add_Click({ IniciarAt })
+    $c.AtFerramentas.Add_Click({ $c.Menu.SelectedIndex=0 })
+    $c.AtEncerrar.Add_Click({ RevisarAt $false })
+    $c.AtEscalar.Add_Click({ RevisarAt $true })
+    $c.AtConfirmar.Add_Click({ ConfirmarAt })
+    $c.AtVoltar.Add_Click({ VoltarAt })
+    $c.AtAssumir.Add_Click({ AssumirAt })
+    $c.AtNova.Add_Click({ ReiniciarAt })
+    $c.AtDescartar.Add_Click({ ReiniciarAt })
+    $c.AtImportar.Add_Click({
+      $resumos=@(foreach ($b in $c.Guias365.Children) {
+        if ($b.Tag.Notas.Trim() -or $b.Tag.Marcados -contains $true) { Resumo365 $b.Tag }
+      })
+      if (-not $resumos.Count) { AvisoAt 'Preencha um roteiro do Microsoft 365 na tela inicial antes de incluir.'; return }
+      foreach ($resumo in $resumos) {
+        if (-not $c.AtNotas.Text.Contains($resumo)) { $c.AtNotas.AppendText([string]$(if ($c.AtNotas.Text) { [Environment]::NewLine }) + $resumo) }
+      }
+      AvisoAt (FraseAt 'Triagem inclu&#237;da nas notas internas.') ok
+    })
+    foreach ($b in $c.AtCopiarInterno,$c.AtCopiarCliente) {
+      $b.Add_Click({ param($o,$ev)
+        $interno=$o -eq $c.AtCopiarInterno
+        $campo=if ($interno) { $c.AtInterno } else { $c.AtResposta }
+        if (-not $campo.Text.Trim()) { AvisoAt 'Campo vazio.'; return }
+        try {
+          [Windows.Clipboard]::SetText($campo.Text)
+          AvisoAt $(if ($interno) { 'Nota interna copiada. Cole somente no campo interno.' } else { 'Resposta ao cliente copiada.' }) ok
+        } catch { AvisoAt 'Falha ao copiar. Selecione o texto manualmente.' }
+      })
+    }
+  }
   function Secao {
     if ($st.Espera -in 'lista', 'escolha', 'campo', 'continua') { $st.Ir = $true; Cancelar; return }   # sai da opcao; a pagina abre quando ela terminar
     if ($st.Ocupado) { return }
@@ -4570,6 +4941,7 @@ $TT_JanelaCodigo = {
     if ($i -le 0) { Problemas; Pagina PagInicio; return }
     $x = $c.Menu.SelectedItem.Tag; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
     $st.Vista = $x.Painel
+    if ($x.Painel -eq 'chamado') { MostrarAt; Pagina PagChamado; return }
     if ($c.Sintoma -and $st.AvisoFav) { InfoPainel 'Os favoritos desta sessao nao puderam ser salvos.' aviso }
     if ($x.Painel -eq 'favoritos') { MostrarFavoritos }
     elseif ($x.Painel -eq 'historico') { MostrarHistorico }
@@ -4586,9 +4958,9 @@ $TT_JanelaCodigo = {
     }
     $false
   }
-  function LimparFichas365 {
+  function LimparFichas365([switch]$Confirmado) {
     if (-not (TemNotas365)) { return $true }
-    if ([Windows.MessageBox]::Show($w, 'Apagar todas as notas e marcas do Microsoft 365 para iniciar outro atendimento?', 'Microsoft 365', 'YesNo', 'Question', 'No') -ne 'Yes') { return $false }
+    if (-not $Confirmado -and [Windows.MessageBox]::Show($w, 'Apagar todas as notas e marcas do Microsoft 365 para iniciar outro atendimento?', 'Microsoft 365', 'YesNo', 'Question', 'No') -ne 'Yes') { return $false }
     foreach ($b in $c.Guias365.Children) {
       $b.Tag.Notas = ''
       $b.Tag.Marcados = [bool[]]::new($b.Tag.Itens.Count)
@@ -4758,6 +5130,7 @@ $TT_JanelaCodigo = {
   }
   function Encerrar { Abrir 'T' ($st.Cam.Passos.Count - 1); $st.Fim = $true }
   function Novo {
+    if ($st.Ficha) { IrAt; return }
     if ($c.Sintoma) {
       if (-not (LimparFichas365)) { return }
       $c.Sintoma.Clear()
@@ -4878,15 +5251,20 @@ $TT_JanelaCodigo = {
   function Tratar($m) {
     if ($st.Ir -and $m.T -in 'lista', 'escolha', 'campo', 'continua') { $Elo.Respostas.Add('0'); return }
     switch ($m.T) {
+      'atividade' { EventoAt $m.Nome $m.Estado $m.Cor $m.Detalhe }
       'dados' {
         foreach ($x in $m.Linhas) {
+          if ($c.PagChamado -and $x.Rotulo -eq 'Windows') { $st.WindowsAt=$x.Valor }
           $p = New-Object Windows.Controls.StackPanel; $p.Margin = '0,8,16,0'; [void]$p.Children.Add((Texto $x.Rotulo dim 12.5)); [void]$p.Children.Add((Texto $x.Valor))
           if ($x.Uso) { $f = Moldar $null $pincel.tecla 2 '0'; $f.Height = 4; $f.Margin = '0,6,0,0'; $b = Moldar $null $pincel[$(if ($x.Uso -ge .93) { 'erro' } elseif ($x.Uso -ge .85) { 'aviso' } else { 'azul' })] 2 '0'; $b.Height = 4; $f.Child = $b; [void]$p.Children.Add($f); Anima $b SX 0, $x.Uso 900 }
           [void]$c.Dados.Children.Add($p)
         }
       }
       'inicio' {
-        if ($c.Sintoma) { $st.Relogio = [Diagnostics.Stopwatch]::StartNew() }
+        if ($c.Sintoma) {
+          $st.Relogio = [Diagnostics.Stopwatch]::StartNew()
+          $st.FerramentaAt = if ($m.Tecla -like 'office-*') { "$($m.Titulo) - $($m.Detalhe)" } else { $m.Titulo }
+        }
         $st.Ocupado = $true; $st.Ir = $false; $st.Cancelou = $false; $st.Mudou = $false; $st.Tecla = $m.Tecla; $st.Inicio = $null; $st.Soma = 0; $st.Fez = 0
         $c.TituloTarefa.Text = $m.Titulo; $c.Fase.Text = $m.Detalhe; $c.Fase.Foreground = $pincel.dim; Limpa; Trilha; Area $false; Trabalhando; Pagina PagTarefa
       }
@@ -4978,6 +5356,7 @@ $TT_JanelaCodigo = {
     $paineis = @()
     if ($c.Sintoma) {
       $paineis = @(
+        @{ Nome='Atendimento'; Icone='E77F'; Painel='chamado' }
         @{ Nome='Sa'+[char]250+'de do PC'; Icone='E9D9'; Painel='saude' }
         @{ Nome='Favoritos'; Icone='E735'; Painel='favoritos' }
         @{ Nome='Impressoras'; Icone='E749'; Painel='impressoras' }
@@ -4987,6 +5366,7 @@ $TT_JanelaCodigo = {
     foreach ($x in @(@{ Nome = $inicio; Icone = 'E80F' }) + $paineis + @($Elo.Secoes)) {
       $d = New-Object Windows.Controls.StackPanel; $d.Orientation = 'Horizontal'; $i = Desenho $x.Icone azul 16; $i.Margin = '0,0,12,0'; [void]$d.Children.Add($i)
       $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; $li.Tag=$x; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
+      if ($x.Painel -eq 'chamado') { $st.NavAt=$t; $st.ItemAt=$li }
     }
     if ($c.Sintoma) {
       $Elo.Cenas['rede-rapida'] = $Elo.Cenas.N
@@ -4998,6 +5378,7 @@ $TT_JanelaCodigo = {
       $Elo.Cenas['office-n1'] = $Elo.Cenas['office-n2'] = $Elo.Cenas.O
       $Elo.Cenas['fila-local'] = $Elo.Cenas['teste-local'] = $Elo.Cenas.I
       IniciarPaineis
+      PrepararAt
       $c.OfficeN1.Add_Click({ Abrir 'office-n1' })
       $c.OfficeN2.Add_Click({ Abrir 'office-n2' })
       Preparar365
@@ -5060,6 +5441,7 @@ $TT_JanelaCodigo = {
         if ($e.Key -eq 'Escape' -and $c.Sintoma.IsFocused) { $e.Handled = $true; $c.Sintoma.Clear(); [void]$c.Menu.SelectedItem.Focus(); return }
       }
       $tarefa = $c.PagTarefa.Visibility -eq 'Visible'; $foco = [Windows.Input.Keyboard]::FocusedElement
+      if ($c.PagChamado -and $c.PagChamado.IsVisible) { return }
       if ($e.Key -eq 'Escape') {
         if (-not $tarefa -and $c.PagCaminho.Visibility -eq 'Visible') { $e.Handled = $true; $c.Menu.SelectedIndex = 0; Secao; return }
         if (-not $tarefa -or $st.Espera -in '', 'parar') { return }
@@ -5079,6 +5461,11 @@ $TT_JanelaCodigo = {
     })
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
     $w.Add_Closing({ param($o, $e)
+      if (-not $Elo.Encerrar -and $c.PagChamado -and ($st.Ficha -or $c.AtNumero.Text -or $c.AtProblema.Text -or $c.AtAnalista.Text -or $c.AtCliente.Text -or $c.AtSolicitante.Text)) {
+        if ([Windows.MessageBox]::Show($w,(FraseAt 'A ficha e os textos ser&#227;o perdidos ao sair. Fechar mesmo assim?'),'Atendimento','YesNo','Question','No') -ne 'Yes') {
+          $e.Cancel=$true; $Elo.Texto=$false; return
+        }
+      }
       if ($Elo.Encerrar -or -not $st.Ocupado -or $st.Espera -notin '', 'parar', 'fechar') { return }
       $e.Cancel = $true
       if ($Elo.Texto) { $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para trocar de menu.'; return }
@@ -5089,6 +5476,7 @@ $TT_JanelaCodigo = {
     $tempo.Add_Tick({
       if ($Elo.Encerrar) { $w.Close(); return }
       if ($c.Sintoma) { AtualizarPainel }
+      if ($st.Ficha.Etapa -eq 'ativa') { RelogioAt }
       $m = $null; $n = 0
       while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
       if ($n) { $c.Saida.ScrollToEnd() }
