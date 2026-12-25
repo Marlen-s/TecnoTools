@@ -140,15 +140,32 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
-### Modo atendimento na interface nova (2.20)
+### Modo atendimento na interface nova (2.21)
 
 1. Abra **Novo atendimento** e informe número do chamado, analista e problema relatado. Escolha N1 ou N2. Cliente e solicitante são opcionais.
 2. Inicie a ficha e use as ferramentas normalmente. Volte por **Atendimento** para consultar a linha do tempo e registrar observações. A execução de uma ferramenta não comprova que a falha foi resolvida.
 3. Para **Escalar para N2** ou **Devolver ao N1**, descreva o que falta fazer. Para encerrar, descreva o resultado e marque a validação somente se o solicitante confirmou a solução.
 4. Revise e copie separadamente a nota interna e a resposta ao cliente. Somente o campo público complementa a mensagem sugerida ao cliente. O cronômetro pausa durante a revisão e enquanto o próximo analista não assume.
-5. Confirme a passagem ou o encerramento. Na mesma janela, o próximo analista pode informar o nome e assumir a ficha com a linha do tempo. Em outro computador, use o resumo copiado no sistema de chamados.
+5. Confirme a passagem ou o encerramento. Na mesma janela, o próximo analista pode informar o nome e assumir a ficha com a linha do tempo. Para outro computador, use a exportação abaixo.
 
-**A confirmação é local.** O TecnoTools não envia mensagens nem atualiza o sistema de chamados. Registre os textos nesse sistema antes de fechar a janela, reiniciar o PC ou começar outra ficha. A ficha fica em memória e os dados digitados não entram no histórico do equipamento.
+**A confirmação é local.** O TecnoTools não envia mensagens nem atualiza o sistema de chamados. Copie os textos para esse sistema antes de encerrar. Confirmar o encerramento ou descartar a ficha remove a cópia de recuperação. Os arquivos exportados continuam onde foram salvos.
+
+#### Continuar depois de reiniciar
+
+O salvamento começa em **Iniciar atendimento**. Há uma ficha pendente por perfil do Windows. O TecnoTools salva após alterações, a cada dez segundos de atendimento ativo e ao fechar. Antes de reiniciar, confira o horário de **Salvo neste perfil do Windows**. Em uma interrupção abrupta, vale a última gravação concluída.
+
+Abra a interface nova novamente com a mesma conta que executou o PowerShell elevado e selecione **Continuar atendimento**. O tempo fora do aplicativo fica excluído. A ficha recupera o estágio, as notas, os roteiros 365, a linha do tempo e os textos em revisão. Uma tarefa interrompida não é executada de novo.
+
+A ficha usa a proteção de dados do Windows (DPAPI, usuário atual) em `HKCU\Software\TecnoTools\Atendimento`, separada do histórico. Quem usa a mesma conta do Windows pode retomar a ficha. Em máquinas de clientes com conta compartilhada, transfira e descarte a ficha local antes de deixar o equipamento.
+
+#### Transferir para outro analista ou PC
+
+1. Na ficha ativa, clique em **Exportar .ttat**. Para mudar de nível, confirme a passagem antes de exportar. Se estiver revisando, volte à ficha ou confirme a passagem.
+2. Crie e confirme uma senha exclusiva com pelo menos 12 caracteres. Salve com um nome novo. A cópia inclui notas internas e roteiros 365. Envie o arquivo por um canal autorizado e a senha por outro. Não há recuperação da senha.
+3. No destino, abra **Novo atendimento → Importar .ttat** com o formulário vazio. Informe o nome de quem assume, a senha e escolha o arquivo. Uma ficha pendente precisa ser concluída ou descartada antes da importação.
+4. Confira o chamado, o nível e o equipamento de origem. **As ferramentas atuam no PC onde o TecnoTools está aberto.** Importar não estabelece acesso remoto. As cópias são independentes e não sincronizam. Após confirmar o recebimento, descarte a cópia de origem e remova o arquivo quando não for mais necessário.
+
+O formato TTAT1 usa PBKDF2-HMAC-SHA256 com 600 mil iterações e sal aleatório, AES-256-CBC com IV aleatório e HMAC-SHA256 verificado antes da decifragem. O limite da ficha é 1.000.000 bytes de JSON e 5.000 eventos.
 
 ### Painéis da interface nova
 

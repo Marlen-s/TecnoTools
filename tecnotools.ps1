@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.20.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.21.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -3919,6 +3919,9 @@ if ($TT_Interface -eq 'nova') {
   $TT_Ficha = @'
       <DockPanel x:Name="PagChamado" Visibility="Collapsed" Margin="0,0,8,0">
         <DockPanel.Resources>
+          <Style TargetType="PasswordBox" BasedOn="{StaticResource Caixa}">
+            <Setter Property="CaretBrush" Value="White"/><Setter Property="Background" Value="#101D2A"/>
+          </Style>
           <Style TargetType="TextBox" BasedOn="{StaticResource Caixa}">
             <Setter Property="CaretBrush" Value="White"/><Setter Property="Padding" Value="11,8"/>
             <Setter Property="Margin" Value="0,5,0,12"/><Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
@@ -3934,10 +3937,42 @@ if ($TT_Interface -eq 'nova') {
           <TextBlock x:Name="AtTitulo" Style="{StaticResource Titulao}" Text="Novo atendimento"/>
         </DockPanel>
         <TextBlock x:Name="AtAviso" DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#FFB340" Margin="0,8,0,0"/>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+          <Button DockPanel.Dock="Right" x:Name="AtArquivo" Style="{StaticResource Botao}" Content="Importar .ttat" Margin="8,0,0,0"/>
+          <TextBlock x:Name="AtSalvo" Foreground="#AEC1CF" VerticalAlignment="Center" TextWrapping="Wrap"/>
+        </DockPanel>
         <ScrollViewer x:Name="AtRolagem" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False">
           <StackPanel Margin="0,0,8,0">
+            <StackPanel x:Name="AtPendente" Visibility="Collapsed">
+              <Border Background="#152534" CornerRadius="12" Padding="16" Margin="0,0,0,14">
+                <StackPanel>
+                  <TextBlock x:Name="AtResumo" FontWeight="SemiBold" Foreground="#58DDCD" TextWrapping="Wrap"/>
+                  <TextBlock Text="O tempo fora do TecnoTools n&#227;o entra na dura&#231;&#227;o. Para importar outra ficha, conclua ou descarte esta primeiro." Margin="0,8,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Border>
+              <WrapPanel>
+                <Button x:Name="AtRetomar" Style="{StaticResource Botao}" Background="#096F70" Content="Continuar atendimento" Margin="0,0,8,0"/>
+                <Button x:Name="AtExcluir" Style="{StaticResource Link}" Content="Descartar ficha salva"/>
+              </WrapPanel>
+            </StackPanel>
+            <Border x:Name="AtTroca" Background="#152534" CornerRadius="12" Padding="16" Margin="0,0,0,12" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock x:Name="AtAjuda" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                <TextBox x:Name="AtResponsavel" AutomationProperties.Name="Analista que assume"/>
+                <TextBlock Text="Senha do arquivo (12 ou mais caracteres)"/>
+                <PasswordBox x:Name="AtSenha" MaxLength="256" Padding="8" Margin="0,5,0,8" AutomationProperties.Name="Senha do arquivo"/>
+                <StackPanel x:Name="AtRepetir">
+                  <TextBlock Text="Confirme a senha"/>
+                  <PasswordBox x:Name="AtConfirmaSenha" MaxLength="256" Padding="8" Margin="0,5,0,8" AutomationProperties.Name="Confirme a senha"/>
+                </StackPanel>
+                <WrapPanel>
+                  <Button x:Name="AtEscolher" Style="{StaticResource Botao}" Background="#096F70" Content="Escolher arquivo..." Margin="0,0,8,0"/>
+                  <Button x:Name="AtCancelar" Style="{StaticResource Link}" Content="Cancelar"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
             <StackPanel x:Name="AtCadastro">
-              <TextBlock Text="A ficha fica nesta janela. Copie os textos antes de sair. N&#227;o inclua senhas nem c&#243;digos de acesso." Foreground="#AEC1CF" TextWrapping="Wrap" Margin="0,0,0,16"/>
+              <TextBlock Text="Depois de iniciar, a ficha fica salva neste perfil do Windows at&#233; encerrar ou descartar. N&#227;o inclua senhas nem c&#243;digos de acesso." Foreground="#AEC1CF" TextWrapping="Wrap" Margin="0,0,0,16"/>
               <Border Background="#101D2A" CornerRadius="14" Padding="18,16">
                 <StackPanel>
                   <WrapPanel Margin="0,0,0,14">
@@ -4409,6 +4444,7 @@ $TT_JanelaCodigo = {
 
   # ---- paginas
   function Pagina([string]$Nome, [double]$De = 14) {
+    if ($c.AtTroca -and $Nome -ne 'PagChamado' -and $c.AtTroca.Visibility -eq 'Visible') { FecharTrocaAt }
     if ($c.PagChamado) { Mostra PagChamado ($Nome -eq 'PagChamado') }
     foreach ($n in 'PagInicio', 'PagOpcoes', 'PagCaminho', 'PagTarefa') { Mostra $n ($n -eq $Nome) }
     Chega $c[$Nome] X $De
@@ -4443,6 +4479,7 @@ $TT_JanelaCodigo = {
   function Cancelar { if ($st.Espera -ne 'pergunta') { $st.Cancelou = $true }; Responder '0' }
   function Abrir([string]$Tecla, [int]$Passo = -1) {
     if ($st.Ocupado) { return }
+    if ($Tecla -eq 'reiniciar' -and $st.Ficha -and $st.Ficha.Etapa -ne 'fechada' -and -not (GravarAt)) { IrAt; return }
     if ($st.Ficha.Etapa -eq 'revisao') { IrAt; AvisoAt (FraseAt 'Volte &#224; ficha para registrar mais ferramentas ou confirme a revis&#227;o.'); return }
     # Aberta de dentro do caminho (tecla ou atalho do resultado): conta como o passo dela que falta fazer, e Voltar volta ao caminho
     $st.Rota = $c.PagCaminho.Visibility -eq 'Visible' -or ($c.PagTarefa.Visibility -eq 'Visible' -and $st.Rota)
@@ -4690,10 +4727,263 @@ $TT_JanelaCodigo = {
     $st.Consulta = @{ PS=$psConsulta; Fim=$psConsulta.BeginInvoke(); Corpo=$st.Corpo; Relogio=[Diagnostics.Stopwatch]::StartNew() }
   }
 
-  # Atendimento local. A ficha vive nos controles WPF e em $st.Ficha, nunca no historico do PC.
+  # Atendimento local. A ficha protegida e separada do historico do PC.
   function FraseAt([string]$valor) { [Net.WebUtility]::HtmlDecode($valor) }
+  # TTAT1: identificador, sal aleatorio (16), IV (16), AES-256-CBC e HMAC-SHA256 de todo o prefixo.
+  function PacoteAt([byte[]]$dados,[string]$senha,[bool]$abrir) {
+    if ($senha.Trim().Length -lt 12 -or $senha.Length -gt 256) { throw 'Senha invalida' }
+    $marca=[Text.Encoding]::ASCII.GetBytes('TTAT1')
+    $aes=[Security.Cryptography.Aes]::Create()
+    $kdf=$mac=$transform=$chaves=$null
+    try {
+      if ($abrir) {
+        if ($dados.Length -lt 85 -or $dados.Length -gt 1048576 -or ($dados.Length-69)%16 -or
+            [Text.Encoding]::ASCII.GetString($dados,0,5) -cne 'TTAT1') { throw 'Formato invalido' }
+        $sal=[byte[]]$dados[5..20]
+        $aes.IV=[byte[]]$dados[21..36]
+      } else {
+        $sal=[byte[]]::new(16)
+        $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($sal) } finally { $rng.Dispose() }
+        $aes.GenerateIV()
+      }
+      $kdf=[Security.Cryptography.Rfc2898DeriveBytes]::new($senha,$sal,600000,[Security.Cryptography.HashAlgorithmName]::SHA256)
+      $chaves=$kdf.GetBytes(64)
+      $aes.Key=[byte[]]$chaves[0..31]
+      $mac=[Security.Cryptography.HMACSHA256]::new([byte[]]$chaves[32..63])
+      if ($abrir) {
+        $n=$dados.Length-32
+        $tag=$mac.ComputeHash($dados,0,$n)
+        $dif=0
+        for ($i=0;$i -lt 32;$i++) { $dif=$dif -bor ($tag[$i] -bxor $dados[$n+$i]) }
+        if ($dif) { throw 'Autenticacao invalida' }
+        $transform=$aes.CreateDecryptor()
+        return ,$transform.TransformFinalBlock($dados,37,($n-37))
+      }
+      $transform=$aes.CreateEncryptor()
+      $cifra=$transform.TransformFinalBlock($dados,0,$dados.Length)
+      $prefixo=[byte[]]($marca+$sal+$aes.IV+$cifra)
+      return ,([byte[]]($prefixo+$mac.ComputeHash($prefixo)))
+    } finally {
+      foreach ($obj in $transform,$aes,$mac,$kdf) { if ($obj) { $obj.Dispose() } }
+      if ($chaves) { [Array]::Clear($chaves,0,$chaves.Length) }
+    }
+  }
+  # Apenas dados da ficha. Sem objetos WPF, senhas, credenciais ou comandos.
+  function DadosAt {
+    $f=$st.Ficha
+    $campos=@{}
+    foreach ($nome in $st.CamposAt) { $campos[$nome]=$c[$nome].Text }
+    $dados=@{
+      Formato=1; Salvo=[datetime]::Now.Ticks; Inicio=$f.Inicio.Ticks
+      Tempo=($f.Acumulado+$f.Relogio.Elapsed).Ticks; Etapa=$f.Etapa
+      PC=$f.PC; Modelo=$f.Modelo; Sistema=$f.Sistema; Nivel=$f.Nivel
+      Transferir=[bool]$f.Transferir; Validado=[bool]$c.AtValidado.IsChecked
+      Campos=$campos; Rascunho=$f.Rascunho
+      Guias=@(foreach ($b in $c.Guias365.Children) { @{ Notas=$b.Tag.Notas; Marcas=$b.Tag.Marcados } })
+      Eventos=@(foreach ($item in $f.Eventos) {
+        @{ Hora=$item.Hora.Ticks; Nome=$item.Nome; Estado=$item.Estado; Cor=$item.Cor
+           Detalhe=$item.Detalhe; Nivel=$item.Nivel; Analista=$item.Analista }
+      })
+    }
+    $bytes=[Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $dados -Depth 7 -Compress -ErrorAction Stop))
+    if ($bytes.Length -gt 1000000 -or $f.Eventos.Count -gt 5000) { throw 'Ficha grande demais' }
+    return ,$bytes
+  }
+  function LerDadosAt([byte[]]$bytes) {
+    if ($bytes.Length -gt 1000000) { throw 'Ficha grande demais' }
+    $opcoes=@{}
+    if ($PSVersionTable.PSVersion -ge [version]'7.5') { $opcoes.DateKind='String' }
+    $d=ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes)) -ErrorAction Stop @opcoes
+    if ($d -is [array] -or $d.Formato -ne 1 -or $d.Etapa -cnotin 'ativa','revisao','transferida' -or
+        $d.Nivel -cnotin 'N1','N2' -or $d.Validado -isnot [bool] -or $d.Transferir -isnot [bool] -or
+        $d.Eventos -isnot [array] -or $d.Eventos.Count -gt 5000 -or $d.Guias.Count -ne $c.Guias365.Children.Count -or
+        $d.Tempo -lt 0 -or $d.Tempo -gt [timespan]::FromDays(3650).Ticks -or -not $d.PC) { throw 'Ficha invalida' }
+    foreach ($nome in $st.CamposAt) {
+      if ($d.Campos.$nome -isnot [string]) { throw 'Campo invalido' }
+    }
+    if (-not ($d.Campos.AtNumero.Trim() -and $d.Campos.AtAnalista.Trim() -and $d.Campos.AtProblema.Trim())) { throw 'Ficha incompleta' }
+    for ($i=0;$i -lt $d.Guias.Count;$i++) {
+      $g=$d.Guias[$i]
+      if ($g.Notas -isnot [string] -or $g.Marcas.Count -ne $c.Guias365.Children[$i].Tag.Itens.Count) { throw 'Roteiro invalido' }
+      foreach ($marca in $g.Marcas) { if ($marca -isnot [bool]) { throw 'Marca invalida' } }
+    }
+    $eventos=New-Object Collections.Generic.List[object]
+    foreach ($item in $d.Eventos) {
+      if ($item.Nivel -notin 'N1','N2' -or -not $pincel.ContainsKey([string]$item.Cor)) { throw 'Evento invalido' }
+      $eventos.Add(@{ Hora=[datetime]::new([long]$item.Hora); Nome=[string]$item.Nome; Estado=[string]$item.Estado
+        Cor=[string]$item.Cor; Detalhe=[string]$item.Detalhe; Nivel=[string]$item.Nivel; Analista=[string]$item.Analista })
+    }
+    $f=@{
+      Inicio=[datetime]::new([long]$d.Inicio); Salvo=[datetime]::new([long]$d.Salvo)
+      Acumulado=[timespan]::FromTicks([long]$d.Tempo); Relogio=[Diagnostics.Stopwatch]::new()
+      PC=[string]$d.PC; Modelo=[string]$d.Modelo; Sistema=[string]$d.Sistema
+      Numero=$d.Campos.AtNumero; Analista=$d.Campos.AtAnalista; Cliente=$d.Campos.AtCliente
+      Solicitante=$d.Campos.AtSolicitante; Problema=$d.Campos.AtProblema
+      Etapa=$d.Etapa; Nivel=$d.Nivel; Eventos=$eventos; Transferir=$d.Transferir
+      Rascunho=@{ Interno=[string]$d.Rascunho.Interno; Cliente=[string]$d.Rascunho.Cliente }
+    }
+    @{ Ficha=$f; Campos=$d.Campos; Guias=$d.Guias; Validado=$d.Validado }
+  }
+  function EstadoSalvoAt($texto,$cor='dim') {
+    $c.AtSalvo.Foreground=$pincel[$cor]; $c.AtSalvo.Text=$texto
+  }
+  function GravarAt([switch]$Apagar) {
+    # Verifica a revisao sob exclusao mutua para uma segunda janela nao sobrescrever a primeira.
+    $trava=$chave=$null; $entrou=$false
+    try {
+      if (-not $Apagar) {
+        $blob=[Security.Cryptography.ProtectedData]::Protect((DadosAt),$null,'CurrentUser')
+      }
+      $trava=[Threading.Mutex]::new($false,'Local\TecnoTools.Atendimento.1')
+      try { $entrou=$trava.WaitOne(1500) } catch [Threading.AbandonedMutexException] { $entrou=$true }
+      if (-not $entrou) { throw 'Ocupado' }
+      $chave=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Elo.ChaveAt)
+      $atual=$chave.GetValue('Ficha')
+      $rev=if ($null -eq $atual) { '' } else { [Convert]::ToBase64String($atual) }
+      if ($rev -cne $st.RevisaoAt) { throw 'Conflito' }
+      if ($Apagar) {
+        $chave.DeleteValue('Ficha',$false); $st.RevisaoAt=''
+        EstadoSalvoAt 'Sem ficha salva neste perfil.'
+      } else {
+        $chave.SetValue('Ficha',$blob,[Microsoft.Win32.RegistryValueKind]::Binary)
+        $st.RevisaoAt=[Convert]::ToBase64String($blob)
+        EstadoSalvoAt ("Salvo neste perfil do Windows  /  {0:HH:mm:ss}" -f (Get-Date)) ok
+      }
+      $st.AlteradoAt=$false
+      return $true
+    } catch {
+      if (-not $Apagar) { $st.AlteradoAt=$true }
+      EstadoSalvoAt $(if ($_.Exception.Message -eq 'Conflito') { 'Outra janela mudou a ficha. Reabra antes de continuar.' }
+        elseif ($Apagar) { 'Falha ao remover a ficha local.' } else { (FraseAt 'Falha ao salvar. N&#227;o feche nem reinicie o PC.') }) erro
+      return $false
+    } finally {
+      $st.ProximaAt=[datetime]::Now.AddSeconds(10)
+      if ($chave) { $chave.Dispose() }
+      if ($entrou) { $trava.ReleaseMutex() }
+      if ($trava) { $trava.Dispose() }
+    }
+  }
+  function AgendarAt {
+    if ($st.Ficha -and $st.Ficha.Etapa -ne 'fechada' -and -not $st.AlteradoAt) {
+      $st.AlteradoAt=$true; $st.ProximaAt=[datetime]::Now.AddMilliseconds(750)
+    }
+  }
+  function PendenteAt {
+    $st.RevisaoAt=''
+    EstadoSalvoAt (FraseAt 'Salvamento autom&#225;tico neste perfil do Windows.')
+    try {
+      Add-Type -AssemblyName System.Security -ErrorAction Stop
+      $blob=[Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$($Elo.ChaveAt)",'Ficha',$null)
+      if ($null -eq $blob) { return }
+      $st.RevisaoAt=[Convert]::ToBase64String($blob)
+      $st.PendenteAt=LerDadosAt ([Security.Cryptography.ProtectedData]::Unprotect($blob,$null,'CurrentUser'))
+      $f=$st.PendenteAt.Ficha
+      $c.AtResumo.Text=("Chamado {0}  /  {1}  /  {2}  /  {3}  /  {4}" -f $f.Numero,$f.Nivel,$f.Analista,$f.PC,(DuracaoAt $f))
+      EstadoSalvoAt ("Salvo em {0:dd/MM/yyyy HH:mm:ss}" -f $f.Salvo) ok
+    } catch {
+      $c.AtResumo.Text=FraseAt 'N&#227;o foi poss&#237;vel ler a ficha deste perfil. Tente abrir novamente antes de descart&#225;-la.'
+      $c.AtRetomar.IsEnabled=$false
+      $st.PendenteAt=@{ Erro=$true }
+    }
+    $c.AtAcesso.Content='Atendimento pendente'
+    $st.NavAt.Text='Pendente'
+    IrAt
+  }
+  function RestaurarAt($dados,[string]$analista) {
+    $f=$dados.Ficha
+    if ($st.Ficha -or ($analista -and ($st.PendenteAt -or $f.Etapa -notin 'ativa','transferida'))) { throw 'Ficha ocupada' }
+    if (($st.Cam -or (TemNotas365)) -and [Windows.MessageBox]::Show($w,'Substituir o roteiro e as notas 365 atuais pelos da ficha?','Atendimento','YesNo','Question','No') -ne 'Yes') { return }
+    ZerarRoteirosAt
+    foreach ($nome in $st.CamposAt) { $c[$nome].Text=$dados.Campos.$nome }
+    for ($i=0;$i -lt $dados.Guias.Count;$i++) {
+      $guia=$c.Guias365.Children[$i].Tag
+      $guia.Notas=$dados.Guias[$i].Notas; $guia.Marcados=[bool[]]$dados.Guias[$i].Marcas
+    }
+    Mostra Limpar365 (TemNotas365)
+    $c.AtValidado.IsChecked=$dados.Validado
+    $st.PendenteAt=$null; $st.Ficha=$f
+    if ($f.Etapa -eq 'ativa') { $f.Relogio.Start() }
+    if ($analista) {
+      if ($f.Etapa -eq 'transferida') {
+        $c.AtSucessor.Text=$analista
+        AssumirAt
+      } else {
+        $antes=$f.Analista; $f.Analista=$analista; $c.AtAnalista.Text=$analista
+        EventoAt 'Atendimento assumido' 'Importado' azul "Anterior: $antes / PC atual: $($Elo.Computador)"
+      }
+    } else { EventoAt 'Atendimento retomado' 'Local' azul $Elo.Computador }
+    AvisoAt ''
+    MostrarAt
+    [void](GravarAt)
+  }
+  function FecharTrocaAt {
+    $c.AtSenha.Clear(); $c.AtConfirmaSenha.Clear()
+    LimparCaixaAt $c.AtResponsavel
+    Mostra AtTroca $false
+  }
+  function CadastroPreenchidoAt {
+    $c.AtNumero.Text -or $c.AtAnalista.Text -or $c.AtCliente.Text -or $c.AtSolicitante.Text -or $c.AtProblema.Text
+  }
+  function TrocaAt {
+    if ($st.PendenteAt -or ($st.Ficha -and $st.Ficha.Etapa -notin 'ativa','transferida')) { return }
+    if (-not $st.Ficha -and (CadastroPreenchidoAt)) {
+      AvisoAt 'Limpe os campos de abertura antes de importar.'; return
+    }
+    AvisoAt ''
+    Mostra AtTroca $true
+    Mostra AtResponsavel (-not $st.Ficha)
+    Mostra AtRepetir ([bool]$st.Ficha)
+    $c.AtAjuda.Text=if ($st.Ficha) { FraseAt 'Exportar c&#243;pia com notas internas e roteiros 365. Envie a senha por outro canal. A ficha local continua independente.' }
+      else { 'Importar e assumir atendimento. Informe seu nome e a senha recebida.' }
+    $c.AtRolagem.ScrollToTop()
+    if ($st.Ficha) { [void]$c.AtSenha.Focus() } else { [void]$c.AtResponsavel.Focus() }
+  }
+  function TransferirArquivoAt {
+    $exportar=[bool]$st.Ficha
+    $analista=$c.AtResponsavel.Text.Trim()
+    if (-not $exportar -and (-not $analista -or $st.PendenteAt)) { AvisoAt 'Informe quem vai assumir.'; return }
+    if ($c.AtSenha.Password.Trim().Length -lt 12) { AvisoAt 'Use pelo menos 12 caracteres.'; return }
+    if ($exportar -and -not [string]::Equals($c.AtSenha.Password,$c.AtConfirmaSenha.Password,[StringComparison]::Ordinal)) {
+      AvisoAt 'As senhas devem ser iguais.'; return
+    }
+    if (-not $exportar -and (CadastroPreenchidoAt)) {
+      AvisoAt 'Limpe os campos de abertura antes de importar.'; return
+    }
+    try {
+      if ($exportar) {
+        $dlg=[Microsoft.Win32.SaveFileDialog]::new()
+        $dlg.OverwritePrompt=$false
+        $dlg.FileName="Atendimento-$(Get-Date -Format yyyyMMdd-HHmmss).ttat"
+      } else { $dlg=[Microsoft.Win32.OpenFileDialog]::new() }
+      $dlg.Filter='Atendimento TecnoTools (*.ttat)|*.ttat'; $dlg.DefaultExt='.ttat'
+      if (-not $dlg.ShowDialog($w)) { return }
+      if ([IO.Path]::GetExtension($dlg.FileName) -ne '.ttat') { throw 'Extensao' }
+      $w.Cursor=[Windows.Input.Cursors]::Wait
+      AvisoAt 'Processando arquivo protegido. Aguarde alguns segundos...' azul
+      $w.Dispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::Render)
+      if ($exportar) {
+        $pacote=PacoteAt (DadosAt) $c.AtSenha.Password $false
+        $arquivo=[IO.File]::Open($dlg.FileName,'CreateNew','Write','None')
+        try { $arquivo.Write($pacote,0,$pacote.Length); $arquivo.Flush($true) } finally { $arquivo.Dispose() }
+        AvisoAt (FraseAt 'C&#243;pia exportada. Envie a senha por outro canal.') ok
+      } else {
+        $arquivo=[IO.File]::OpenRead($dlg.FileName)
+        try {
+          if ($arquivo.Length -gt 1048576) { throw 'Tamanho' }
+          $leitor=[IO.BinaryReader]::new($arquivo)
+          $pacote=$leitor.ReadBytes([int]$arquivo.Length)
+        } finally { $arquivo.Dispose() }
+        $dados=LerDadosAt (PacoteAt $pacote $c.AtSenha.Password $true)
+        RestaurarAt $dados $analista
+      }
+    } catch {
+      AvisoAt $(if ($exportar) { 'Falha ao exportar. Use um novo nome e verifique o destino.' }
+        else { 'Falha ao importar. Confira a senha, o formato e a integridade do arquivo.' })
+    } finally { $w.Cursor=$null; FecharTrocaAt }
+  }
   function DuracaoAt($f) {
-    $tempoAt = $f.Relogio.Elapsed
+    $tempoAt = $f.Acumulado+$f.Relogio.Elapsed
     '{0:00}:{1:00}:{2:00}' -f [math]::Floor($tempoAt.TotalHours),$tempoAt.Minutes,$tempoAt.Seconds
   }
   function DestinoAt($f) { if ($f.Nivel -eq 'N1') { 'N2' } else { 'N1' } }
@@ -4714,6 +5004,7 @@ $TT_JanelaCodigo = {
     $f=$st.Ficha
     if (-not $f -or $f.Etapa -ne 'ativa') { return }
     $f.Eventos.Add(@{ Hora=Get-Date; Nome=$nome; Estado=$estado; Cor=$tom; Detalhe=$detalhe; Nivel=$f.Nivel; Analista=$f.Analista })
+    AgendarAt
   }
   function GerarTextosAt($f,$notas,$resultado,[bool]$validado,[bool]$transferir) {
     $destino = DestinoAt $f
@@ -4724,8 +5015,8 @@ $TT_JanelaCodigo = {
       "Analista $($f.Nivel): $($f.Analista)"
       if ($f.Cliente) { "Cliente: $($f.Cliente)" }
       if ($f.Solicitante) { "Solicitante: $($f.Solicitante)" }
-      "Equipamento: $($Elo.Computador) | $($Elo.Equipamento)"
-      if ($st.WindowsAt) { "Sistema: $($st.WindowsAt)" }
+      "Equipamento: $($f.PC) | $($f.Modelo)"
+      if ($f.Sistema) { "Sistema: $($f.Sistema)" }
       ('{0} {1:dd/MM/yyyy HH:mm} | {2} {3:dd/MM/yyyy HH:mm} | {4} em atendimento' -f (FraseAt 'In&#237;cio'),$f.Inicio,(FraseAt 'Revis&#227;o'),$f.Revisado,(DuracaoAt $f))
       ''
       "Problema relatado: $($f.Problema)"
@@ -4736,7 +5027,7 @@ $TT_JanelaCodigo = {
       }
       if (-not $f.Eventos.Count) { 'Nenhuma ferramenta executada durante a ficha.' }
       if ($notas) { ''; FraseAt 'Notas internas e evid&#234;ncias'; $notas }
-      if ($Elo.Reinicio) { ''; 'O TecnoTools indica que o computador precisa ser reiniciado.' }
+      if ($Elo.Reinicio) { ''; "O TecnoTools indica que $($Elo.Computador) precisa ser reiniciado." }
       ''
       if ($transferir) { (FraseAt 'Pend&#234;ncia para ') + $destino } else { FraseAt 'Resultado informado pelo analista' }
       $resultado
@@ -4755,12 +5046,16 @@ $TT_JanelaCodigo = {
   }
   function MostrarAt {
     $f=$st.Ficha
+    FecharTrocaAt
+    Mostra AtPendente ([bool]$st.PendenteAt)
+    Mostra AtArquivo (-not $st.PendenteAt -and (-not $f -or $f.Etapa -in 'ativa','transferida'))
+    $c.AtArquivo.Content=if ($f) { 'Exportar .ttat' } else { 'Importar .ttat' }
     $ativa=$f.Etapa -eq 'ativa'
     $Elo.EmAtendimento=$ativa
     $revisando=$f.Etapa -eq 'revisao'
     $final=$f.Etapa -in 'fechada','transferida'
     Mostra AtRecebido ([bool]$c.AtAnterior.Text)
-    Mostra AtCadastro (-not $f)
+    Mostra AtCadastro (-not $f -and -not $st.PendenteAt)
     Mostra AtCabecalho ([bool]$f)
     Mostra AtTrabalho $ativa
     Mostra AtRevisao ($revisando -or $final)
@@ -4769,6 +5064,7 @@ $TT_JanelaCodigo = {
     Mostra AtPassagem ($f.Etapa -eq 'transferida')
     $c.AtRolagem.ScrollToTop()
     $c.AtTempo.Text=''
+    if ($st.PendenteAt) { $c.AtTitulo.Text='Atendimento pendente'; return }
     $c.AtAcesso.Content=if ($f) { 'Ver atendimento' } else { 'Novo atendimento' }
     $Elo.Txt.novo=if ($f) { 'Ver atendimento' } else { 'Novo atendimento' }
     $st.NavAt.Text='Atendimento'
@@ -4776,7 +5072,8 @@ $TT_JanelaCodigo = {
     $destino=DestinoAt $f
     $c.AtIdentidade.Text="$($f.Nivel)   /   $($f.Analista)   /   Chamado $($f.Numero)"
     $c.AtQueixa.Text=$f.Problema
-    $c.AtContexto.Text=(@($f.Cliente,$f.Solicitante,$Elo.Computador,$f.Inicio.ToString('dd/MM HH:mm')) | Where-Object { $_ }) -join '   /   '
+    $c.AtContexto.Text=(@($f.Cliente,$f.Solicitante,$f.PC,$f.Inicio.ToString('dd/MM HH:mm')) | Where-Object { $_ }) -join '   /   '
+    if ($f.PC -ne $Elo.Computador) { $c.AtContexto.Text+="   /   Ferramentas locais em $($Elo.Computador)" }
     RelogioAt
     if ($ativa) {
       $c.AtTitulo.Text='Em atendimento'
@@ -4810,7 +5107,9 @@ $TT_JanelaCodigo = {
   }
   function ReiniciarAt {
     if ([Windows.MessageBox]::Show($w,(FraseAt 'Apagar a ficha, as revis&#245;es e as notas do 365 desta janela? Copie o que precisar antes de continuar.'),'Novo atendimento','YesNo','Question','No') -ne 'Yes') { return }
-    foreach ($nome in 'AtNumero','AtAnalista','AtCliente','AtSolicitante','AtProblema','AtNotas','AtResultado','AtInterno','AtResposta','AtSucessor','AtPublico','AtAnterior') {
+    if ($st.Ficha.Etapa -ne 'fechada' -and -not (GravarAt -Apagar)) { return }
+    $st.PendenteAt=$null
+    foreach ($nome in $st.CamposAt) {
       LimparCaixaAt $c[$nome]
     }
     $c.AtLinha.Children.Clear()
@@ -4830,7 +5129,7 @@ $TT_JanelaCodigo = {
     Mostra Ficha365 $false
   }
   function IniciarAt {
-    if ($st.Ficha) { return }
+    if ($st.Ficha -or $st.PendenteAt) { return }
     foreach ($nome in 'AtNumero','AtAnalista','AtProblema') {
       if (-not $c[$nome].Text.Trim()) {
         AvisoAt (FraseAt 'Preencha n&#250;mero, analista e problema relatado.')
@@ -4841,6 +5140,7 @@ $TT_JanelaCodigo = {
     ZerarRoteirosAt
     $st.Ficha=@{
       Etapa='ativa'; Inicio=Get-Date; Relogio=[Diagnostics.Stopwatch]::StartNew()
+      Acumulado=[timespan]::Zero; PC=$Elo.Computador; Modelo=$Elo.Equipamento; Sistema=$st.WindowsAt
       Numero=$c.AtNumero.Text.Trim(); Analista=$c.AtAnalista.Text.Trim(); Cliente=$c.AtCliente.Text.Trim()
       Solicitante=$c.AtSolicitante.Text.Trim(); Problema=$c.AtProblema.Text.Trim()
       Nivel=$(if ($c.AtN2.IsChecked) { 'N2' } else { 'N1' })
@@ -4848,6 +5148,7 @@ $TT_JanelaCodigo = {
     }
     AvisoAt ''
     MostrarAt
+    [void](GravarAt)
   }
   function RevisarAt([bool]$transferir) {
     $f=$st.Ficha
@@ -4864,6 +5165,7 @@ $TT_JanelaCodigo = {
     $c.AtResposta.Text=$rascunho.Cliente
     AvisoAt ''
     MostrarAt
+    [void](GravarAt)
   }
   function VoltarAt {
     $f=$st.Ficha
@@ -4873,12 +5175,15 @@ $TT_JanelaCodigo = {
     $f.Etapa='ativa'; $f.Relogio.Start()
     AvisoAt ''
     MostrarAt
+    [void](GravarAt)
   }
   function ConfirmarAt {
     $f=$st.Ficha
     if ($f.Etapa -ne 'revisao') { return }
     if (-not $c.AtInterno.Text.Trim() -or -not $c.AtResposta.Text.Trim()) { AvisoAt 'Preencha os dois textos antes de confirmar.'; return }
+    if (-not $f.Transferir -and -not (GravarAt -Apagar)) { return }
     $f.Etapa=if ($f.Transferir) { 'transferida' } else { 'fechada' }
+    if ($f.Transferir) { [void](GravarAt) }
     AvisoAt ''
     MostrarAt
   }
@@ -4890,17 +5195,26 @@ $TT_JanelaCodigo = {
     $c.AtAnterior.Text=$c.AtInterno.Text
     $f.Etapa='ativa'
     $alvo=DestinoAt $f
-    EventoAt "Passagem para $alvo" 'Confirmada' azul $c.AtResultado.Text.Trim()
+    EventoAt "Passagem para $alvo" 'Confirmada' azul "$sucessor / $($Elo.Computador) - $($c.AtResultado.Text.Trim())"
     $f.Nivel=$alvo; $f.Analista=$sucessor; $f.Relogio.Start()
+    $c.AtAnalista.Text=$sucessor
     foreach ($nome in 'AtSucessor','AtResultado','AtPublico','AtInterno','AtResposta') { LimparCaixaAt $c[$nome] }
     $c.AtValidado.IsChecked=$false
     AvisoAt ''
     MostrarAt
+    [void](GravarAt)
   }
   function PrepararAt {
+    $st.CamposAt='AtNumero','AtAnalista','AtCliente','AtSolicitante','AtProblema','AtNotas','AtResultado','AtInterno','AtResposta','AtSucessor','AtPublico','AtAnterior'
+    $c.AtArquivo.Add_Click({ TrocaAt })
+    $c.AtCancelar.Add_Click({ FecharTrocaAt })
+    $c.AtEscolher.Add_Click({ TransferirArquivoAt })
+    $c.AtRetomar.Add_Click({ RestaurarAt $st.PendenteAt '' })
+    $c.AtExcluir.Add_Click({ ReiniciarAt })
+    $c.AtValidado.Add_Click({ AgendarAt })
     $c.AtPC.Text="$($Elo.Computador)   /   $($Elo.Equipamento)"
     foreach ($campo in 'AtNumero','AtAnalista','AtProblema','AtInterno','AtResposta','AtSucessor','AtNotas','AtResultado','AtPublico') {
-      $c[$campo].Add_TextChanged({ AvisoAt '' })
+      $c[$campo].Add_TextChanged({ AvisoAt ''; AgendarAt })
     }
     $c.AtAcesso.Add_Click({ IrAt })
     $c.AtIniciar.Add_Click({ IniciarAt })
@@ -4973,6 +5287,7 @@ $TT_JanelaCodigo = {
     $true
   }
   function Atualizar365 {
+    if ($st.Ficha) { AgendarAt }
     $g = $c.Ficha365.Tag
     $n = @($g.Marcados | Where-Object { $_ }).Count
     $c.Estado365.Text = "$n de $($g.Itens.Count) verificados"
@@ -5032,7 +5347,7 @@ $TT_JanelaCodigo = {
     }
     $c.Notas365.Add_TextChanged({ $c.Ficha365.Tag.Notas = $c.Notas365.Text; Atualizar365 })
     $c.Fechar365.Add_Click({ Mostra Ficha365 $false })
-    $c.Limpar365.Add_Click({ [void](LimparFichas365) })
+    $c.Limpar365.Add_Click({ if ((LimparFichas365) -and $st.Ficha) { AgendarAt } })
     $c.Zerar365.Add_Click({
       $g = $c.Ficha365.Tag
       if ([Windows.MessageBox]::Show($w, 'Limpar as notas e marcas deste roteiro?', $g.Nome, 'YesNo', 'Question', 'No') -eq 'Yes') {
@@ -5387,6 +5702,7 @@ $TT_JanelaCodigo = {
     }
     Problemas; $c.Menu.SelectedIndex = 0
     $c.Menu.Add_SelectionChanged({ $st.Trocou = $true; Secao })
+    if ($c.PagChamado) { PendenteAt }
     # Clicar no grupo que ja esta aceso tambem volta para a pagina dele
     $c.Menu.Add_PreviewMouseLeftButtonUp({ param($o, $e) if (-not $st.Trocou -and [Windows.Controls.ItemsControl]::ContainerFromElement($c.Menu, $e.OriginalSource)) { Secao }; $st.Trocou = $false })
     $c.PagInicio.Add_SizeChanged({ $c.Problemas.Columns = $c.Dados.Columns = $(if ($c.PagInicio.ActualWidth -lt 640) { 2 } else { 3 }) })
@@ -5461,7 +5777,8 @@ $TT_JanelaCodigo = {
     })
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
     $w.Add_Closing({ param($o, $e)
-      if (-not $Elo.Encerrar -and $c.PagChamado -and ($st.Ficha -or $c.AtNumero.Text -or $c.AtProblema.Text -or $c.AtAnalista.Text -or $c.AtCliente.Text -or $c.AtSolicitante.Text)) {
+      $salva=$st.Ficha -and $st.Ficha.Etapa -ne 'fechada' -and (GravarAt)
+      if (-not $salva -and -not $Elo.Encerrar -and $c.PagChamado -and ($st.Ficha -or (CadastroPreenchidoAt))) {
         if ([Windows.MessageBox]::Show($w,(FraseAt 'A ficha e os textos ser&#227;o perdidos ao sair. Fechar mesmo assim?'),'Atendimento','YesNo','Question','No') -ne 'Yes') {
           $e.Cancel=$true; $Elo.Texto=$false; return
         }
@@ -5477,6 +5794,7 @@ $TT_JanelaCodigo = {
       if ($Elo.Encerrar) { $w.Close(); return }
       if ($c.Sintoma) { AtualizarPainel }
       if ($st.Ficha.Etapa -eq 'ativa') { RelogioAt }
+      if ($st.Ficha -and $st.Ficha.Etapa -ne 'fechada' -and ($st.AlteradoAt -or $st.Ficha.Etapa -eq 'ativa') -and [datetime]::Now -ge $st.ProximaAt) { [void](GravarAt) }
       $m = $null; $n = 0
       while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
       if ($n) { $c.Saida.ScrollToEnd() }
@@ -5560,6 +5878,7 @@ function New-TTElo {
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
     Computador=$env:COMPUTERNAME; Consulta=$consulta; Reinicio=[bool]$script:TT_PrecisaReiniciar
+    ChaveAt='Software\TecnoTools\Atendimento'
     Preferencias='HKEY_CURRENT_USER\Software\TecnoTools'; ArquivoPC="HKEY_LOCAL_MACHINE\SOFTWARE\TecnoTools\Historico\$pc"
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = $TT_CoresJanela.Clone()

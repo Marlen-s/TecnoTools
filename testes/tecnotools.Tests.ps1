@@ -1797,6 +1797,7 @@ Describe 'Janela (opcao J)' {
                 $TT_Interface | Should Be $esperada
                 $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
                 $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
+                $busca += 'AtArquivo','AtSalvo','AtPendente','AtResumo','AtRetomar','AtExcluir','AtTroca','AtAjuda','AtResponsavel','AtSenha','AtRepetir','AtConfirmaSenha','AtEscolher','AtCancelar'
                 $busca += 'PagChamado','AtTempo','AtTitulo','AtAviso','AtRolagem','AtCadastro','AtN1','AtN2'
                 $busca += 'AtNumero','AtAnalista','AtCliente','AtSolicitante','AtProblema','AtPC','AtIniciar','AtCabecalho'
                 $busca += 'AtIdentidade','AtQueixa','AtContexto','AtTrabalho','AtRecebido','AtAnterior','AtFerramentas','AtImportar'
@@ -1824,6 +1825,8 @@ Describe 'Janela (opcao J)' {
             $Elo=New-TTElo
             $Elo.Computador='PC-TESTE'
             $Elo.Preferencias=$Elo.ArquivoPC='INVALIDO'
+            $testeAt='Software\TecnoTools-Teste'+[guid]::NewGuid().ToString('N')
+            $Elo.ChaveAt=$testeAt
             $cenario={
                 $ErrorActionPreference='Stop'
                 $st.AvisoFav=$false; $st.Memoria=$false
@@ -1887,6 +1890,87 @@ Describe 'Janela (opcao J)' {
             $Elo.Erro | Should BeNullOrEmpty
             $Elo.Testado | Should Be $true
         } finally {
+            if ($testeAt) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($testeAt,$false) }
+            $env:TECNOTOOLS_INTERFACE=$antes
+            $env:TECNOTOOLS_SEM_MENU=$semMenu
+        }
+    }
+    It 'retoma a ficha protegida em outra janela e importa uma passagem autenticada em outro perfil' {
+        $antes=$env:TECNOTOOLS_INTERFACE
+        $semMenu=$env:TECNOTOOLS_SEM_MENU
+        $raizAt='Software\TecnoTools-Teste'+[guid]::NewGuid().ToString('N')
+        $pacoteTeste=Join-Path $TestDrive 'passagem.ttat'
+        try {
+            $env:TECNOTOOLS_INTERFACE='nova'; $env:TECNOTOOLS_SEM_MENU='1'
+            . $arquivo
+            function SimularJanelaAt($pc,$passos) {
+                $Elo=New-TTElo
+                $Elo.ChaveAt="$raizAt\$pc"; $Elo.Computador=$pc
+                $Elo.Preferencias=$Elo.ArquivoPC='INVALIDO'
+                $Elo.DestinoTeste=$pacoteTeste
+                $codigo=$TT_JanelaCodigo.ToString().Replace('[void]$w.ShowDialog()',('$ErrorActionPreference="Stop"; '+$passos.ToString()+'; $Elo.Testado=$true'))
+                $codigo=$codigo.Replace('if (-not $dlg.ShowDialog($w)) { return }','$dlg.FileName=$Elo.DestinoTeste')
+                & ([scriptblock]::Create($codigo))
+                $Elo.Erro | Should BeNullOrEmpty
+                $Elo.Testado | Should Be $true
+            }
+            SimularJanelaAt 'PC-A' {
+                $c.AtNumero.Text='234'; $c.AtAnalista.Text='Lucas'; $c.AtProblema.Text='Falha no Outlook'
+                IniciarAt
+                $c.AtNotas.Text='Somente interno'
+                $c.Guias365.Children[0].Tag.Marcados[0]=$true
+                $st.Ficha.Acumulado=[timespan]::FromMinutes(12)
+                EventoAt 'Teste local' 'Com aviso' aviso 'verificar'
+                if (-not $st.AlteradoAt -or -not (GravarAt)) { throw 'Nao salvou' }
+                $local=[Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$($Elo.ChaveAt)",'Ficha',$null)
+                if (-not $local -or [Text.Encoding]::UTF8.GetString($local) -match 'Somente interno') { throw 'Dados locais desprotegidos' }
+            }
+            SimularJanelaAt 'PC-A' {
+                if (-not $st.PendenteAt.Ficha -or $st.PendenteAt.Ficha.Relogio.IsRunning) { throw 'Nao detectou a ficha pausada' }
+                RestaurarAt $st.PendenteAt ''
+                if ($c.AtNotas.Text -ne 'Somente interno' -or -not $c.Guias365.Children[0].Tag.Marcados[0] -or
+                    $st.Ficha.Eventos[0].Nome -ne 'Teste local' -or (DuracaoAt $st.Ficha) -notlike '00:12:*') { throw 'Perdeu dados' }
+                $c.AtResultado.Text='Verificar suplementos'
+                RevisarAt $true
+                $c.AtInterno.AppendText(' / revisado')
+                if (-not (GravarAt)) { throw 'Nao salvou revisao' }
+            }
+            SimularJanelaAt 'PC-A' {
+                RestaurarAt $st.PendenteAt ''
+                if ($st.Ficha.Relogio.IsRunning -or $c.AtInterno.Text -notmatch 'revisado') { throw 'Revisao perdida' }
+                ConfirmarAt
+                TrocaAt
+                $c.AtSenha.Password=$c.AtConfirmaSenha.Password='senha-ficticia-123'
+                TransferirArquivoAt
+                if (-not [IO.File]::Exists($Elo.DestinoTeste) -or $c.AtSenha.Password) { throw 'Erro ao exportar' }
+            }
+            SimularJanelaAt 'PC-B' {
+                $pacote=[IO.File]::ReadAllBytes($Elo.DestinoTeste)
+                if ([Text.Encoding]::UTF8.GetString($pacote) -match 'Somente interno|Lucas') { throw 'Arquivo em claro' }
+                TrocaAt
+                $c.AtSenha.Password='senha-errada-456'; $c.AtResponsavel.Text='Ana'
+                TransferirArquivoAt
+                if ($st.Ficha -or $st.RevisaoAt -or $c.AtSenha.Password) { throw 'Aceitou senha errada' }
+                $pacote[40]=$pacote[40] -bxor 1
+                $recusado=$false
+                try { [void](PacoteAt $pacote 'senha-ficticia-123' $true) } catch { $recusado=$_.Exception.Message -eq 'Autenticacao invalida' }
+                if (-not $recusado) { throw 'Arquivo alterado' }
+                TrocaAt
+                $c.AtSenha.Password='senha-ficticia-123'; $c.AtResponsavel.Text='Ana'
+                TransferirArquivoAt
+                if ($st.Ficha.Analista -ne 'Ana' -or $st.Ficha.Nivel -ne 'N2' -or $st.Ficha.PC -ne 'PC-A' -or
+                    $c.AtAnterior.Text -notmatch 'revisado' -or $c.AtNotas.Text -ne 'Somente interno') { throw 'Erro ao assumir' }
+            }
+            SimularJanelaAt 'PC-B' {
+                RestaurarAt $st.PendenteAt ''
+                if ($st.Ficha.Analista -ne 'Ana' -or $st.Ficha.Etapa -ne 'ativa') { throw 'Novo responsavel perdido' }
+                $c.AtResultado.Text='Testado'
+                RevisarAt $false
+                ConfirmarAt
+                if ([Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$($Elo.ChaveAt)",'Ficha',$null)) { throw 'Ficha encerrada ficou salva' }
+            }
+        } finally {
+            [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($raizAt,$false)
             $env:TECNOTOOLS_INTERFACE=$antes
             $env:TECNOTOOLS_SEM_MENU=$semMenu
         }
