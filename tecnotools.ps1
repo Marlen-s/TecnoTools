@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.15.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.15.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2569,12 +2569,13 @@ function Get-TTConflito([array]$Sel) {
   for ($i = 0; $i -lt $Sel.Count; $i++) { for ($k = $i + 1; $k -lt $Sel.Count; $k++) {
     if (Test-TTConflito $Sel[$i] $Sel[$k]) { return "'$($Sel[$i].Nome)' nao combina com '$($Sel[$k].Nome)'" } } }
 }
+function Get-TTCorEstado($I) { if ($I.Estado -in 'incompleto', 'em parte') { 'aviso' } elseif ($I.Ativo) { 'ok' } else { 'dim' } }
 function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando precisar. Escolher um item ja ligado desliga.', [string]$Botao = 'Prosseguir') {
   $tem = [bool]($Itens | Where-Object Padrao)
   if ($script:TT_Janela) {
     if ($Dica -like 'Em amarelo*' -and -not ($Itens | Where-Object { $_.Risco -or $_.Ativo })) { $Dica = '' }
     $n = 0
-    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco; Perigo = $_.Perigo
+    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = Get-TTCorEstado $_; Marcado = $_.Padrao; Risco = $_.Risco; Perigo = $_.Perigo
         Fora = @(for ($k = 0; $k -lt $Itens.Count; $k++) { if ($k -ne $n - 1 -and (Test-TTConflito $_ $Itens[$k])) { "$($k + 1)" } }) } }) $Botao $Dica
     if ($esc -eq '0') { return }
     $sel = @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
@@ -2588,7 +2589,7 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
     Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra
     Write-TTSeg $(if ($a.Padrao) { '* ' } else { '  ' }) ok -SemQuebra
     Write-TTSeg ("{0,-40}" -f $a.Nome) $(if ($a.Risco) { 'aviso' } else { 'texto' }) -SemQuebra
-    if ($a.Estado) { Write-TTSeg ("{0,-13}" -f $a.Estado) $(if ($a.Ativo) { 'ok' } else { 'dim' }) -SemQuebra }
+    if ($a.Estado) { Write-TTSeg ("{0,-13}" -f $a.Estado) (Get-TTCorEstado $a) -SemQuebra }
     Write-TTSeg $a.Detalhe dim
   }
   Write-TTSeg ''
@@ -2809,20 +2810,38 @@ $TT_RegraPastas = 'TecnoTools: pastas compartilhadas'
 function Get-TTFirewallPastas {
   $redes = @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Nome = $_.Name; Indice = $_.InterfaceIndex; Perfil = "$($_.NetworkCategory)" -replace '^Domain.*', 'Domain' } })
   $propria = @(Get-NetFirewallRule -Group $TT_RegraPastas -ErrorAction SilentlyContinue)
-  $regras = $propria + @(Get-NetFirewallRule -Name 'FPS-SMB-In-TCP', 'FPS-SMB-In-TCP-NoScope', 'FPS-SMB-In-TCP-V2' -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq 'True' })
+  # ActiveStore: o que vale de fato, ja somada a politica da empresa
+  $regras = @($propria + @(Get-NetFirewallRule -PolicyStore ActiveStore -Name 'FPS-SMB-In-TCP', 'FPS-SMB-In-TCP-NoScope', 'FPS-SMB-In-TCP-V2' -ErrorAction SilentlyContinue) | Where-Object { "$($_.Enabled)" -eq 'True' })
   $vale = @($regras | ForEach-Object { "$($_.Profile)" -split ', ' })
-  $perfis = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
-  $sem = @($perfis | Where-Object { "$($_.Enabled)" -eq 'False' }).Name   # firewall do Windows desligado nesse tipo de rede: nada bloqueia
-  [pscustomobject]@{ Redes = $redes; Propria = $propria
-    Ignora = @($perfis | Where-Object { "$($_.AllowLocalFirewallRules)" -eq 'False' -or "$($_.AllowInboundRules)" -eq 'False' }).Name
-    Fechadas = @($redes | Where-Object { $_.Perfil -notin $sem -and $_.Perfil -notin $vale -and 'Any' -notin $vale }) }
+  # Bloquear vence liberar. "Query User" e o programa que alguem negou na pergunta do Windows: nao cita porta, e pular poupa 0,1 s cada.
+  # shortcut: so ve o bloqueio que cita a 445, nao uma faixa (440-450); ler as faixas se aparecer um caso.
+  $nega = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue | Where-Object Name -notlike '*Query User*' |
+    Where-Object { $q = $_ | Get-NetFirewallPortFilter; '445' -in $q.LocalPort -and $q.Protocol -ne 'UDP' })
+  $abertos = @(); $politica = @(); $trava = @{}   # por tipo de rede; trava = por que uma regra deste PC nao abre
+  foreach ($p in Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction SilentlyContinue) {
+    $entra = "$($p.DefaultInboundAction)" -eq 'Allow'   # entra tudo que nenhuma regra bloqueia
+    $n = @($nega | Where-Object { $x = "$($_.Profile)" -split ', '; $p.Name -in $x -or 'Any' -in $x })[0]
+    if ("$($p.Enabled)" -eq 'False') { $abertos += $p.Name }
+    elseif ("$($p.AllowInboundRules)" -eq 'False') { $trava[$p.Name] = 'o firewall bloqueia toda conexao de entrada: desmarque isso na Seguranca do Windows ou na politica da empresa' }
+    elseif ("$($p.AllowLocalFirewallRules)" -eq 'False' -and -not $entra) { $politica += $p.Name; $trava[$p.Name] = 'a politica da empresa manda o firewall ignorar as regras deste PC: libere por ela (GPO ou Intune)' }
+    elseif ($n) { $trava[$p.Name] = "a regra '$($n.DisplayName)' do firewall bloqueia a porta 445 e vence qualquer liberacao: desative essa regra" }
+    elseif ($entra) { $abertos += $p.Name }
+  }
+  [pscustomobject]@{ Redes = $redes; Propria = $propria; Politica = $politica; Trava = $trava
+    Fechadas = @($redes | Where-Object { $_.Perfil -notin $abertos -and ($trava[$_.Perfil] -or ($_.Perfil -notin $vale -and 'Any' -notin $vale)) }) }
+}
+# O motivo, se nem a regra do TecnoTools abre nessas redes; nada, se abrir em pelo menos uma. A publica conta como particular, porque so abre depois de virar uma.
+function Get-TTTravaFirewall($F, $Redes) {
+  $t = @($Redes | ForEach-Object { $p = "$($_.Perfil)" -replace 'Public', 'Private'; "$($F.Trava.$p)" })
+  if ('' -notin $t) { $t[0] }
 }
 function Enable-TTFirewallPastas($F) {
   if (-not $F.Redes) { throw 'nenhuma rede ligada: conecte o cabo ou o Wi-Fi primeiro' }
-  $muda = @($F.Redes | Where-Object Perfil -eq 'Public' | Where-Object { Read-TTSimNao -Sim 'Rede confiavel' -Nao 'Manter publica' "Passar a rede '$($_.Nome)' de publica para particular? So se for a rede da empresa ou de casa" cuidado 'Os outros aparelhos desta rede passam a enxergar o computador. Nunca em hotel, aeroporto ou Wi-Fi aberto.' })
-  $abre = @($F.Redes | Where-Object { $_.Perfil -ne 'Public' }) + $muda
+  if ($trava = Get-TTTravaFirewall $F $F.Fechadas) { throw $trava }   # antes de perguntar: nao mudar a rede a toa
+  $muda = @($F.Fechadas | Where-Object { $_.Perfil -eq 'Public' -and -not (Get-TTTravaFirewall $F $_) } | Where-Object { Read-TTSimNao -Sim 'Rede confiavel' -Nao 'Manter publica' "Passar a rede '$($_.Nome)' de publica para particular? So se for a rede da empresa ou de casa" cuidado 'Os outros aparelhos desta rede passam a enxergar o computador. Nunca em hotel, aeroporto ou Wi-Fi aberto.' })
+  $abre = @($F.Fechadas | Where-Object { $_.Perfil -ne 'Public' }) + $muda
   if (-not $abre) { throw 'cancelado: em rede publica as pastas continuam fechadas' }
-  if (@($abre | Where-Object { $_.Perfil -replace 'Public', 'Private' -notin $F.Ignora }).Count -eq 0) { throw 'a politica da empresa manda o firewall ignorar as regras deste PC: libere por ela (GPO ou Intune)' }
+  if ($trava = Get-TTTravaFirewall $F $abre) { throw $trava }
   if ((Get-Service LanmanServer).Status -ne 'Running') { Start-Service LanmanServer -ErrorAction Stop }
   $eram = @(@($F.Propria | Select-Object -First 1 | ForEach-Object { ($_.Description -split 'Eram publicas: ', 2)[1] -split '\|' }) + $muda.Nome | Where-Object { $_ } | Select-Object -Unique)
   if ($F.Propria) { Remove-NetFirewallRule -Group $TT_RegraPastas -ErrorAction Stop }
@@ -2830,7 +2849,8 @@ function Enable-TTFirewallPastas($F) {
   [void](New-NetFirewallRule @regra -DisplayName "$TT_RegraPastas (rede particular)" -Profile Private -RemoteAddress LocalSubnet)
   [void](New-NetFirewallRule @regra -DisplayName "$TT_RegraPastas (dominio)" -Profile Domain)
   foreach ($r in $muda) { Set-NetConnectionProfile -InterfaceIndex $r.Indice -NetworkCategory Private -ErrorAction Stop }
-  $ip = @(Get-NetIPAddress -InterfaceIndex $abre[0].Indice -AddressFamily IPv4 -ErrorAction SilentlyContinue)[0].IPAddress
+  $rede = @($abre | Where-Object { -not (Get-TTTravaFirewall $F $_) })[0]   # com duas redes, o endereco da que abriu
+  $ip = @(Get-NetIPAddress -InterfaceIndex $rede.Indice -AddressFamily IPv4 -ErrorAction SilentlyContinue)[0].IPAddress
   Write-TT "No outro PC, abra \\$env:COMPUTERNAME$(if ($ip) { " ou \\$ip" })" ok
 }
 function Disable-TTFirewallPastas($F) {
@@ -2903,9 +2923,9 @@ function Invoke-TTSmb {
     $conv
     if (-not $conv.Ativo) { & $ass 'Cliente' $cli 'Sem assinatura (este PC acessa)' 'NAS com usuario e senha que falha no Windows 11 24H2 ou mais novo' $abre }
     if ($fw.Fechadas -or $fw.Propria) {
-      $livre = [bool]($fw.Propria -and -not $fw.Fechadas)
-      [pscustomobject]@{ Nome = 'Liberar as pastas no firewall'; Grupo = $serve; Ativo = $livre; Estado = $(if ($livre) { 'ligado' } elseif ($fw.Propria) { 'incompleto' } else { 'desligado' })
-        Detalhe = $(if ($livre) { $desliga } else { 'quando outro PC nao consegue abrir a pasta deste PC; nao abre em rede publica' })
+      $livre = [bool]($fw.Propria -and -not $fw.Fechadas); $trava = Get-TTTravaFirewall $fw $fw.Fechadas
+      [pscustomobject]@{ Nome = 'Liberar as pastas no firewall'; Grupo = $serve; Ativo = [bool]($livre -or ($fw.Propria -and $trava)); Estado = $(if ($livre) { 'ligado' } elseif ($fw.Propria) { 'incompleto' } else { 'desligado' })
+        Detalhe = $(if ($livre) { $desliga } elseif ($trava) { "$trava$(if ($fw.Propria) { '; marcar desfaz a liberacao do TecnoTools' })" } else { 'quando outro PC nao consegue abrir a pasta deste PC; nao abre em rede publica' })
         Acao = { param($a) if ($a.Ativo) { Disable-TTFirewallPastas $fw } else { Enable-TTFirewallPastas $fw } } }
     }
     $s1
@@ -2922,7 +2942,10 @@ function Invoke-TTSmb {
   if ($srv) { Write-TTValor 'SMB v2/v3 (o normal)' $(if ($srv.EnableSMB2Protocol) { 'ligado' } else { 'desligado' }) $(if ($srv.EnableSMB2Protocol) { 'ok' } else { 'erro' }) }
   $pastas = @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { -not $_.Special -and $_.Name -notlike '*$' }).Name
   Write-TTValor 'Pastas deste PC na rede' $(if ($pastas) { $pastas -join ', ' } else { 'nenhuma' })
-  if ($fw.Redes) { Write-TTValor 'Firewall para elas' $(if ($fw.Fechadas) { 'fechado' } else { 'liberado' }) $(if ($fw.Fechadas -and $pastas) { 'aviso' } else { 'texto' }) }
+  # Com as regras deste PC ignoradas, a politica pode ter a dela: aqui nao da para afirmar que esta fechado
+  $so = -not ($fw.Fechadas | Where-Object { $_.Perfil -notin $fw.Politica })
+  $onde = if (@($fw.Fechadas).Count -lt @($fw.Redes).Count) { " em $($fw.Fechadas.Nome -join ', ')" }   # nas outras redes ligadas esta aberto
+  if ($fw.Redes) { Write-TTValor 'Firewall para elas' $(if (-not $fw.Fechadas) { 'liberado' } elseif ($so) { "so valem as regras da politica da empresa$onde" } else { "fechado$onde" }) $(if ($fw.Fechadas -and $pastas) { 'aviso' } else { 'texto' }) }
   Write-TT 'Entre PCs com Windows atual, nao precisa de nada em amarelo: confira o compartilhamento, a permissao da pasta e o firewall.' dim
   $sel = Read-TTEscolha $itens 'Em amarelo: deixa a rede menos segura; marque so o que o chamado pede. Item ligado: marcar desliga.'
   if ($sel | Where-Object { $_.Risco -and -not $_.Ativo }) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
@@ -3538,7 +3561,7 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o copias=c\u00f3pias duvida=d\u00favida tera=ter\u00e1 atras=atr\u00e1s automatico=autom\u00e1tico entao=ent\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o copias=c\u00f3pias duvida=d\u00favida tera=ter\u00e1 atras=atr\u00e1s automatico=autom\u00e1tico entao=ent\u00e3o liberacao=libera\u00e7\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
   $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|desativada|ligada|ligado|gravando|logado|registrado|instalado|usando|lenta|esperando)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma|preciso)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\b([Dd])a(?= para\b)', ('$1' + [char]0xE1) -creplace '\bcopia(?= (guardada|de seguranca|das pastas)\b)', ('c' + [char]0xF3 + 'pia') -creplace '\bpara por(?= uma senha\b)', ('para p' + [char]0xF4 + 'r') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{

@@ -1285,6 +1285,25 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
         ($script:itens | Where-Object Nome -eq $fw).Estado | Should Be 'incompleto'
         $script:fez -join ', ' | Should Be 'cliente exige=True, convidado=False, fecha firewall'
     }
+    It 'firewall: com as regras deste PC ignoradas, a tela nao diz liberado e o item explica' {
+        $fw = 'Liberar as pastas no firewall'; Mock Write-TTValor { if ($Rotulo -eq 'Firewall para elas') { $script:linha = $Valor } }
+        # rede | perfis que a politica ignora | perfis travados | linha da tela | detalhe do item | o que marcar faz com a regra do TecnoTools ja criada
+        $so = 'so valem as regras da politica da empresa'
+        foreach ($c in "Private|Private|Private|$so|^motivo; marcar desfaz|fecha firewall", 'Private||Private|fechado|^motivo; marcar desfaz|fecha firewall',
+            'Private|||fechado|^quando outro PC|abre firewall', "Public|Public|Public|$so|^quando outro PC|abre firewall", "Public|Public,Private|Public,Private|$so|^motivo|fecha firewall") {
+            $perfil, $pol, $travados, $linha, $detalhe, $faz = $c -split '\|'
+            $r = [pscustomobject]@{ Nome = 'Casa'; Perfil = $perfil }; $t = @{}; $travados -split ',' | Where-Object { $_ } | ForEach-Object { $t[$_] = 'motivo' }
+            Preparar; $script:fw = @{ Redes = @($r); Fechadas = @($r); Propria = @(1); Politica = @($pol -split ','); Trava = $t }; Marcar $fw
+            $script:linha | Should Be $linha
+            $i = $script:itens | Where-Object Nome -eq $fw; $i.Estado | Should Be 'incompleto'; $i.Detalhe | Should Match $detalhe
+            $script:fez -join ', ' | Should Be $faz
+        }
+        Preparar; $script:fw = @{ Redes = @($r); Fechadas = @(); Propria = @(1) }; Marcar @(); $script:linha | Should Be 'liberado'
+        # com duas redes, diz em qual: a outra esta aberta
+        $dom = [pscustomobject]@{ Nome = 'empresa.local'; Perfil = 'Domain' }
+        Preparar; $script:fw = @{ Redes = @($dom, $r); Fechadas = @($dom); Propria = @(1); Politica = @('Domain'); Trava = @{ Domain = 'motivo' } }; Marcar @(); $script:linha | Should Be "$so em empresa.local"
+        Preparar; $script:fw = @{ Redes = @($dom, $r); Fechadas = @($r); Propria = @() }; Marcar @(); $script:linha | Should Be 'fechado em Casa'
+    }
     Context 'com erro' {
         It 'um item que falha nao impede os outros' {
             Mock Set-SmbClientConfiguration { throw 'negado' }
@@ -1299,12 +1318,15 @@ Describe 'Firewall das pastas (opcao S)' {
     function Rede([string]$Nome, [string]$Tipo, [int]$N = 1) { [pscustomobject]@{ Name = $Nome; InterfaceIndex = $N; NetworkCategory = $Tipo } }
     function Regra([string]$Perfil, [string]$Eram = '') { [pscustomobject]@{ Profile = $Perfil; Enabled = 'True'; Description = "Criada pelo TecnoTools. Eram publicas: $Eram" } }
     $script:perfil = @()
-    BeforeEach { $script:fez = @(); $script:dito = @(); $script:propria = @(); $script:win = @(); $script:sim = $true; $script:srv = 'Running'
-        $script:perfil = 'Domain', 'Private', 'Public' | ForEach-Object { [pscustomobject]@{ Name = $_; Enabled = 'True'; AllowInboundRules = 'True'; AllowLocalFirewallRules = 'True' } } }
+    BeforeEach { $script:fez = @(); $script:dito = @(); $script:propria = @(); $script:win = @(); $script:sim = $true; $script:srv = 'Running'; $script:nega = @(); $script:porta = '445'; $script:prot = 'TCP'
+        $script:perfil = 'Domain', 'Private', 'Public' | ForEach-Object { [pscustomobject]@{ Name = $_; Enabled = 'True'; DefaultInboundAction = 'Block'; AllowInboundRules = 'True'; AllowLocalFirewallRules = 'True' } } }
     Mock Write-TT { $script:dito += $Msg }
     Mock Read-TTSimNao { $script:dito += $Pergunta; $script:sim }
     Mock Get-NetConnectionProfile { $script:redes }
-    Mock Get-NetFirewallRule { if ($Group) { $script:propria } else { $script:win } }
+    Mock Get-NetFirewallRule { if ($Group) { $script:propria } elseif ($Action) { $script:nega } else { $script:win } }
+    Mock Get-NetFirewallPortFilter { [pscustomobject]@{ LocalPort = $script:porta; Protocol = $script:prot } }
+    # Na memoria, sem gravar nada: o filtro de porta so aceita uma regra de verdade pelo pipeline
+    function Bloqueio([int]$Perfis, [string]$Nome = '{1}') { New-CimInstance -ClientOnly -Namespace root/StandardCimv2 -ClassName MSFT_NetFirewallRule -Property @{ InstanceID = $Nome; DisplayName = 'Contra virus'; Profiles = [uint16]$Perfis } }
     Mock Get-NetFirewallProfile { $script:perfil }
     Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = '192.168.0.10' } }
     Mock Get-Service { [pscustomobject]@{ Status = $script:srv } }
@@ -1338,6 +1360,68 @@ Describe 'Firewall das pastas (opcao S)' {
     }
     It 'politica que ignora as regras deste PC: avisa e nao altera nada' {
         $script:redes = Rede 'Casa' Private; $script:perfil[1].AllowLocalFirewallRules = 'False'
+        { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'politica da empresa'
+        $script:fez.Count | Should Be 0
+    }
+    It 'regra que o firewall ignora nao libera: politica da empresa ou bloqueio de toda entrada, na rede ligada' {
+        $script:redes = Rede 'Casa' Private; $script:propria = Regra 'Private'
+        # perfil mudado | propriedade | fechadas | motivo
+        foreach ($c in '1 AllowLocalFirewallRules 1 politica', '1 AllowInboundRules 1 toda', '0 AllowLocalFirewallRules 0 -', '0 AllowInboundRules 0 -') {
+            $i, $prop, $fechadas, $motivo = $c -split ' '
+            $script:perfil[$i].$prop = 'False'
+            $f = Get-TTFirewallPastas; $t = "$(Get-TTTravaFirewall $f $f.Redes)"
+            "$i $prop $($f.Fechadas.Count) $(if (-not $t) { '-' } elseif ($t -match '^o firewall bloqueia toda') { 'toda' } elseif ($t -match '^a politica') { 'politica' })" | Should Be $c
+            $script:perfil[$i].$prop = 'True'
+        }
+        # firewall desligado na rede: a politica nao bloqueia nada
+        $script:perfil[1].AllowLocalFirewallRules = 'False'; $script:perfil[1].Enabled = 'False'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:perfil[1].Enabled = 'True'
+        # rede publica so abre virando particular, onde a politica ignora; com outra rede livre, da para abrir
+        $script:redes = Rede 'Loja' Public; $f = Get-TTFirewallPastas; Get-TTTravaFirewall $f $f.Fechadas | Should Match 'politica da empresa'
+        $script:perfil[1].Enabled = 'False'; $f = Get-TTFirewallPastas; $f.Fechadas.Count | Should Be 1; Get-TTTravaFirewall $f $f.Fechadas | Should BeNullOrEmpty   # sem firewall na particular, passar para ela abre
+        $script:perfil[1].Enabled = 'True'
+        $script:redes = (Rede 'Loja' Private), (Rede 'empresa.local' DomainAuthenticated); $f = Get-TTFirewallPastas; Get-TTTravaFirewall $f $f.Redes | Should BeNullOrEmpty
+    }
+    It 'entrada padrao liberada: aberto sem regra nenhuma, menos com o bloqueio de toda entrada' {
+        $script:redes = Rede 'Casa' Private; $script:perfil[1].DefaultInboundAction = 'Allow'
+        (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:perfil[1].AllowLocalFirewallRules = 'False'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+        $script:perfil[1].AllowInboundRules = 'False'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 1
+    }
+    It 'regra que bloqueia a 445 vence a que libera; a de outra porta, de UDP, de outra rede ou de programa negado, nao' {
+        $script:redes = Rede 'Casa' Private; $script:propria = Regra 'Private'
+        # perfis da regra (0 = todos, 1 = dominio, 2 = particular, 4 = publica) | porta | protocolo | redes fechadas
+        foreach ($c in '2 445 TCP 1', '0 445 TCP 1', '3 445 Any 1', '4 445 TCP 0', '2 3389 TCP 0', '2 Any Any 0', '2 445 UDP 0') {
+            $perfil, $script:porta, $script:prot, $fechadas = $c -split ' '
+            $script:nega = Bloqueio $perfil; $f = Get-TTFirewallPastas
+            "$perfil $($script:porta) $($script:prot) $($f.Fechadas.Count)" | Should Be $c
+            [bool](Get-TTTravaFirewall $f $f.Redes) | Should Be ($fechadas -eq '1')
+        }
+        $script:porta = '139', '445'; $script:prot = 'TCP'; $script:nega = Bloqueio 0; $f = Get-TTFirewallPastas
+        Get-TTTravaFirewall $f $f.Fechadas | Should Match "^a regra 'Contra virus' do firewall bloqueia a porta 445"
+        $script:perfil[1].DefaultInboundAction = 'Allow'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 1   # bloqueio vence a entrada liberada
+        $script:nega = Bloqueio 0 'TCP Query User{1}C:\x.exe'; (Get-TTFirewallPastas).Fechadas.Count | Should Be 0
+    }
+    It 'regra do TecnoTools desativada na mao nao libera' {
+        $script:redes = Rede 'Casa' Private; $script:propria = Regra 'Private'; $script:propria.Enabled = 'False'
+        (Get-TTFirewallPastas).Fechadas.Count | Should Be 1
+    }
+    It 'com a particular travada, nao pergunta nem muda a rede publica' {
+        $script:perfil[1].AllowInboundRules = 'False'; $script:redes = Rede 'Loja' Public
+        { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'bloqueia toda conexao'
+        $script:dito.Count | Should Be 0; $script:fez.Count | Should Be 0
+        $script:redes = (Rede 'Loja' Public 1), (Rede 'empresa.local' DomainAuthenticated 2); Enable-TTFirewallPastas (Get-TTFirewallPastas)
+        $script:fez -join ', ' | Should Be 'regra Private LocalSubnet [], regra Domain  []'; $script:dito.Count | Should Be 1
+        # a publica recusada nao esconde o motivo da outra
+        $script:fez = @(); $script:sim = $false; $script:perfil[1].AllowInboundRules = 'True'; $script:perfil[0].AllowLocalFirewallRules = 'False'
+        { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'politica da empresa'; $script:fez.Count | Should Be 0
+    }
+    It 'duas redes: a ja aberta nao entra na conta, e o endereco mostrado e o da rede que abriu' {
+        Mock Get-NetIPAddress { [pscustomobject]@{ IPAddress = "10.0.0.$InterfaceIndex" } }
+        $script:redes = (Rede 'empresa.local' DomainAuthenticated 1), (Rede 'Casa' Private 2); $script:perfil[0].AllowLocalFirewallRules = 'False'
+        Enable-TTFirewallPastas (Get-TTFirewallPastas); $script:dito -join ' ' | Should Match '10\.0\.0\.2$'
+        # a particular ja aberta: sobra so a do dominio, que a politica trava
+        $script:fez = @(); $script:propria = Regra 'Private'
         { Enable-TTFirewallPastas (Get-TTFirewallPastas) } | Should Throw 'politica da empresa'
         $script:fez.Count | Should Be 0
     }
@@ -1645,6 +1729,16 @@ Describe 'O que vale agora' {
         Test-TTProxySistema (40, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) | Should Be $false
         Test-TTProxySistema (40, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0) | Should Be $true
         Test-TTProxySistema $null | Should Be $false
+    }
+    Context 'cores' {
+        It 'incompleto nunca sai em verde, nem quando marcar o item desfaz' {
+            $itens = @(foreach ($c in 'incompleto', 'em parte', 'ligado') { [pscustomobject]@{ Nome = $c; Estado = $c; Ativo = $true } }) + [pscustomobject]@{ Nome = 'd'; Estado = 'desligado'; Ativo = $false }
+            $script:cores = @(); Mock Write-TTSeg { if ($Texto.Trim() -in 'incompleto', 'em parte', 'ligado', 'desligado' -and $Cor -ne 'texto') { $script:cores += $Cor } }; Mock Read-TT { '0' }
+            [void](Read-TTEscolha $itens); $script:cores -join ' ' | Should Be 'aviso aviso ok dim'
+            $script:TT_Janela = @{}; Mock Read-TTMarcados { $script:cores = $Itens.Cor; '0' }
+            try { [void](Read-TTEscolha $itens) } finally { $script:TT_Janela = $null }
+            $script:cores -join ' ' | Should Be 'aviso aviso ok dim'
+        }
     }
     It 'a tela da rede diz se ha proxy do usuario, do sistema ou por script' {
         Mock Test-TTRede { }; Mock Write-TT { }
