@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.17.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.18.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2974,6 +2974,96 @@ function Confirm-TTMudanca([int]$Segundos = 90) {
   Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Mudanca de rede {1}" -f (Get-Date), $(if ($ok) { 'confirmada' } else { 'sem confirmacao: desfeita' }))
   $ok
 }
+# Consulta somente a sessao da tela. A conta que elevou o TecnoTools pode ser outra.
+function Get-TTOfficeLocal {
+  $sessao = (Get-Process -Id $PID).SessionId
+  $sids = @(Get-TTSidsLogados $sessao)
+  if ($sids.Count -ne 1) { throw 'Nao foi possivel identificar um unico usuario nesta sessao. Abra o Explorer e tente novamente.' }
+  $sid = $sids[0]
+  $raiz = "Registry::HKEY_USERS\$sid\Software"
+  $perfil = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid" -ErrorAction Stop).ProfileImagePath
+  if (-not $perfil -or -not (Test-Path -LiteralPath $raiz)) { throw 'Perfil da sessao indisponivel.' }
+  $pastas = @($env:ProgramW6432, $env:ProgramFiles, [Environment]::GetFolderPath('ProgramFilesX86')) | Where-Object { $_ } | Select-Object -Unique
+  $outlook = @(foreach ($p in $pastas) {
+    foreach ($sub in 'Microsoft Office\root\Office16','Microsoft Office\Office16') {
+      $exe = Join-Path $p "$sub\OUTLOOK.EXE"
+      if (Test-Path -LiteralPath $exe -PathType Leaf) { $exe }
+    }
+  })[0]
+  $drive = @(@("$perfil\AppData\Local\Microsoft\OneDrive\OneDrive.exe") + @($pastas | ForEach-Object { "$_\Microsoft OneDrive\OneDrive.exe" }) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })[0]
+  $ativos = @(Get-Process -Name OUTLOOK,olk,OneDrive -ErrorAction SilentlyContinue | Where-Object SessionId -eq $sessao | ForEach-Object ProcessName)
+  $perfis = @(Get-ChildItem -LiteralPath "$raiz\Microsoft\Office\16.0\Outlook\Profiles" -ErrorAction SilentlyContinue)
+  $contas = @(Get-ChildItem -LiteralPath "$raiz\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('UserFolder') })
+  @{ Sid=$sid; Sessao=$sessao; Usuario=(Split-Path $perfil -Leaf); Outlook=$outlook; Drive=$drive; Ativos=$ativos; Perfis=$perfis.Count; Contas=$contas.Count }
+}
+function Get-TTAcoesOfficeLocal($Estado) {
+  if ($Estado.Outlook -and $Estado.Ativos -notcontains 'OUTLOOK') {
+    @{ Id=1; Nome='Outlook classico em modo seguro'; Detalhe='Abre sem suplementos para comparar o comportamento'; Exe=$Estado.Outlook; Parametro='/safe' }
+  }
+  @{ Id=2; Nome='Reparo guiado do Office e novo Outlook'; Detalhe='Abre Aplicativos instalados. Salve o trabalho antes de reparar.'; Exe="$env:SystemRoot\explorer.exe"; Parametro='ms-settings:appsfeatures' }
+  if ($Estado.Drive) {
+    if ($Estado.Ativos -notcontains 'OneDrive') {
+      @{ Id=3; Nome='Iniciar OneDrive'; Detalhe='Abre o cliente no perfil desta sessao'; Exe=$Estado.Drive; Parametro='' }
+    }
+    @{ Id=4; Nome='Redefinir OneDrive'; Detalhe='Redefine as configuracoes e exige nova sincronizacao completa. Confira arquivos pendentes e salve o trabalho antes de continuar.'; Exe=$Estado.Drive; Parametro='/reset'; Risco=$true }
+  }
+}
+function Start-TTOfficeLocal($Estado,$Acao) {
+  # Nunca abrir um aplicativo do perfil do cliente como administrador.
+  $atual = Get-TTOfficeLocal
+  $opcao = Get-TTAcoesOfficeLocal $atual | Where-Object Id -eq $Acao.Id
+  if ($atual.Sid -ne $Estado.Sid -or $atual.Sessao -ne $Estado.Sessao -or -not $opcao -or $opcao.Exe -ne $Acao.Exe) { throw 'A sessao ou o aplicativo mudou. Repita o diagnostico.' }
+  $sig = Get-AuthenticodeSignature -LiteralPath $opcao.Exe
+  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') { throw 'Assinatura Microsoft nao confirmada. Operacao cancelada.' }
+  $ag = New-Object -ComObject Schedule.Service
+  $ag.Connect()
+  $pasta = $ag.GetFolder('\')
+  $nome = "TecnoTools - suporte local $([guid]::NewGuid())"
+  $t = $ag.NewTask(0)
+  $t.Principal.UserId = $atual.Sid
+  $t.Principal.LogonType = 3
+  $t.Principal.RunLevel = 0
+  $t.Settings.DisallowStartIfOnBatteries = $false
+  $t.Settings.StopIfGoingOnBatteries = $false
+  $t.Settings.ExecutionTimeLimit = 'PT0S'
+  $x = $t.Actions.Create(0)
+  $x.Path = $opcao.Exe
+  $x.Arguments = $opcao.Parametro
+  $registro = $pasta.RegisterTaskDefinition($nome,$t,2,$null,$null,3)
+  try {
+    $rodando = $registro.RunEx($null,4,$atual.Sessao,$null)
+    for ($i=0; $i -lt 20 -and $rodando.State -eq 2; $i++) { Start-Sleep -Milliseconds 200; $rodando.Refresh() }
+    if ($rodando.State -eq 2 -or ($rodando.State -ne 4 -and $registro.LastTaskResult -ne 0)) { throw 'O Windows nao confirmou a abertura. Confira a sessao do usuario.' }
+  } finally { $pasta.DeleteTask($nome,0) }
+}
+function Invoke-TTOfficeLocal([switch]$Reparos) {
+  $d = Get-TTOfficeLocal
+  Write-TTValor 'Perfil desta sessao' $d.Usuario
+  foreach ($a in @(@{ Nome='Outlook classico'; Caminho=$d.Outlook; Processo='OUTLOOK' },@{ Nome='OneDrive'; Caminho=$d.Drive; Processo='OneDrive' })) {
+    $v = if ($a.Caminho) { (Get-Item -LiteralPath $a.Caminho).VersionInfo.FileVersion } else { 'executavel nao localizado' }
+    $status = if ($d.Ativos -contains $a.Processo) { 'aberto' } else { 'sem processo ativo' }
+    Write-TTValor $a.Nome "$v | $status"
+  }
+  Write-TTValor 'Novo Outlook' $(if ($d.Ativos -contains 'olk') { 'aberto' } else { 'sem processo ativo' })
+  Write-TTValor 'Perfis do Outlook' $d.Perfis
+  Write-TTValor 'Contas do OneDrive' $d.Contas
+  Write-TT 'Processo ativo nao confirma sincronizacao. Confira o icone da nuvem e compare com a Web.' dim
+  if (-not $Reparos) { Write-TT 'Para reparar, use Outlook e OneDrive na area N2.' dim; return }
+  if ($d.Ativos -contains 'OUTLOOK') { Write-TT 'Para testar em modo seguro, salve e feche o Outlook classico e repita o diagnostico.' aviso }
+  $opcoes = @(Get-TTAcoesOfficeLocal $d)
+  $n = Read-TTUma 'Escolha um reparo neste computador' $opcoes 'Voltar'
+  $opcao = $opcoes | Where-Object Id -eq $n
+  if (-not $opcao) { return }
+  $nivel = if ($opcao.Risco) { 'perigo' } else { 'cuidado' }
+  if (-not (Read-TTSimNao "$($opcao.Nome) no perfil $($d.Usuario)?" $nivel $opcao.Detalhe 'Continuar' 'Cancelar')) { return }
+  Start-TTOfficeLocal $d $opcao
+  switch ($opcao.Id) {
+    1 { Write-TT 'Modo seguro solicitado. Se funcionar, investigue os suplementos do Outlook classico.' dim }
+    2 { Write-TT 'Selecione Microsoft 365 > Modificar > Reparo Rapido. Para o novo Outlook, use Opcoes avancadas > Reparar, se disponivel.' dim }
+    3 { Write-TT 'Inicializacao solicitada. Confira o icone da nuvem e valide um arquivo na Web.' dim }
+    4 { Write-TT 'Redefinicao solicitada. Aguarde, abra o OneDrive se o icone nao voltar e valide as pastas sincronizadas.' aviso }
+  }
+}
 # Apenas na nova janela. As sondas independentes evitam confundir ICMP bloqueado com queda da internet.
 function Get-TTProvasRede {
   $placas = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq 'Up' -and ($_.IPv4DefaultGateway -or $_.NetAdapter.HardwareInterface) })
@@ -3772,7 +3862,10 @@ if ($TT_Interface -eq 'nova') {
               <Button x:Name="Limpar365" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Limpar todas as fichas" Visibility="Collapsed"/>
               <TextBlock Text="N1   /   MICROSOFT 365" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11" VerticalAlignment="Center"/>
             </DockPanel>
-            <WrapPanel x:Name="Guias365" Margin="0,6,0,0"/>
+            <DockPanel Margin="0,6,0,0">
+              <Button x:Name="OfficeN1" DockPanel.Dock="Top" HorizontalAlignment="Left" Style="{StaticResource Link}" Content="Diagnosticar Outlook e OneDrive neste PC" Margin="0,0,0,8"/>
+              <WrapPanel x:Name="Guias365"/>
+            </DockPanel>
             <Border x:Name="Ficha365" Background="#0F1C29" CornerRadius="12" Padding="14" Visibility="Collapsed">
               <StackPanel>
                 <DockPanel>
@@ -3808,7 +3901,7 @@ if ($TT_Interface -eq 'nova') {
           <TextBlock Text="N2   /   SUPORTE" Foreground="#58DDCD" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
           <Button x:Name="RelatorioN2" Style="{StaticResource Link}" Content="Diagn&#243;stico completo" Margin="0,3"/>
           <Button x:Name="ReparosN2" Style="{StaticResource Link}" Content="Rede e reparos" Margin="0,3"/>
-          <Button x:Name="PrivadoN2" Style="{StaticResource Link}" Content="Central 365 privada" Margin="0,3" Visibility="Collapsed"/>
+          <Button x:Name="OfficeN2" Style="{StaticResource Link}" Content="Outlook e OneDrive" Margin="0,3" ToolTip="Diagn&#243;stico e reparos locais"/>
         </StackPanel>
       </Border>
 '@
@@ -4155,7 +4248,7 @@ $TT_JanelaCodigo = {
   }
   # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem; vazio = trabalhando.
   function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
-    if ($c.Sintoma) { $c.ReparosN2.IsEnabled = $c.RelatorioN2.IsEnabled = $Espera -eq 'fim' }
+    if ($c.Sintoma) { $c.OfficeN2.IsEnabled = $c.ReparosN2.IsEnabled = $c.RelatorioN2.IsEnabled = $Espera -eq 'fim' }
     $st.Espera = $Espera; $st.Prazo = $null; $st.Arma = ''; $st.Perigo = $false; $st.Desde = Get-Date; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
     foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; Mostra $x[0] $x[1] }
     $c.Principal.Background = $pincel.botao; Mostra Folha $false; Mostra Contagem $false; Mostra Andamento $false; Mostra Atalhos $false; Mostra Copiar ($Espera -eq 'fim' -and $st.Linhas); Calma
@@ -4312,8 +4405,10 @@ $TT_JanelaCodigo = {
       $b.Visibility = if ($comp.IndexOf($textoGuia, $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -ge 0) { $guias++; 'Visible' } else { 'Collapsed' }
       if ($b.Visibility -eq 'Collapsed' -and $c.Ficha365.Tag -eq $g) { Mostra Ficha365 $false }
     }
-    Mostra Painel365 ($guias -gt 0)
-    Mostra SemSintoma ($total + $guias -eq 0 -and $c.AcoesN1.Visibility -eq 'Collapsed')
+    $local = -not $q -or $q -match 'outlook|onedrive|one drive|office|sincroni|modo seguro|reparo|365'
+    Mostra OfficeN1 $local
+    Mostra Painel365 ($guias -gt 0 -or $local)
+    Mostra SemSintoma (-not $local -and $total + $guias -eq 0 -and $c.AcoesN1.Visibility -eq 'Collapsed')
     Mostra DicaBusca ($c.Sintoma.Text.Length -eq 0)
     Mostra LimparBusca ($c.Sintoma.Text.Length -gt 0)
   }
@@ -4593,15 +4688,9 @@ $TT_JanelaCodigo = {
       $c.TicketN1.Add_Click({ Abrir 'T' })
       $c.ReparosN2.Add_Click({ Abrir 'N' })
       $c.RelatorioN2.Add_Click({ Abrir '2' })
-      if ($Elo.Privado) {
-        Mostra PrivadoN2 $true
-        $c.PrivadoN2.Add_Click({
-          try {
-            # O Explorer abre o processo no contexto do usuario interativo, sem elevar o modulo.
-            (New-Object -ComObject Shell.Application).ShellExecute('pwsh.exe', ('-NoProfile -STA -File "' + $Elo.Privado + '"'), $env:SystemRoot, 'open', 1)
-          } catch { [void][Windows.MessageBox]::Show($w, 'Confira o PowerShell 7 e a pasta do modulo privado.', 'Central 365') }
-        })
-      }
+      $Elo.Cenas['office-n1'] = $Elo.Cenas['office-n2'] = $Elo.Cenas.O
+      $c.OfficeN1.Add_Click({ Abrir 'office-n1' })
+      $c.OfficeN2.Add_Click({ Abrir 'office-n2' })
       Preparar365
       $c.Sintoma.Add_TextChanged({ FiltrarSintomas })
       $c.LimparBusca.Add_Click({ $c.Sintoma.Clear(); [void]$c.Sintoma.Focus() })
@@ -4749,22 +4838,6 @@ function Invoke-TTOpcao($Item) {
 }
 # O que as duas pontas compartilham
 function New-TTElo {
-  $privado = $null
-  if ($TT_Interface -eq 'nova') {
-    $raizes = if ($env:TECNOTOOLS_MODULO365) { $env:TECNOTOOLS_MODULO365 } else {
-      if ($env:LOCALAPPDATA) {
-        $central = Join-Path $env:LOCALAPPDATA 'Tecnoporto\Central365'
-        $ativa = Get-Content -LiteralPath (Join-Path $central 'ativa.txt') -Raw -ErrorAction SilentlyContinue
-        if ($ativa -cmatch '\A[0-9a-f]{40}\z') { Join-Path $central "$ativa\Scripts" }
-        Join-Path $env:LOCALAPPDATA 'Tecnoporto\TP-Equipe\Scripts'
-      }
-      if ($PSScriptRoot) { Join-Path $PSScriptRoot '..\TP-Equipe\Scripts' }
-    }
-    foreach ($raiz in $raizes) {
-      $modulo = Join-Path $raiz 'm365-central.ps1'
-      if (Test-Path -LiteralPath $modulo -PathType Leaf) { $privado = (Get-Item -LiteralPath $modulo).FullName; break }
-    }
-  }
   $fila = 'Collections.Concurrent.BlockingCollection[object]'
   $txt = @{   # textos fixos da janela, que precisam de acento
     andamento = '{0} de {1} passos feitos'; subCaminho = 'Siga na ordem, ou abra direto o passo que precisar. Resolveu antes? Use Resolvido.'
@@ -4778,7 +4851,6 @@ function New-TTElo {
   foreach ($k in @($txt.Keys)) { $txt[$k] = ConvertTo-TTAcento $txt[$k] }
   [hashtable]::Synchronized(@{
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
-    Privado = $privado
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = $TT_CoresJanela.Clone()
@@ -4800,6 +4872,8 @@ function Start-TTJanela {
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
       $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao -Sim Reiniciar -Nao 'Agora nao' 'Reiniciar agora?' perigo 'O computador reinicia na hora: o que nao foi salvo se perde e o acesso remoto cai.') { Restart-Computer -Force } } } }
+            elseif ($tecla -eq 'office-n1' -and $TT_Interface -eq 'nova') { @{ Texto='Outlook e OneDrive: diagnostico local'; Acao={ Invoke-TTOfficeLocal } } }
+            elseif ($tecla -eq 'office-n2' -and $TT_Interface -eq 'nova') { @{ Texto='Outlook e OneDrive: reparos locais'; Acao={ Invoke-TTOfficeLocal -Reparos } } }
             elseif ($tecla -eq 'rede-rapida' -and $TT_Interface -eq 'nova') { @{ Texto='Triagem de rede: gateway, DNS e internet'; Acao={ Invoke-TTRedeRapida } } }
             else { Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1 }
       $x = Split-TTTexto $it.Texto; $j.Parar = $false; $j.Fila.Enqueue(@{ T = 'inicio'; Tecla = $tecla; Titulo = $x[0]; Detalhe = $x[1] }); $script:TT_Janela = $j

@@ -140,6 +140,14 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
+### Outlook e OneDrive no computador atendido
+
+Na interface nova, use **N1 → Microsoft 365 → Diagnosticar Outlook e OneDrive neste PC** para consultar versões, processos e quantidades de perfis e contas na sessão atual. O diagnóstico não comprova que os arquivos estão sincronizados.
+
+Em **N2 → Outlook e OneDrive**, escolha o modo seguro do Outlook clássico, o reparo guiado em Aplicativos instalados, a inicialização ou a redefinição do OneDrive. Feche o Outlook clássico para liberar o modo seguro. Antes de redefinir o OneDrive, confira arquivos pendentes e salve o trabalho. Depois, valide a sincronização e as pastas selecionadas. O TecnoTools usa uma tarefa temporária sem elevação na sessão do usuário e pede confirmação antes de iniciar cada ação.
+
+Essas funções são locais e dispensam GitHub, Graph e PowerShell 7. Os rótulos N1 e N2 organizam a interface e não concedem permissões.
+
 ### Escolher a interface padrão
 
 As interfaces `classica` e `nova` usam as mesmas rotinas. A nova inclui busca por sintoma com Ctrl+F. Para testar só na janela atual do PowerShell como administrador, escolha uma das duas e carregue o código do ramo de testes:

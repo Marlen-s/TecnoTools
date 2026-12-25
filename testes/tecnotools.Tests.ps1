@@ -1797,7 +1797,7 @@ Describe 'Janela (opcao J)' {
                 $TT_Interface | Should Be $esperada
                 $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
                 $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
-                $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','PrivadoN2','LegendaProblemas'
+                $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','OfficeN1','OfficeN2','LegendaProblemas'
                 $busca += 'Limpar365','FerramentasBusca','Painel365','Guias365','Ficha365','Fechar365','Titulo365','Itens365','Notas365','Copiar365','Zerar365','Estado365'
                 foreach ($nome in $busca) { [bool]$w.FindName($nome) | Should Be ($esperada -eq 'nova') }
                 $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { $_ -notin $busca -and -not $w.FindName($_) })
@@ -1821,6 +1821,38 @@ Describe 'Janela (opcao J)' {
         ($linhas | Where-Object Nome -eq 'IPv4 local').Cor | Should Be 'aviso'
         ($linhas | Where-Object Nome -eq 'DNS do Windows').Cor | Should Be 'erro'
         ($linhas | Where-Object Nome -eq 'Internet HTTPS').Cor | Should Be 'ok'
+    }
+    It 'oferece apenas as acoes locais aplicaveis ao perfil' {
+        $d = @{ Outlook='outlook.exe'; Drive='OneDrive.exe'; Ativos=@() }
+        $a = @(Get-TTAcoesOfficeLocal $d)
+        $a.Id -join ',' | Should Be '1,2,3,4'
+        $a[0].Parametro | Should Be '/safe'
+        $a[3].Parametro | Should Be '/reset'
+        $a[3].Risco | Should Be $true
+        $d.Ativos = 'OUTLOOK','OneDrive'
+        @(Get-TTAcoesOfficeLocal $d).Id -join ',' | Should Be '2,4'
+        @(Get-TTAcoesOfficeLocal @{}).Id -join ',' | Should Be '2'
+    }
+    It 'N1 consulta sem executar e N2 exige confirmacao antes do reset' {
+        function Get-TTOfficeLocal { @{ Drive=(Get-Process -Id $PID).Path; Ativos=@(); Usuario='Teste' } }
+        function Write-TTValor {}
+        function Write-TT {}
+        function Read-TTUma { $registro.escolhas++; '4' }
+        function Read-TTSimNao($Pergunta,$Nivel) { $registro.nivel=$Nivel; $registro.aceita }
+        function Start-TTOfficeLocal($Estado,$Acao) { $registro.acao=$Acao.Parametro }
+        $registro = @{ escolhas=0; aceita=$false }
+        Invoke-TTOfficeLocal
+        $registro.escolhas | Should Be 0
+        Invoke-TTOfficeLocal -Reparos
+        $registro.nivel | Should Be 'perigo'
+        $registro.acao | Should BeNullOrEmpty
+        $registro.aceita=$true
+        Invoke-TTOfficeLocal -Reparos
+        $registro.acao | Should Be '/reset'
+    }
+    It 'recusa reparo se o usuario da sessao mudou' {
+        function Get-TTOfficeLocal { @{ Sid='outro'; Sessao=1; Drive='OneDrive.exe' } }
+        { Start-TTOfficeLocal @{Sid='original'; Sessao=1} @{Id=4; Exe='OneDrive.exe'} } | Should Throw 'sessao ou o aplicativo mudou'
     }
     It 'a nova interface filtra ferramentas e separa os roteiros e notas do Microsoft 365' {
         $antes = $env:TECNOTOOLS_INTERFACE
@@ -1861,6 +1893,7 @@ Describe 'Janela (opcao J)' {
         Abrir365 $c.Guias365.Children[0].Tag
         $c.Notas365.Text | Should Be 'teste local'
         $c.Sintoma.Text = 'onedrive'; FiltrarSintomas
+        $c.OfficeN1.Visibility | Should Be 'Visible'
         $c.Guias365.Children[2].Visibility | Should Be 'Visible'
         $c.Ficha365.Visibility | Should Be 'Collapsed'
         $c.Sintoma.Text = 'DNS'; FiltrarSintomas
