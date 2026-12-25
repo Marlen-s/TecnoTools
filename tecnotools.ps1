@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.15.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.15.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -172,6 +172,10 @@ function Write-TTValor([string]$Rotulo, $Valor, [string]$Cor = 'texto') {
   Write-TTSeg ("     {0,-25} " -f $Rotulo) dim -SemQuebra
   Write-TTSeg "$Valor" $Cor
 }
+# Antes de confirmar: o que vale agora e como vai ficar. $De nulo = o equipamento nao tem.
+function Write-TTMuda([string]$Rotulo, $De, [string]$Para) {
+  Write-TTValor $Rotulo $(if ($null -eq $De) { 'nao existe neste modelo' } elseif ($De -eq $Para) { "$Para (sem mudanca)" } else { "$De -> $Para" })
+}
 
 function Test-TTAdmin {
   ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -204,6 +208,12 @@ function Wait-TT {
   Write-TTSeg ''; Write-TTSeg '  Enter para voltar ao menu ' dim -SemQuebra; Read-TTLinha | Out-Null
 }
 function Invoke-PowerCfg { param([Parameter(ValueFromRemainingArguments)]$a) & powercfg.exe @a 2>$null | Out-Null }
+# O que vale agora na tomada (AC) e na bateria (DC). O texto muda com o idioma do Windows, mas os dois ultimos 0x sao sempre eles.
+function Get-TTEnergia([string]$Grupo, [string]$Item) {
+  $v = @([regex]::Matches(((powercfg /qh $TT_Scheme $Grupo $Item 2>$null) -join ' '), '0x([0-9a-fA-F]+)') | ForEach-Object { [Convert]::ToInt64($_.Groups[1].Value, 16) })
+  if ($v.Count -gt 1) { [pscustomobject]@{ AC = $v[-2]; DC = $v[-1] } }
+}
+$TT_AcoesTampa = 'Nada', 'Suspender', 'Hibernar', 'Desligar'   # na ordem do LIDACTION
 
 # ---------- maquina ----------
 function Get-TTMaquina {
@@ -364,7 +374,8 @@ function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao, [str
   $vals = @($a.PossibleValue | Where-Object { $_ })
   if ($vals.Count -eq 0) { Write-TT "A BIOS nao informou os valores aceitos para $Nome." aviso; return $null }
   if ($script:TT_Janela) {
-    $n = Read-TTUma $(if ($Titulo) { $Titulo } else { $Nome }) @(for ($i = 0; $i -lt $vals.Count; $i++) { @{ Id = $i + 1; Nome = $vals[$i]; Detalhe = $Desc[$vals[$i]]; Estado = $(if ($vals[$i] -eq $a.CurrentValue) { 'atual' }); Cor = 'ok' } }) -Literal
+    $at = 1..$vals.Count | Where-Object { $vals[$_ - 1] -eq $a.CurrentValue }
+    $n = Read-TTUma "$(if ($Titulo) { $Titulo } else { $Nome })$(if (-not $at) { " (agora: $($a.CurrentValue))" })" @(for ($i = 0; $i -lt $vals.Count; $i++) { @{ Id = $i + 1; Nome = $vals[$i]; Detalhe = $Desc[$vals[$i]] } }) -Literal -Atual $at
     if ($n -eq '0') { return $null }
     return $vals[[int]$n - 1]
   }
@@ -392,7 +403,7 @@ function Set-TTCargaBateria {
   if ($modo -eq 'Custom') {
     $ini = Get-TTDellAtributo 'CustomChargeStart'; $fim = Get-TTDellAtributo 'CustomChargeStop'
     if (-not $ini -or -not $fim) { Write-TT 'Este modelo nao aceita inicio/fim personalizados.' aviso; return }
-    $le = { param($Txt, $At) $Txt = "$Txt em quantos % ($($At.LowerBound)-$($At.UpperBound))"; if ($script:TT_Janela) { Read-TTCampo $Txt "$($At.CurrentValue)" } else { Read-TT $Txt } }
+    $le = { param($Txt, $At) $Txt = "$Txt em quantos % ($($At.LowerBound)-$($At.UpperBound), agora: $($At.CurrentValue))"; if ($script:TT_Janela) { Read-TTCampo $Txt "$($At.CurrentValue)" } else { Read-TT $Txt } }
     $a = & $le 'Comecar a carregar' $ini
     if ($null -eq $a) { return }
     $b = & $le 'Parar de carregar' $fim
@@ -485,6 +496,19 @@ function New-TTPontoRestauracao {
 # O arquivo da hibernacao, se ela estiver ligada. No Windows PowerShell 5.1, Get-Item e Test-Path nao enxergam esse
 # arquivo (de sistema, em uso) e dariam a hibernacao como desligada.
 function Get-TTHiberfil { $f = New-Object IO.FileInfo "$env:SystemDrive\hiberfil.sys"; if ($f.Exists) { $f } }
+function Show-TTEnergia([switch]$SoCpu) {
+  Write-TT 'Energia agora (Windows)' titulo
+  $ac = [Guid]::Empty; $dc = [Guid]::Empty
+  [void][TT.Power]::PowerGetUserConfiguredACPowerMode([ref]$ac); [void][TT.Power]::PowerGetUserConfiguredDCPowerMode([ref]$dc)
+  Write-TTValor 'Modo de energia' "tomada = $($TT_Modos["$ac"])  |  bateria = $($TT_Modos["$dc"])"
+  if ($f = Get-TTEnergia SUB_PROCESSOR PROCFREQMAX) { Write-TTValor 'Freq. maxima da CPU' "tomada = $(Format-TTLimite $f.AC)  |  bateria = $(Format-TTLimite $f.DC)" }
+  if ($SoCpu) { return }
+  if ($script:TT_Maq.Portatil -and ($l = Get-TTEnergia SUB_BUTTONS LIDACTION)) { Write-TTValor 'Ao fechar a tampa' "tomada = $($TT_AcoesTampa[$l.AC])  |  bateria = $($TT_AcoesTampa[$l.DC])" }
+  $hib = Get-TTHiberfil
+  if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) }
+  else { Write-TTValor 'Hibernacao' 'desligada' ok }
+}
+function Format-TTLimite($Mhz) { if ($Mhz) { "$Mhz MHz" } else { 'sem limite' } }
 function Show-TTEstado {
   $m = $script:TT_Maq
   $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
@@ -513,27 +537,7 @@ function Show-TTEstado {
     Write-TT "Ajustes de BIOS ainda nao suportados para $($m.Fabricante)." dim
   }
 
-  Write-TT 'Energia (Windows)' titulo
-  $ac = [Guid]::Empty; $dc = [Guid]::Empty
-  [void][TT.Power]::PowerGetUserConfiguredACPowerMode([ref]$ac); [void][TT.Power]::PowerGetUserConfiguredDCPowerMode([ref]$dc)
-  Write-TTValor 'Modo de energia' "tomada = $($TT_Modos["$ac"])  |  bateria = $($TT_Modos["$dc"])"
-  $act = (powercfg /getactivescheme) -replace '.*:\s*([0-9a-f-]{36}).*','$1'
-  $k = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$act\54533251-82be-4824-96c1-47b60b740d00\75b0ae3f-bce0-45a7-8c89-c9611c25e100"
-  $f = Get-ItemProperty $k -ErrorAction SilentlyContinue
-  if ($f) {
-    $fmt = { param($v) if ($v -eq 0) { 'sem limite' } else { "$v MHz" } }
-    Write-TTValor 'Freq. maxima da CPU' "tomada = $(& $fmt $f.ACSettingIndex)  |  bateria = $(& $fmt $f.DCSettingIndex)"
-  }
-  if ($m.Portatil) {
-    $lk = "HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes\$act\4f971e89-eebd-4455-a8de-9e59040e7347\5ca83367-6e45-459f-a27b-476b1d01c936"
-    $l = Get-ItemProperty $lk -ErrorAction SilentlyContinue
-    $acoes = @('Nada','Suspender','Hibernar','Desligar')
-    if ($l) { Write-TTValor 'Ao fechar a tampa' "tomada = $($acoes[$l.ACSettingIndex])  |  bateria = $($acoes[$l.DCSettingIndex])" }
-    else { Write-TTValor 'Ao fechar a tampa' 'padrao do Windows (Suspender)' }
-  }
-  $hib = Get-TTHiberfil
-  if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) }
-  else { Write-TTValor 'Hibernacao' 'desligada' ok }
+  Show-TTEnergia
 }
 
 # ---------- diagnostico completo ----------
@@ -1198,19 +1202,22 @@ function Invoke-TTEstresse {
 # ---------- acoes ----------
 # "2" (pensando em GHz) viraria 2 MHz e deixaria o notebook se arrastando na bateria: pergunta de novo.
 function Read-TTLimiteBateria {
+  $vale = Get-TTEnergia SUB_PROCESSOR PROCFREQMAX   # nao chamar de $e: esconderia o $E das cores do terminal
+  $agora = $(if ($vale) { "agora: $(Format-TTLimite $vale.DC), " })
   if ($script:TT_Janela) {
+    $at = $(if ($vale) { switch ($vale.DC) { 2000 { 1 } 1500 { 2 } 3000 { 3 } 0 { 4 } default { 5 } } })
     $r = Read-TTUma 'Velocidade maxima do processador na bateria (aplica ao escolher)' @(
       @{ Id = 1; Nome = '2000 MHz'; Detalhe = 'equilibrio entre duracao da bateria e velocidade (recomendado)' }
       @{ Id = 2; Nome = '1500 MHz'; Detalhe = 'a bateria dura mais, o computador fica mais lento' }
       @{ Id = 3; Nome = '3000 MHz'; Detalhe = 'mais rapido, gasta mais' }
       @{ Id = 4; Nome = 'Sem limite' }
-      @{ Id = 5; Nome = 'Outro valor'; Detalhe = 'digitar em MHz' })
+      @{ Id = 5; Nome = 'Outro valor'; Detalhe = $(if ($at -eq 5) { "agora: $(Format-TTLimite $vale.DC); clique para digitar outro" } else { 'digitar em MHz' }) }) -Atual $at
     if ($r -eq '0') { return }
     if ($r -ne '5') { return @(2000, 1500, 3000, 0)[[int]$r - 1] }
   }
   while ($true) {
-    if ($script:TT_Janela) { $v = Read-TTCampo 'Limite em MHz, de 800 a 9999 (0 = sem limite)' '2000'; if ($null -eq $v) { return } }
-    else { $v = Read-TT 'Limite de frequencia na bateria em MHz (Enter = 2000, 0 = sem limite)' }
+    if ($script:TT_Janela) { $v = Read-TTCampo "Limite em MHz, de 800 a 9999 ($($agora)0 = sem limite)" $(if ($at -eq 5) { "$($vale.DC)" } else { '2000' }); if ($null -eq $v) { return } }
+    else { $v = Read-TT "Limite de frequencia na bateria em MHz ($($agora)Enter = 2000, 0 = sem limite)" }
     if (-not $v) { return 2000 }
     if ($v -match '^\d{1,4}$' -and ([int]$v -eq 0 -or [int]$v -ge 800)) { return [int]$v }
     Write-TT 'Use 0 ou um valor de 800 a 9999 (2 GHz = 2000).' aviso
@@ -1218,6 +1225,7 @@ function Read-TTLimiteBateria {
 }
 # Devolve $false se o tecnico cancelou no meio: quem chamou para por ali.
 function Set-TTPerfilDesempenho {
+  Show-TTEnergia -SoCpu
   $termico = $null
   $t = $TT_Termico[$script:TT_Maq.Marca]
   if ($t -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $t[0])) {
@@ -1225,7 +1233,7 @@ function Set-TTPerfilDesempenho {
     if (-not $termico) { Write-TT 'Nada escolhido ou opcao invalida: o perfil de desempenho nao foi aplicado.' dim; return $false }
   }
   $lim = Read-TTLimiteBateria
-  if ($null -eq $lim) { Write-TT 'O perfil de desempenho nao foi aplicado.' dim; return $false }
+  if ($null -eq $lim) { Write-TT 'Cancelado. O perfil de desempenho nao foi aplicado.' dim; return $false }
   New-TTPontoRestauracao
   if ($termico) { [void](Set-TTBios $t[0] $termico) }
   $g = [Guid]'ded574b5-45a0-4f42-8737-46345c09c238'
@@ -1251,19 +1259,21 @@ function Switch-TTHibernacao([bool]$Ligar) {
   if ([bool](Get-TTHiberfil) -eq $Ligar) { Write-TT "Hibernacao $como." ok } else { Write-TT "A hibernacao nao foi $($como): o Windows recusou (maquina virtual, firmware ou politica)." erro }
 }
 function Set-TTHibernacao {
-  if (Get-TTHiberfil) {
-    if (Read-TTSimNao -Sim Desligar 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?' cuidado 'Libera espaco no disco. Para religar, use esta mesma opcao.') { Switch-TTHibernacao $false }
+  if ($h = Get-TTHiberfil) {
+    if (Read-TTSimNao -Sim Desligar "Hibernacao esta ligada e ocupa $(Format-TTBytes $h.Length). Desligar?" cuidado 'Apaga o hiberfil.sys, libera o espaco e desliga a Inicializacao Rapida. Para religar, use esta mesma opcao.') { Switch-TTHibernacao $false }
   } else {
     if (Read-TTSimNao -Sim Religar 'Hibernacao esta desligada. Religar?' leve 'Volta a ocupar alguns GB no disco. Para desligar, use esta mesma opcao.') { Switch-TTHibernacao $true }
   }
 }
 
 function Set-TTAcaoTampa {
+  $l = Get-TTEnergia SUB_BUTTONS LIDACTION
   if ($script:TT_Janela) {
-    $ops = @(@{ Id = 1; Nome = 'Nada' }, @{ Id = 2; Nome = 'Suspender' }, @{ Id = 3; Nome = 'Hibernar' }, @{ Id = 4; Nome = 'Desligar' })
-    $ac = [int](Read-TTUma 'Ao fechar a tampa NA TOMADA' $ops) - 1; if ($ac -lt 0) { return }
-    $dc = [int](Read-TTUma 'Ao fechar a tampa NA BATERIA (aplica ao escolher)' $ops) - 1; if ($dc -lt 0) { return }
+    $ops = @(for ($i = 0; $i -lt 4; $i++) { @{ Id = $i + 1; Nome = $TT_AcoesTampa[$i] } })
+    $ac = [int](Read-TTUma 'Ao fechar a tampa NA TOMADA' $ops -Atual $(if ($l) { $l.AC + 1 })) - 1; if ($ac -lt 0) { return }
+    $dc = [int](Read-TTUma 'Ao fechar a tampa NA BATERIA (aplica ao escolher)' $ops -Atual $(if ($l) { $l.DC + 1 })) - 1; if ($dc -lt 0) { return }
   } else {
+    if ($l) { Write-TTValor 'Agora' "tomada = $($TT_AcoesTampa[$l.AC])  |  bateria = $($TT_AcoesTampa[$l.DC])" }
     Write-TT '0 = Nada   1 = Suspender   2 = Hibernar   3 = Desligar' dim
     $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
     $dc = Read-TT 'Ao fechar a tampa NA BATERIA'
@@ -2005,10 +2015,12 @@ function Read-TTProdutoOffice {
     @{ Id = 6; Nome = 'Home & Business 2024'; Detalhe = 'compra unica, sem mensalidade'; Produto = 'HomeBusiness2024Retail' }
   )
   $perg = 'Qual a licenca do cliente? Com a errada o Office nao ativa. Business Basic e E1 so dao direito ao Office na web.'
-  if ($script:TT_Janela) { $n = Read-TTUma $perg $l }
+  $tem = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration' -ErrorAction SilentlyContinue).ProductReleaseIds)" -split ','
+  $at = ($l | Where-Object { $_.Produto -in $tem } | Select-Object -First 1).Id
+  if ($script:TT_Janela) { $n = Read-TTUma $perg $l -Atual $at }
   else {
     Write-TTSeg ''; Write-TTSeg "  $perg" ciano
-    foreach ($o in $l) { Write-TTSeg ("   {0,2}  " -f $o.Id) destaque -SemQuebra; Write-TTSeg ("{0,-62}" -f $o.Nome) texto -SemQuebra; Write-TTSeg "$($o.Detalhe)" dim }
+    foreach ($o in $l) { Write-TTSeg ("   {0,2}  " -f $o.Id) destaque -SemQuebra; Write-TTSeg ("{0,-62}" -f $o.Nome) texto -SemQuebra; Write-TTSeg "$($o.Detalhe)$(if ($o.Id -eq $at) { '  <- atual' })" dim }
     $n = Read-TT 'Numero da licenca, 0 = cancelar'
   }
   $l | Where-Object { "$($_.Id)" -eq $n }
@@ -2240,11 +2252,12 @@ function Invoke-TTPrivacidade {
   Write-TT 'Privacidade e IA' titulo
   for ($i = 0; $i -lt $itens.Count; $i++) {
     $it = $itens[$i]; $ap = Test-TTItemPrivacidade $it
-    $lista += @{ Id = $i + 1; Nome = $it.Nome; Detalhe = $it.Detalhe; Marcado = -not $ap; Estado = $(if ($ap) { 'aplicado' } else { 'padrao' }); Cor = $(if ($ap) { 'ok' } else { 'aviso' }) }
+    $est = if ($ap) { 'aplicado' } elseif (@(Get-TTPartesItem $it) -contains $true) { 'em parte' } else { 'nao aplicado' }
+    $lista += @{ Id = $i + 1; Nome = $it.Nome; Detalhe = $it.Detalhe; Marcado = -not $ap; Estado = $est; Cor = $(if ($ap) { 'ok' } else { 'aviso' }) }
     if ($script:TT_Janela) { continue }
     Write-TTSeg ("   {0}  " -f ($i + 1)) destaque -SemQuebra
-    Write-TTSeg ("{0,-34}" -f $it.Nome) texto -SemQuebra
-    Write-TTSeg ("{0,-12}" -f $(if ($ap) { 'aplicado' } else { 'padrao' })) $(if ($ap) { 'ok' } else { 'aviso' }) -SemQuebra
+    Write-TTSeg ("{0,-37}" -f $it.Nome) texto -SemQuebra
+    Write-TTSeg ("{0,-13}" -f $est) $(if ($ap) { 'ok' } else { 'aviso' }) -SemQuebra
     Write-TTSeg $it.Detalhe dim
   }
   $notas = @('Microsoft 365 Copilot (Word, Excel, Outlook) nao e alterado: desligar no Centro de administracao do M365 > Configuracoes > Copilot (vale para o tenant).'
@@ -2330,7 +2343,7 @@ function Get-TTItensMelhorias {
       $partes = @(Get-TTPartesItem $i); $n = @($partes -eq $true).Count
       if ($partes.Count -eq 0 -or ($i.ContainsKey('Se') -and -not $i.Se -and -not $n)) { continue }   # sem partes: nada disso existe nesta maquina
       [pscustomobject]@{ Grupo = $g.Nome; Nome = $i.Nome; Detalhe = $i.Detalhe; Reg = $i.Reg; Politica = $i.Politica; Servicos = $i.Servicos; Tarefas = $i.Tarefas; Risco = $i.Risco
-        Ativo = $n -eq $partes.Count; Estado = $(if ($n -eq $partes.Count) { 'aplicado' } elseif ($n) { 'em parte' } else { 'padrao' }); Padrao = $g.Padrao -and $n -lt $partes.Count
+        Ativo = $n -eq $partes.Count; Estado = $(if ($n -eq $partes.Count) { 'aplicado' } elseif ($n) { 'em parte' } else { 'nao aplicado' }); Padrao = $g.Padrao -and $n -lt $partes.Count
         Acao = { param($a)
           Set-TTItemPrivacidade $a -Desfazer:$a.Ativo
           if (-not $a.Ativo -and -not (Test-TTItemPrivacidade $a)) { throw 'uma parte nao ficou como pedido (politica da empresa ou Intune?)' } } }
@@ -2366,9 +2379,13 @@ function New-TTRelatorioBateria {
 
 function Invoke-TTRecomendado {
   $dell = $script:TT_Maq.Marca -eq 'Dell' -and $script:TT_Maq.BiosWmi
-  $lista = 'perfil de desempenho, desligar hibernacao'
-  if ($dell) { $lista += ', BIOS: nao ligar ao abrir a tampa, carga da bateria Adaptive' }
-  Write-TT "Vai aplicar: $lista." dim
+  Write-TT 'Vai aplicar' titulo
+  Write-TTValor 'Perfil de desempenho' 'voce escolhe a seguir, vendo o atual'
+  Write-TTMuda 'Hibernacao' $(if (Get-TTHiberfil) { 'ligada' } else { 'desligada' }) 'desligada'
+  if ($dell) {
+    Write-TTMuda 'Ligar ao abrir a tampa' (Get-TTBiosValor 'PowerOnLidOpen') 'Disabled'
+    Write-TTMuda 'Modo de carga da bateria' (Get-TTBiosValor 'PrimaryBattChargeCfg') 'Adaptive'
+  }
   if (-not (Read-TTSimNao -Sim Aplicar 'Aplicar o recomendado?' cuidado 'A opcao R volta aos padroes. O que muda na BIOS vale depois de reiniciar.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   if (-not @(Set-TTPerfilDesempenho)[-1]) { return }
   if ($dell) {
@@ -2380,11 +2397,18 @@ function Invoke-TTRecomendado {
 }
 
 function Restore-TTPadroes {
-  Write-TT 'Restaura: planos de energia padrao e hibernacao ligada.' aviso
   $dell = $script:TT_Maq.Marca -eq 'Dell' -and $script:TT_Maq.BiosWmi
-  if ($dell) { Write-TT 'BIOS Dell: perfil termico Optimized, ligar ao abrir a tampa Enabled, carga da bateria Adaptive.' aviso }
   $lenovo = $script:TT_Maq.Marca -eq 'Lenovo' -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $TT_Termico.Lenovo[0])
-  if ($lenovo) { Write-TT 'BIOS Lenovo: perfil termico na tomada Balanced.' aviso }
+  Show-TTEnergia
+  Write-TT 'Vai restaurar' titulo
+  Write-TTValor 'Planos de energia' 'voltam ao padrao do Windows'
+  Write-TTMuda 'Hibernacao' $(if (Get-TTHiberfil) { 'ligada' } else { 'desligada' }) 'ligada'
+  if ($dell) {
+    Write-TTMuda 'Perfil termico' (Get-TTBiosValor 'ThermalManagement') 'Optimized'
+    Write-TTMuda 'Ligar ao abrir a tampa' (Get-TTBiosValor 'PowerOnLidOpen') 'Enabled'
+    Write-TTMuda 'Modo de carga da bateria' (Get-TTBiosValor 'PrimaryBattChargeCfg') 'Adaptive'
+  }
+  if ($lenovo) { Write-TTMuda 'Perfil termico na tomada' (Get-TTBiosValor $TT_Termico.Lenovo[0]) $TT_Termico.Lenovo[1] }
   if (-not (Read-TTSimNao -Sim Restaurar 'Restaurar os padroes?' perigo 'Volta ao padrao de fabrica, nao ao que estava antes. Planos de energia personalizados se perdem.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   if ($dell) {
     [void](Set-TTBios 'ThermalManagement' 'Optimized'); [void](Set-TTBios 'PowerOnLidOpen' 'Enabled')
@@ -2610,7 +2634,7 @@ function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar
 function New-TTItemReg([string]$Nome, [string]$Detalhe, [array]$Reg) {
   $it = [pscustomobject]@{ Nome = $Nome; Detalhe = $Detalhe; Reg = $Reg; Appx = @(); Win32 = @(); Padrao = $false; Risco = $true; Ativo = $false; Estado = 'padrao'
     Acao = { param($a) Set-TTItemPrivacidade $a -Desfazer:$a.Ativo } }
-  if (Test-TTItemPrivacidade $it) { $it.Ativo = $true; $it.Estado = 'liberado' }
+  if (Test-TTItemPrivacidade $it) { $it.Ativo = $true; $it.Estado = 'liberado' } elseif (@(Get-TTPartesItem $it) -contains $true) { $it.Estado = 'em parte' }
   $it
 }
 
@@ -2740,11 +2764,12 @@ function Invoke-TTImpressao {
     if ($n -match '^\d{1,9}$' -and [int]$n -ge 1 -and [int]$n -le $imp.Count) { $imp[[int]$n - 1] } else { throw 'numero de impressora invalido' }
   }
   Write-TT 'O que fazer' titulo
+  $vale = if ($sp.Status -eq 'Running') { 'ligado' } else { 'parado' }
   $sel = Read-TTEscolha @(
     [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler $pasta } }
     [pscustomobject]@{ Nome = 'Reiniciar o spooler'; Detalhe = 'sem apagar a fila'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler } }
     [pscustomobject]@{ Nome = 'Iniciar o spooler'; Detalhe = 'quando ele aparece parado'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Start-TTSpooler } }
-    [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado, por isso vai sozinho'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = '*'; Risco = $true; Acao = { Stop-TTSpooler } }
+    [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado, por isso vai sozinho'; Estado = $vale; Grupo = 'Spooler (uma opcao por vez)'; Exclui = '*'; Risco = $true; Acao = { Stop-TTSpooler } }
     [pscustomobject]@{ Nome = 'Imprimir pagina de teste'; Detalhe = 'pergunta qual impressora e, no fim, se a pagina saiu'; Grupo = 'Impressora'
       Acao = { param($a)
         if (-not $imp) { $imp = @(& $leLista); & $mostra }   # o spooler pode ter sido ligado agora
@@ -2856,6 +2881,7 @@ function Invoke-TTSmb {
   $abre = 'Este PC abre pasta de outro aparelho'; $serve = 'Outro aparelho abre pasta deste PC'
   $c1 = & $rec 'SMB1Protocol-Client' 'Aparelho antigo (SMBv1 cliente)' 'NAS ou PC antigo que so fala SMBv1' $abre
   $s1 = & $rec 'SMB1Protocol-Server' 'Aparelho antigo (SMBv1 servidor)' 'scanner ou PC antigo que usa pasta compartilhada neste PC' $serve
+  if ($s1.Ativo -and $srv.EnableSMB1Protocol -is [bool] -and -not $srv.EnableSMB1Protocol -and -not $script:TT_PrecisaReiniciar) { $s1.Estado = 'incompleto'; $s1.Detalhe = 'instalado, mas desligado no servidor (EnableSMB1Protocol), entao nao atende: marcar remove' }
   $rem = & $rec 'SMB1Protocol-Deprecation' 'Remocao automatica do SMBv1' 'o Windows tira o SMBv1 depois de 15 dias sem uso; marque junto com o SMBv1' 'Seguranca'
   $rem.Risco = $false
   if (-not $rem.Ativo) { $rem.NaoCom = @(@($c1, $s1) | Where-Object Ativo | ForEach-Object Nome) }   # ligar a remocao enquanto desliga o SMBv1
@@ -2866,7 +2892,8 @@ function Invoke-TTSmb {
   $meio = $conv.Ativo -and $cli.RequireSecuritySignature
   if ($meio) { $conv.Ativo = $false; $conv.Detalhe = 'liberado, mas a assinatura ainda bloqueia: marque para completar' }
   elseif ($conv.Ativo) { $conv.Detalhe = "$desliga$(if ($exige.Cliente) { ' e volta a exigir assinatura' })" }
-  $conv.Estado = $(if ($meio) { 'incompleto' } elseif ($conv.Ativo) { 'ligado' } else { 'desligado' })
+  # Windows 10 e 11 antes do 24H2 ja trazem o convidado liberado, sem nada gravado no registro
+  $conv.Estado = $(if ($meio) { 'incompleto' } elseif ($conv.Ativo) { 'ligado' } elseif ($cli.EnableInsecureGuestLogons -and -not $cli.RequireSecuritySignature) { 'ja liberado' } else { 'desligado' })
   $conv.Acao = { param($a)
     if (-not $a.Ativo -or $exige.Cliente) { Set-SmbClientConfiguration -RequireSecuritySignature $a.Ativo -Force -ErrorAction Stop }
     Set-TTItemPrivacidade $a -Desfazer:$a.Ativo }
@@ -2934,7 +2961,7 @@ function Test-TTRede {
   foreach ($c in $cfg) {
     $ip = @($c.IPv4Address.IPAddress)
     Write-TTValor 'Placa' "$($c.InterfaceAlias) ($($c.NetAdapter.InterfaceDescription))"
-    Write-TTValor 'IP' ($ip -join ', ') $(if ($ip -like '169.254.*') { 'erro' } else { 'texto' })
+    Write-TTValor 'IP' "$($ip -join ', ')$(switch ("$($c.NetIPv4Interface.Dhcp)") { 'Disabled' { ' (fixo)' } 'Enabled' { ' (automatico)' } })" $(if ($ip -like '169.254.*') { 'erro' } else { 'texto' })
     Write-TTValor 'Gateway' $(if ($c.IPv4DefaultGateway) { @($c.IPv4DefaultGateway.NextHop) -join ', ' } else { 'nenhum' })
     Write-TTValor 'DNS' (@(($c.DNSServer | Where-Object AddressFamily -eq 2).ServerAddresses) -join ', ')
   }
@@ -2959,10 +2986,13 @@ function Test-TTRede {
   Write-TT 'Rede e internet funcionando.' ok
   if (-not $ping) { Write-TT 'O roteador ignora ping (comum em firewall de empresa): nao e defeito.' dim }
 }
+# Proxy do sistema (WinHTTP): o byte 8 diz 1 = direto, 3 = com proxy. O texto do netsh muda com o idioma.
+function Test-TTProxySistema([byte[]]$Dados) { $Dados.Count -gt 8 -and ($Dados[8] -band 2) -ne 0 }
 function Invoke-TTRede {
   Test-TTRede
   $ie = "$(Get-TTRaizUsuario)\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
-  $px = (Get-ItemProperty $ie -ErrorAction SilentlyContinue).ProxyEnable -eq 1
+  $usu = Get-ItemProperty $ie -ErrorAction SilentlyContinue; $px = $usu.ProxyEnable -eq 1
+  $sis = Test-TTProxySistema (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections' -Name WinHttpSettings -ErrorAction SilentlyContinue).WinHttpSettings
   Write-TT 'O que fazer' titulo
   $sel = Read-TTEscolha @(
     [pscustomobject]@{ Nome = 'Limpar cache DNS'; Detalhe = 'site que nao abre ou abre o endereco antigo'; Padrao = $true
@@ -2971,8 +3001,8 @@ function Invoke-TTRede {
       Acao = { param($a) ipconfig.exe /renew | Out-Null } }
     [pscustomobject]@{ Nome = 'Resetar Winsock e TCP/IP'; Detalhe = 'pede reinicio; IP fixo configurado na placa se perde'; Risco = $true; Perigo = 'O reset apaga o IP fixo e nao tem volta: anote antes o IP, o gateway e o DNS mostrados acima.'
       Acao = { param($a) netsh.exe winsock reset | Out-Null; netsh.exe int ip reset | Out-Null; $script:TT_PrecisaReiniciar = $true; Write-TT 'Reinicie o computador para concluir.' aviso } }
-    [pscustomobject]@{ Nome = 'Desligar proxy'; Detalhe = 'do usuario e do sistema; volta sozinho em 90 s se ninguem confirmar'; Risco = $true
-      Estado = $(if ($px) { 'ligado' } else { 'desligado' })
+    [pscustomobject]@{ Nome = 'Desligar proxy'; Detalhe = "agora: usuario $(if ($px) { 'com' } else { 'sem' }) proxy$(if ($usu.AutoConfigURL) { ' e com script de proxy (PAC), que esta opcao nao tira' }), sistema $(if ($sis) { 'com' } else { 'sem' }) proxy; volta sozinho em 90 s se ninguem confirmar"; Risco = $true
+      Estado = $(if ($px -or $sis) { 'ligado' } else { 'desligado' })
       Acao = { param($a)
         $wk = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections'
         $antes = (Get-ItemProperty $ie -Name ProxyEnable -ErrorAction SilentlyContinue).ProxyEnable
@@ -3062,8 +3092,8 @@ function Invoke-TTHora {
   $dom = (Get-CimInstance Win32_ComputerSystem).PartOfDomain
   Write-TTValor 'Agora' (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')
   Write-TTValor 'Fuso horario' (Get-TimeZone).DisplayName
-  $sv = (Get-Service w32time).Status
-  Write-TTValor 'Servico de hora' $(if ($sv -eq 'Running') { 'ligado' } else { 'parado' }) $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
+  $s = Get-Service w32time; $sv = $s.Status
+  Write-TTValor 'Servico de hora' "$(if ($sv -eq 'Running') { 'ligado' } else { 'parado' })$(switch ("$($s.StartType)") { 'Manual' { ', inicio manual' } 'Disabled' { ', desativado' } })" $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
   if ($sv -eq 'Running') {
     $fonte = (w32tm.exe /query /source 2>$null | Out-String).Trim()
     # Sem servidor de hora o Windows nunca corrige o relogio (o texto da fonte nao muda com o idioma)
@@ -3103,7 +3133,7 @@ function Get-TTInicializacao {
   $novo = { param($Nome, $Detalhe, $Ligado, $Tipo, $Chave, $Valor)
     $imp = $Nome -match $TT_InicioImportante
     [pscustomobject]@{ Nome = $Nome; Detalhe = $(if ($imp) { "$Detalhe; importante, deixe ligado" } else { $Detalhe }); Ativo = $Ligado
-      Estado = $(if ($Ligado) { 'liga' } else { 'desligado' }); Risco = $imp; Padrao = ($Ligado -and -not $imp -and $Nome -match $TT_InicioDispensavel)
+      Estado = $(if ($Ligado) { 'ligado' } else { 'desligado' }); Risco = $imp; Padrao = ($Ligado -and -not $imp -and $Nome -match $TT_InicioDispensavel)
       Tipo = $Tipo; Chave = $Chave; Valor = $Valor
       Acao = { param($a)
         if ($a.Tipo -eq 'appx') { Set-ItemProperty -LiteralPath $a.Chave -Name State -Value $(if ($a.Ativo) { 1 } else { 2 }) -Type DWord -ErrorAction Stop; return }
@@ -3508,7 +3538,7 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o copias=c\u00f3pias duvida=d\u00favida tera=ter\u00e1 atras=atr\u00e1s') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o copias=c\u00f3pias duvida=d\u00favida tera=ter\u00e1 atras=atr\u00e1s automatico=autom\u00e1tico entao=ent\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
   $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|desativada|ligada|ligado|gravando|logado|registrado|instalado|usando|lenta|esperando)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma|preciso)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\b([Dd])a(?= para\b)', ('$1' + [char]0xE1) -creplace '\bcopia(?= (guardada|de seguranca|das pastas)\b)', ('c' + [char]0xF3 + 'pia') -creplace '\bpara por(?= uma senha\b)', ('para p' + [char]0xF4 + 'r') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
@@ -3609,8 +3639,11 @@ function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
   }
 }
 # Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
-function Read-TTUma([string]$Pergunta, [array]$Itens, [string]$Voltar = 'Cancelar', [switch]$Busca, [switch]$Literal) {
-  Read-TTResposta @{ T = 'escolha'; Pergunta = ConvertTo-TTAcento $Pergunta; Itens = @(ConvertTo-TTItensJanela $Itens $Literal); Voltar = $Voltar; Busca = [bool]$Busca }
+# Atual = Id do que esta valendo agora: ganha o selo e o foco. Toda escolha de configuracao informa.
+function Read-TTUma([string]$Pergunta, [array]$Itens, [string]$Voltar = 'Cancelar', [switch]$Busca, [switch]$Literal, [string]$Atual) {
+  $l = @(ConvertTo-TTItensJanela $Itens $Literal)
+  foreach ($i in $l) { if ($i.Id -eq $Atual) { $i.Estado = 'atual'; $i.Cor = 'ok' } }
+  Read-TTResposta @{ T = 'escolha'; Pergunta = ConvertTo-TTAcento $Pergunta; Itens = $l; Voltar = $Voltar; Busca = [bool]$Busca; Atual = $Atual }
 }
 # Campo para digitar. Devolve o texto (ou SecureString, com -Senha); $null se cancelar.
 function Read-TTCampo([string]$Pergunta, [string]$Padrao, [switch]$Senha) {
@@ -3863,7 +3896,7 @@ $TT_JanelaCodigo = {
     $d = New-Object Windows.Controls.DockPanel
     if ($Icone) { [void]$d.Children.Add((Lado $Icone Left '0,0,12,0')) }
     if ($Tecla) { [void]$d.Children.Add((Lado (Moldar (Texto $Tecla dim 12.5) $pincel.tecla 6 '8,2') Right '12,0,0,0')) }
-    if ($X.Estado) { [void]$d.Children.Add((Lado (Moldar (Texto $X.Estado $X.Cor 12.5) $pincel.tecla 10 '10,3') Right '12,0,0,0')) }
+    if ($X.Estado) { $q = Lado (Moldar (Texto $X.Estado $X.Cor 12.5) $pincel.tecla 10 '10,3') Right '12,0,0,0'; $q.MaxWidth = 210; [void]$d.Children.Add($q) }   # valor comprido (ordem de boot, porta) nao espreme o nome
     $p = New-Object Windows.Controls.StackPanel; $p.VerticalAlignment = 'Center'; $n = Texto $X.Nome; $n.FontWeight = 'SemiBold'; [void]$p.Children.Add($n)
     if ($X.Detalhe) { [void]$p.Children.Add((Texto $X.Detalhe $(if ($X.Risco) { 'aviso' } else { 'dim' }) 12.5)) }
     if ($X.Perigo) { [void]$p.Children.Add((Texto $X.Perigo erro 12.5)) }
@@ -4160,7 +4193,8 @@ $TT_JanelaCodigo = {
           $b = Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome $x; if ($x.Acoes) { $b.ContextMenu = MenuDe $x }; [void]$c.Lista.Children.Add($b)
         }
         Barra '' dim $m.Voltar '' 'escolha'
-        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }
+        # O foco tem borda e parece "selecionado": comeca no que esta valendo
+        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { $f = @($c.Lista.Children | Where-Object Focusable); [void](@($f | Where-Object { "$($_.Tag)" -eq $m.Atual }) + $f)[0].Focus() }
       }
       'campo' {
         Montar $m; Barra '' dim 'Cancelar' 'OK' 'campo'

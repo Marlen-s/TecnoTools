@@ -870,7 +870,7 @@ Describe 'Melhorias do Windows (opcao M)' {
         It 'so os recomendados vem marcados, e menos os ja aplicados; pela metade, aparece "em parte"' {
             Mock Get-TTPartesItem { $script:n++; if ($script:n -eq 1) { $true } elseif ($script:n -eq 2) { $true, $false } else { $false } }; $script:n = 0
             $l = @(Get-TTItensMelhorias)
-            "$($l[0].Estado) $($l[0].Ativo) $($l[0].Padrao) | $($l[1].Estado) $($l[1].Ativo) $($l[1].Padrao) | $($l[2].Estado) $($l[2].Ativo) $($l[2].Padrao)" | Should Be 'aplicado True False | em parte False True | padrao False True'
+            "$($l[0].Estado) $($l[0].Ativo) $($l[0].Padrao) | $($l[1].Estado) $($l[1].Ativo) $($l[1].Padrao) | $($l[2].Estado) $($l[2].Ativo) $($l[2].Padrao)" | Should Be 'aplicado True False | em parte False True | nao aplicado False True'
             @($l | Where-Object { $_.Padrao -and ($_.Risco -or $_.Grupo -notlike 'Recomendados*') }).Count | Should Be 0
             @($l | Where-Object { $_.Grupo -like 'Recomendados*' }).Count | Should Be 7
         }
@@ -1200,8 +1200,8 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     Mock Read-TTSimNao { $true }
     Mock Read-TTEscolha { $script:itens = $Itens; $Itens | Where-Object { $_.Nome -in $script:marca } }
     Mock Get-CimInstance { foreach ($x in 'Client', 'Server', 'Deprecation') { if ($Filter -like "*'SMB1Protocol-$x'*") { [pscustomobject]@{ Name = "SMB1Protocol-$x"; InstallState = $(if ($x -in $script:on) { 1 } else { 2 }) } } } }
-    Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $script:v2; RequireSecuritySignature = $script:as } }
-    Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $script:ac } }
+    Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $script:v2; RequireSecuritySignature = $script:as; EnableSMB1Protocol = $script:v1 } }
+    Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $script:ac; EnableInsecureGuestLogons = $script:aberto } }
     Mock Set-SmbServerConfiguration { $script:fez += $(if ($EnableSMB2Protocol) { 'liga v2' } else { "servidor exige=$RequireSecuritySignature" }) }
     Mock Set-SmbClientConfiguration { $script:fez += "cliente exige=$RequireSecuritySignature" }
     Mock Get-SmbShare { }
@@ -1211,8 +1211,19 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     Mock Get-TTAssinaturaPadrao { @{ Cliente = $script:fabrica; Servidor = $script:fabrica } }
     Mock Test-TTItemPrivacidade { $script:conv }
     Mock Set-TTItemPrivacidade { $script:fez += "convidado=$(-not $Desfazer)" }
-    AfterEach { $script:TT_PrecisaReiniciar = $false }
+    AfterEach { $script:TT_PrecisaReiniciar = $false; $script:v1 = $script:aberto = $null }
 
+    It 'o que a tela diz que vale agora e verdade: SMBv1 desligado no servidor; convidado liberado de fabrica' {
+        function Estado([string]$N) { ($script:itens | Where-Object Nome -eq $N).Estado }
+        foreach ($c in 'True ligado', 'False incompleto', ' ligado') {
+            $v, $e = $c -split ' '; $script:v1 = $(if ($v) { $v -eq 'True' })
+            Preparar -On Server; Marcar @(); Estado $velhoS | Should Be $e
+        }
+        $script:TT_PrecisaReiniciar = $true; Marcar @(); Estado $velhoS | Should Be 'ligado'   # acabou de ligar: so vale depois de reiniciar
+        $script:aberto = $true
+        Preparar -Ac $false; Marcar @(); Estado $semSenha | Should Be 'ja liberado'
+        Preparar -Ac $true; Marcar @(); Estado $semSenha | Should Be 'desligado'   # a assinatura exigida bloqueia
+    }
     It 'PC no padrao: itens separados por quem abre a pasta de quem, nada marcado e sem "Voltar tudo"' {
         Preparar; Marcar @()
         @($script:itens | ForEach-Object { $_.Nome }) -join ' | ' | Should Be ($velhoC, $semSenha, $assC, $velhoS, $assS, $auto -join ' | ')
@@ -1613,6 +1624,61 @@ Describe 'Hibernacao' {
     }
 }
 
+Describe 'O que vale agora' {
+    It 'nenhuma funcao cria uma variavel $e: ela esconderia o $E das cores do terminal' {
+        $a = [Management.Automation.Language.Parser]::ParseFile($arquivo, [ref]$null, [ref]$null)
+        $t = $a.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)
+        $jan = ($t | Where-Object { "$($_.Left)" -eq '$TT_JanelaCodigo' }).Extent   # roda em outro lugar, sem terminal
+        @($t | Where-Object { "$($_.Left)" -eq '$e' -and ($_.Extent.StartOffset -lt $jan.StartOffset -or $_.Extent.StartOffset -gt $jan.EndOffset) } | ForEach-Object { "linha $($_.Extent.StartLineNumber)" }) -join ', ' | Should Match '^linha \d+$'   # so a das cores
+    }
+    It 'le a tomada e a bateria do powercfg em qualquer idioma; sem o ajuste, nada' {
+        function powercfg { $script:pc = "$args"; $script:sai }
+        (Get-Command powercfg).CommandType | Should Be 'Function'   # nunca o de verdade
+        $script:sai = '  Configuracao Maxima Possivel: 0xffffffff', '  Unidades: MHz', '  Indice de Correntes Alternadas Atuais: 0x00000000', '  Indice de Correntes Continuas Atuais: 0x000005DC', ''
+        $e = Get-TTEnergia SUB_PROCESSOR PROCFREQMAX; "$($e.AC) $($e.DC)" | Should Be '0 1500'
+        $script:pc | Should Be '/qh SCHEME_CURRENT SUB_PROCESSOR PROCFREQMAX'
+        $script:sai = '    Current AC Power Setting Index: 0x00000001', '    Current DC Power Setting Index: 0x00000003'
+        $e = Get-TTEnergia SUB_BUTTONS LIDACTION; "$($TT_AcoesTampa[$e.AC]) $($TT_AcoesTampa[$e.DC])" | Should Be 'Suspender Desligar'
+        $script:sai = $null; Get-TTEnergia SUB_BUTTONS LIDACTION | Should BeNullOrEmpty
+    }
+    It 'proxy do sistema: so o byte 8 com 2 conta; sem dados, nao tem' {
+        Test-TTProxySistema (40, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0) | Should Be $false
+        Test-TTProxySistema (40, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0) | Should Be $true
+        Test-TTProxySistema $null | Should Be $false
+    }
+    It 'a tela da rede diz se ha proxy do usuario, do sistema ou por script' {
+        Mock Test-TTRede { }; Mock Write-TT { }
+        Mock Invoke-TTItens { $false }
+        Mock Read-TTEscolha { $script:px = $Itens | Where-Object Nome -eq 'Desligar proxy' }
+        Mock Get-ItemProperty { [pscustomobject]@{ ProxyEnable = $script:u; AutoConfigURL = $script:pac; WinHttpSettings = [byte[]](40, 0, 0, 0, 0, 0, 0, 0, $script:s) } } -ParameterFilter { "$Path" -like '*Internet Settings*' }
+        foreach ($c in '0 1 - desligado', '1 1 - ligado', '0 3 - ligado', '0 1 PAC desligado') {
+            $script:u, $script:s, $p, $sel = $c -split ' '; $script:u = [int]$script:u; $script:s = [byte]$script:s; $script:pac = $(if ($p -eq 'PAC') { 'http://x/p.pac' })
+            Invoke-TTRede
+            "$($script:u) $($script:s) $(if ($script:px.Detalhe -match 'script de proxy') { 'PAC' } else { '-' }) $($script:px.Estado)" | Should Be $c
+        }
+    }
+    It 'ajuste gravado so em parte aparece "em parte", nao como se nada tivesse mudado' {
+        Mock Get-TTPartesItem { $true, $false }
+        (New-TTItemReg 'x' 'y' @(, @('HKCU:\x', 'a', 1))).Estado | Should Be 'em parte'
+        Mock Get-TTPartesItem { $false }
+        (New-TTItemReg 'x' 'y' @(, @('HKCU:\x', 'a', 1))).Estado | Should Be 'padrao'
+    }
+    It 'antes de confirmar, diz o que muda, o que fica igual e o que o equipamento nao tem' {
+        Mock Write-TTValor { $script:v += "$Valor" }
+        $script:v = @(); Write-TTMuda 'x' 'ligada' 'desligada'; Write-TTMuda 'x' 'Adaptive' 'Adaptive'; Write-TTMuda 'x' $null 'Adaptive'
+        $script:v -join '|' | Should Be 'ligada -> desligada|Adaptive (sem mudanca)|nao existe neste modelo'
+    }
+    It 'toda tela de escolha informa o atual, ou esta na lista das que escolhem uma acao ou um objeto' {
+        $semAtual = 'Invoke-TTEstresse', 'Invoke-TTRemoverOffice', 'Show-TTMenuBiosLenovo', 'Edit-TTLenovoOpcao', 'Show-TTMenuBios', 'Invoke-TTImpressao', 'Read-TTAcaoConta'
+        $a = [Management.Automation.Language.Parser]::ParseFile($arquivo, [ref]$null, [ref]$null)
+        $sem = foreach ($c in $a.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Read-TTUma' }, $true)) {
+            $p = $c.Parent; while ($p -and $p -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $p = $p.Parent }
+            if ($p.Name -notin $semAtual -and -not ($c.CommandElements | Where-Object { $_.ParameterName -eq 'Atual' })) { "$($p.Name) linha $($c.Extent.StartLineNumber)" }
+        }
+        $sem -join ', ' | Should BeNullOrEmpty
+    }
+}
+
 Describe 'Resultado do SFC' {
     It 'le no log so o que ele nao conseguiu reparar nesta vez' {
         $log = "$TestDrive\CBS.log"
@@ -1779,6 +1845,28 @@ Describe 'Janela (opcao J)' {
             $m = $null; [void]$script:TT_Janela.Fila.TryDequeue([ref]$m)
             @($m.Itens | Where-Object { $_.Marcado }).Count | Should Be 1
             $m.Notas | Should BeNullOrEmpty   # sem item de risco nem ligado, a dica do amarelo nao aparece
+        }
+        It 'a escolha marca o que vale agora: tampa, limite na bateria, BIOS e licenca do Office' {
+            function Marcado { $m = $null; while ($script:TT_Janela.Fila.TryDequeue([ref]$m)) { if ($m.T -eq 'escolha') { (@($m.Itens | Where-Object { $_.Estado -eq 'atual' -and $_.Id -eq $m.Atual }).Nome) -join '+' } elseif ($m.T -eq 'campo') { "[$($m.Padrao)]" } } }
+            Mock Invoke-PowerCfg { }
+            Mock Get-TTEnergia { $script:vale }
+            Mock Get-TTHiberfil { }
+            $script:vale = [pscustomobject]@{ AC = 0; DC = 1 }
+            Janela '2', '2'; Set-TTAcaoTampa; (Marcado) -join '|' | Should Be 'Nada|Suspender'
+            foreach ($c in '2000=2000 MHz', '1500=1500 MHz', '3000=3000 MHz', '0=Sem limite', '1800=Outro valor') {
+                $mhz, $nome = $c -split '='; $script:vale = [pscustomobject]@{ AC = 0; DC = [int64]$mhz }
+                Janela '0'; [void](Read-TTLimiteBateria); (Marcado) -join '|' | Should Be $nome
+            }
+            Janela '5', '=900'; Read-TTLimiteBateria | Should Be 900; (Marcado) -join '|' | Should Be 'Outro valor|[1800]'
+            $script:vale = $null   # leitura falhou: nenhuma marca, em vez de uma errada
+            Janela '2', '2'; Set-TTAcaoTampa; ((Marcado) -join '') | Should BeNullOrEmpty
+            Janela '0'; [void](Read-TTLimiteBateria); ((Marcado) -join '') | Should BeNullOrEmpty
+            Mock Get-TTAtributoBios { [pscustomobject]@{ CurrentValue = 'Quiet'; PossibleValue = @('Optimized', 'Quiet') } }
+            Janela '0'; [void](Read-TTOpcaoBios 'x' @{} 'Optimized'); Marcado | Should Be 'Quiet'
+            Mock Get-TTAtributoBios { [pscustomobject]@{ CurrentValue = 'Fora'; PossibleValue = @('Optimized', 'Quiet') } }   # a BIOS diz um valor que nao esta na lista dela
+            Janela '0'; [void](Read-TTOpcaoBios 'x' @{} 'Optimized'); $m = $null; [void]$script:TT_Janela.Fila.TryDequeue([ref]$m); $m.Pergunta | Should Be 'x (agora: Fora)'
+            Mock Get-ItemProperty { [pscustomobject]@{ ProductReleaseIds = 'VisioProRetail,O365ProPlusRetail' } } -ParameterFilter { "$Path" -like '*ClickToRun*' }
+            Janela '0'; [void](Read-TTProdutoOffice); Marcado | Should Be 'E3 ou E5'
         }
         It 'cancelar no meio nao muda nada (apps, desinstalar, tampa, perfil, recomendado)' {
             $script:fez = @()
