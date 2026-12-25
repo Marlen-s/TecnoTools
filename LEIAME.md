@@ -140,6 +140,19 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
+### Escolher a interface padrão
+
+As interfaces `classica` e `nova` usam as mesmas rotinas. A nova inclui busca por sintoma com Ctrl+F. Para testar só na janela atual do PowerShell como administrador, escolha uma das duas e carregue o código do ramo de testes:
+
+```powershell
+$env:TECNOTOOLS_INTERFACE = 'nova'
+irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | iex
+```
+
+Para voltar ao padrão, execute `Remove-Item Env:TECNOTOOLS_INTERFACE -ErrorAction SilentlyContinue` antes de abrir novamente.
+
+Para mudar o padrão de todos, edite a linha `$TT_InterfacePadrao = 'classica'` em `tecnotools.ps1` no ramo `main`. Use `'nova'` para o novo visual ou `'classica'` para voltar. Teste sem a variável de ambiente e publique o ramo revisado em `estavel` conforme abaixo. Isso publica todas as mudanças pendentes do ramo. O endereço curto continua igual e a mudança vale a partir da próxima execução, salvo escolha local.
+
 ### Publicar e voltar
 
 1. Rode os testes: `Failed: 0`. Suba `$TT_Versao`.

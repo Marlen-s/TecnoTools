@@ -1784,11 +1784,27 @@ Describe 'Resultado do SFC' {
 }
 
 Describe 'Janela (opcao J)' {
-    It 'o desenho carrega e tem todos os controles que o codigo usa' {
+    It 'as duas interfaces carregam com os controles esperados' {
         Add-Type -AssemblyName PresentationFramework
-        $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
-        $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { -not $w.FindName($_) })
-        $faltam -join ', ' | Should BeNullOrEmpty
+        $antes = $env:TECNOTOOLS_INTERFACE
+        $semMenu = $env:TECNOTOOLS_SEM_MENU
+        try {
+            $env:TECNOTOOLS_SEM_MENU = '1'
+            foreach ($visual in 'classica','nova','invalida') {
+                $env:TECNOTOOLS_INTERFACE = $visual
+                . $arquivo
+                $esperada = if ($visual -eq 'invalida') { $TT_InterfacePadrao } else { $visual }
+                $TT_Interface | Should Be $esperada
+                $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
+                $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
+                foreach ($nome in $busca) { [bool]$w.FindName($nome) | Should Be ($esperada -eq 'nova') }
+                $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { $_ -notin $busca -and -not $w.FindName($_) })
+                $faltam -join ', ' | Should BeNullOrEmpty
+            }
+        } finally {
+            $env:TECNOTOOLS_INTERFACE = $antes
+            $env:TECNOTOOLS_SEM_MENU = $semMenu
+        }
     }
     It 'o codigo da janela nao chama funcao do menu (roda em outra thread, onde elas nao existem)' {
         @([regex]::Matches($TT_JanelaCodigo.ToString(), '\w+-TT\w+') | ForEach-Object Value) -join ', ' | Should BeNullOrEmpty

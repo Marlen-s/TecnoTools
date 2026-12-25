@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.15.2'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.16.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -3679,10 +3679,50 @@ function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @(), 
     Busca = [bool]$Busca; Pergunta = $(if ($Busca) { 'Procurar pelo nome' }) }
 }
 
+# Interface entregue pelo link publico quando este arquivo estiver no estavel.
+$TT_InterfacePadrao = 'classica'   # classica ou nova
+$TT_Interface = if ($env:TECNOTOOLS_INTERFACE -in 'classica','nova') { $env:TECNOTOOLS_INTERFACE } else { $TT_InterfacePadrao }
+if ($TT_Interface -eq 'nova') {
+  $TT_Marca = @'
+      <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,20,0,22">
+        <Border Background="#58DDCD" CornerRadius="9" Width="32" Height="32">
+          <Path Stroke="#09131E" StrokeThickness="2" StrokeLineJoin="Round" Data="M4,16 L10,16 14,7 18,24 22,16 28,16"/>
+        </Border>
+        <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="20" FontWeight="SemiBold"><Run Foreground="White">Tecno</Run><Run Foreground="#58DDCD">Tools</Run></TextBlock>
+      </StackPanel>
+      <TextBlock DockPanel.Dock="Top" Margin="21,0,0,8" Text="FERRAMENTAS" Foreground="#90ACBF" FontSize="11" FontWeight="SemiBold"/>
+'@
+  $TT_Inicio = @'
+        <TextBlock DockPanel.Dock="Top" Text="DIAGN&#211;STICO GUIADO" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11"/>
+        <TextBlock DockPanel.Dock="Top" Text="Qual &#233; o problema?" Style="{StaticResource Titulao}" FontSize="28" Margin="0,3,0,12"/>
+        <Grid DockPanel.Dock="Top" Margin="0,0,8,16">
+          <TextBox x:Name="Sintoma" AutomationProperties.Name="Buscar por sintoma" Style="{StaticResource Caixa}" CaretBrush="White" Padding="38,10,74,10"/>
+          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Margin="14,0" VerticalAlignment="Center" Foreground="#58DDCD" IsHitTestVisible="False"/>
+          <TextBlock x:Name="DicaBusca" Text="Buscar por sintoma   (Ctrl+F)" Margin="40,0,0,0" VerticalAlignment="Center" Foreground="#AEC1CF" IsHitTestVisible="False"/>
+          <Button x:Name="LimparBusca" Content="Limpar" Style="{StaticResource Link}" HorizontalAlignment="Right" Margin="0,0,14,0" Visibility="Collapsed"/>
+        </Grid>
+        <TextBlock x:Name="SemSintoma" DockPanel.Dock="Top" Text="Nenhum problema encontrado. Tente outro termo." TextWrapping="Wrap" Margin="0,4,0,16" Visibility="Collapsed"/>
+'@
+  $TT_Equipamento = @'
+          <Border Background="#0F1C29" BorderBrush="#294154" BorderThickness="1" CornerRadius="14" Padding="18,14" Margin="0,12,0,0"><StackPanel>
+            <TextBlock Text="EQUIPAMENTO" Foreground="#58DDCD" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
+'@
+} else {
+  $TT_Marca = @'
+      <TextBlock DockPanel.Dock="Top" Margin="21,20,12,16" FontSize="18" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display, Segoe UI"><Run Foreground="#7C9BFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
+'@
+  $TT_Inicio = @'
+        <TextBlock DockPanel.Dock="Top" Text="O que est&#225; acontecendo?" Style="{StaticResource Titulao}" FontSize="27"/>
+        <TextBlock DockPanel.Dock="Top" Text="Escolha o problema e siga o caminho at&#233; resolver." Foreground="#A3AEBD" Margin="0,4,0,14"/>
+'@
+  $TT_Equipamento = @'
+          <Border Background="#10151F" CornerRadius="14" Padding="18,14" Margin="0,12,0,0"><StackPanel>
+'@
+}
 $TT_JanelaXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="TecnoTools" Width="1040" Height="720" MinWidth="700" MinHeight="460" WindowStartupLocation="CenterScreen"
-        Background="#0B0F17" Foreground="#E8ECF2" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True">
+        Background="#09131E" Foreground="#E8ECF2" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
     <Style x:Key="Botao" TargetType="Button">
       <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Background" Value="#263145"/><Setter Property="MinWidth" Value="104"/>
@@ -3711,7 +3751,7 @@ $TT_JanelaXaml = @'
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Linha" TargetType="Button">
-      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Background" Value="#161D2A"/><Setter Property="BorderBrush" Value="#232D3F"/><Setter Property="Margin" Value="0,0,0,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Background" Value="#152534"/><Setter Property="BorderBrush" Value="#294154"/><Setter Property="Margin" Value="0,0,0,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
         <Grid RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
           <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="12"/>
@@ -3727,13 +3767,13 @@ $TT_JanelaXaml = @'
             <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="0.98" Duration="0:0:0.08"/><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="0.98" Duration="0:0:0.08"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
             <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.2"/><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
           </Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#58DDCD"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Marca" TargetType="CheckBox">
       <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-        <Border x:Name="f" Background="#161D2A" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="12,8">
+        <Border x:Name="f" Background="#152534" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="12,8">
           <DockPanel>
             <Border x:Name="b" DockPanel.Dock="Left" Width="22" Height="22" CornerRadius="11" BorderBrush="#8793A5" BorderThickness="1.5" Margin="0,0,12,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
               <Border.RenderTransform><ScaleTransform x:Name="s"/></Border.RenderTransform>
@@ -3742,12 +3782,12 @@ $TT_JanelaXaml = @'
           </DockPanel></Border>
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="f" Property="Background" Value="#1C2534"/></Trigger>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="v" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter TargetName="b" Property="BorderBrush" Value="#3D62E6"/><Setter TargetName="f" Property="Background" Value="#1A2542"/>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="v" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#096F70"/><Setter TargetName="b" Property="BorderBrush" Value="#096F70"/><Setter TargetName="f" Property="Background" Value="#123F45"/>
             <Trigger.EnterActions><BeginStoryboard><Storyboard>
               <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" From="0.7" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="1"/></DoubleAnimation.EasingFunction></DoubleAnimation>
               <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" From="0.7" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="1"/></DoubleAnimation.EasingFunction></DoubleAnimation>
             </Storyboard></BeginStoryboard></Trigger.EnterActions></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="BorderBrush" Value="#58DDCD"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Etiqueta" TargetType="Button">
@@ -3760,7 +3800,7 @@ $TT_JanelaXaml = @'
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Link" TargetType="Button">
-      <Setter Property="Foreground" Value="#7C9BFF"/><Setter Property="FontSize" Value="12.5"/><Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#58DDCD"/><Setter Property="FontSize" Value="12.5"/><Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="0,3"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
@@ -3776,7 +3816,7 @@ $TT_JanelaXaml = @'
       <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="FontSize" Value="14"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
         <Border x:Name="b" Background="Transparent" CornerRadius="6" Padding="14,8"><ContentPresenter ContentSource="Header"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#096F70"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ListBoxItem">
@@ -3786,15 +3826,15 @@ $TT_JanelaXaml = @'
         <ControlTemplate.Triggers>
           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#1A2231"/></Trigger>
           <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#24345F"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#58DDCD"/></Trigger>
           <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#6E7A8C"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Caixa" TargetType="Control">
-      <Setter Property="Background" Value="#161D2A"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#36435A"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Background" Value="#152534"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#36435A"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
         <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><ScrollViewer x:Name="PART_ContentHost"/></Border>
-        <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+        <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#58DDCD"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ScrollBar">
       <Setter Property="Width" Value="10"/><Setter Property="MinWidth" Value="10"/>
@@ -3804,7 +3844,7 @@ $TT_JanelaXaml = @'
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Corta" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="#A3AEBD"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Setter Property="Foreground" Value="#AEC1CF"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="ToolTip" Value="{x:Null}"/></Trigger></Style.Triggers>
     </Style>
     <Style x:Key="Titulao" TargetType="TextBlock">
@@ -3813,8 +3853,8 @@ $TT_JanelaXaml = @'
   </Window.Resources>
   <Grid>
     <Grid.ColumnDefinitions><ColumnDefinition Width="206"/><ColumnDefinition/></Grid.ColumnDefinitions>
-    <DockPanel Background="#10151F">
-      <TextBlock DockPanel.Dock="Top" Margin="21,20,12,16" FontSize="18" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display, Segoe UI"><Run Foreground="#7C9BFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
+    <DockPanel Background="#0F1C29">
+<!--Marca-->
       <TextBlock x:Name="Versao" DockPanel.Dock="Bottom" Margin="21,2,12,16" FontSize="12" Foreground="#8793A5"/>
       <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Style="{StaticResource Link}" Margin="21,10,12,0"/>
       <Border x:Name="Aviso" DockPanel.Dock="Bottom" Margin="10,8,10,0" Padding="12,10" CornerRadius="12" Background="#2A2113" Visibility="Collapsed"><StackPanel>
@@ -3825,11 +3865,10 @@ $TT_JanelaXaml = @'
     </DockPanel>
     <Grid Grid.Column="1" Margin="28,22,20,20">
       <DockPanel x:Name="PagInicio">
-        <TextBlock DockPanel.Dock="Top" Text="O que est&#225; acontecendo?" Style="{StaticResource Titulao}" FontSize="27"/>
-        <TextBlock DockPanel.Dock="Top" Text="Escolha o problema e siga o caminho at&#233; resolver." Foreground="#A3AEBD" Margin="0,4,0,14"/>
+<!--Inicio-->
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="0,0,8,0">
           <UniformGrid x:Name="Problemas" Columns="3" Margin="0,0,-8,0"/>
-          <Border Background="#10151F" CornerRadius="14" Padding="18,14" Margin="0,12,0,0"><StackPanel>
+<!--Equipamento-->
             <DockPanel><Button x:Name="DadosChamado" DockPanel.Dock="Right" Content="Copiar dados do chamado" Style="{StaticResource Link}" Margin="12,0,0,0"/>
               <TextBlock x:Name="Equipamento" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap"/></DockPanel>
             <UniformGrid x:Name="Dados" Columns="3" Margin="0,6,0,0"/>
@@ -3843,9 +3882,9 @@ $TT_JanelaXaml = @'
       <DockPanel x:Name="PagCaminho" Visibility="Collapsed">
         <Button x:Name="OutroProblema" DockPanel.Dock="Top" Content="&#x2039; Problemas" Style="{StaticResource Link}" FontSize="13.5"/>
         <TextBlock x:Name="TituloCaminho" DockPanel.Dock="Top" Style="{StaticResource Titulao}"/>
-        <TextBlock x:Name="SubCaminho" DockPanel.Dock="Top" Foreground="#A3AEBD" TextWrapping="Wrap" Margin="0,4,0,16"/>
+        <TextBlock x:Name="SubCaminho" DockPanel.Dock="Top" Foreground="#AEC1CF" TextWrapping="Wrap" Margin="0,4,0,16"/>
         <DockPanel DockPanel.Dock="Bottom" Margin="0,14,8,0">
-          <Button x:Name="Seguir" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#3D62E6" Foreground="#FFFFFF"/>
+          <Button x:Name="Seguir" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#096F70" Foreground="#FFFFFF"/>
           <Button x:Name="Resolvido" DockPanel.Dock="Right" Content="Resolvido" Style="{StaticResource Botao}"/>
           <TextBlock/>
         </DockPanel>
@@ -3877,22 +3916,22 @@ $TT_JanelaXaml = @'
         <DockPanel x:Name="PagMarcados" DockPanel.Dock="Bottom" Margin="0,12,0,0" Visibility="Collapsed">
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
             <Button x:Name="Desmarcar" DockPanel.Dock="Right" Content="Desmarcar todos" Style="{StaticResource Link}"/>
-            <TextBlock Text="Selecionados" FontSize="12.5" Foreground="#A3AEBD" VerticalAlignment="Center"/>
+            <TextBlock Text="Selecionados" FontSize="12.5" Foreground="#AEC1CF" VerticalAlignment="Center"/>
           </DockPanel>
           <ScrollViewer MaxHeight="66" VerticalScrollBarVisibility="Auto" Focusable="False"><WrapPanel x:Name="Marcados"/></ScrollViewer>
         </DockPanel>
-        <Border x:Name="Andamento" DockPanel.Dock="Top" Height="5" CornerRadius="2.5" Background="#1C2534" Margin="0,0,0,12" Visibility="Collapsed"><Border x:Name="Barrinha" CornerRadius="2.5" Background="#7C9BFF" RenderTransformOrigin="0,0.5"/></Border>
+        <Border x:Name="Andamento" DockPanel.Dock="Top" Height="5" CornerRadius="2.5" Background="#1C2534" Margin="0,0,0,12" Visibility="Collapsed"><Border x:Name="Barrinha" CornerRadius="2.5" Background="#58DDCD" RenderTransformOrigin="0,0.5"/></Border>
         <Grid>
           <Grid.RowDefinitions><RowDefinition x:Name="LinhaSaida"/><RowDefinition x:Name="LinhaLista" Height="Auto"/></Grid.RowDefinitions>
-          <Border x:Name="CaixaSaida" Background="#10151F" CornerRadius="14" BorderThickness="1" Padding="5,7">
-            <Border.Style><Style TargetType="Border"><Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#7C9BFF"/></Trigger></Style.Triggers></Style></Border.Style>
+          <Border x:Name="CaixaSaida" Background="#0F1C29" CornerRadius="14" BorderThickness="1" Padding="5,7">
+            <Border.Style><Style TargetType="Border"><Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#58DDCD"/></Trigger></Style.Triggers></Style></Border.Style>
             <RichTextBox x:Name="Saida" AutomationProperties.Name="Resultado" IsReadOnly="True" Background="Transparent" Foreground="#E8ECF2" BorderThickness="0" Padding="8,4" FontSize="13.5" VerticalScrollBarVisibility="Auto"/></Border>
           <DockPanel x:Name="PagLista" Grid.Row="1" Visibility="Collapsed">
             <TextBlock x:Name="Pergunta" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="15" Margin="0,10,0,10"/>
             <TextBox x:Name="Campo" DockPanel.Dock="Top" Style="{StaticResource Caixa}" CaretBrush="#FFFFFF" Padding="12,9" Margin="0,0,0,10"/>
             <PasswordBox x:Name="Senha" DockPanel.Dock="Top" Style="{StaticResource Caixa}" CaretBrush="#FFFFFF" Padding="12,9" Margin="0,0,0,10"/>
             <ScrollViewer x:Name="RolaLista" VerticalScrollBarVisibility="Auto" Focusable="False">
-              <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#A3AEBD" Margin="4,10,8,0"/></StackPanel>
+              <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#AEC1CF" Margin="4,10,8,0"/></StackPanel>
             </ScrollViewer>
           </DockPanel>
         </Grid>
@@ -3902,6 +3941,18 @@ $TT_JanelaXaml = @'
   </Grid>
 </Window>
 '@
+
+$TT_JanelaXaml = $TT_JanelaXaml.Replace('<!--Marca-->', $TT_Marca).Replace('<!--Inicio-->', $TT_Inicio).Replace('<!--Equipamento-->', $TT_Equipamento)
+$TT_CoresJanela = @{ texto = '#E8ECF2'; dim = '#AEC1CF'; ok = '#32D074'; aviso = '#FFB340'; erro = '#FF6961'; azul = '#58DDCD'; ciano = '#9AD2EC'; destaque = '#58DDCD'
+  botao = '#096F70'; tecla = '#263145'; cartao = '#152534'; escolhido = '#123F45'; fundoPerigo = '#2A1518'; perigoVazio = '#7A2620'; perigoCheio = '#D92D20' }
+if ($TT_Interface -eq 'classica') {
+  $classicas = @{ '#152534'='#161D2A'; '#0F1C29'='#10151F'; '#09131E'='#0B0F17'; '#294154'='#232D3F'; '#58DDCD'='#7C9BFF'; '#096F70'='#3D62E6'; '#123F45'='#1A2542'; '#AEC1CF'='#A3AEBD' }
+  foreach ($cor in $classicas.Keys) { $TT_JanelaXaml = $TT_JanelaXaml.Replace($cor, $classicas[$cor]) }
+  foreach ($k in @($TT_CoresJanela.Keys)) {
+    $cor = $TT_CoresJanela[$k]
+    if ($classicas[$cor]) { $TT_CoresJanela[$k] = $classicas[$cor] }
+  }
+}
 
 # Roda na thread da janela. $Elo = o que as duas pontas compartilham. Texto fixo com acento vem de $Elo.Txt (arquivo ASCII).
 $TT_JanelaCodigo = {
@@ -4021,13 +4072,43 @@ $TT_JanelaCodigo = {
   }
 
   # ---- caminho: do problema ao chamado. $st.Cam = o problema; $st.Res = como cada passo terminou; $st.Fim = o analista disse que resolveu
+  function FiltrarSintomas {
+    $q = $c.Sintoma.Text.Trim()
+    $comp = [Globalization.CultureInfo]::InvariantCulture.CompareInfo
+    $total = 0
+    foreach ($b in $c.Problemas.Children) {
+      $p = $b.Tag
+      $visivel = $comp.IndexOf("$($p.Nome) $($p.Detalhe)", $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -ge 0
+      $b.Visibility = if ($visivel) { $total++; 'Visible' } else { 'Collapsed' }
+    }
+    Mostra SemSintoma ($total -eq 0)
+    Mostra DicaBusca ($c.Sintoma.Text.Length -eq 0)
+    Mostra LimparBusca ($c.Sintoma.Text.Length -gt 0)
+  }
+  function CartaoSintoma($Problema, $Resumo, $Atual) {
+    $painel = New-Object Windows.Controls.StackPanel
+    $topo = New-Object Windows.Controls.DockPanel
+    $icone = Ficha $Problema.Icone $(if ($Atual) { 'ok' } else { 'azul' })
+    [void]$topo.Children.Add((Lado $icone Left '0'))
+    $seta = Desenho 'E76C' dim 13
+    $seta.HorizontalAlignment = 'Right'
+    [void]$topo.Children.Add($seta)
+    [void]$painel.Children.Add($topo)
+    $nome = Texto $Resumo.Nome texto 15
+    $nome.FontWeight = 'SemiBold'; $nome.Margin = '0,9,0,3'
+    [void]$painel.Children.Add($nome)
+    [void]$painel.Children.Add((Texto $Resumo.Detalhe $(if ($Atual) { 'ok' } else { 'dim' }) 13))
+    $painel
+  }
   function Problemas {
     $c.Problemas.Children.Clear()
     foreach ($p in $Elo.Problemas) {
       $aqui = $st.Cam -eq $p; $x = @{ Nome = $p.Nome; Detalhe = $(if ($aqui) { $Elo.Txt.andamento -f @($st.Res | Where-Object { $_ }).Count, $p.Passos.Count } else { $p.Detalhe }) }
-      $b = Peca Button Linha $p (Conteudo $x '' (Ficha $p.Icone $(if ($aqui) { 'ok' } else { 'azul' }))) $p.Nome $x; $b.Margin = '0,0,8,8'
+      $conteudoCartao = if ($c.Sintoma) { CartaoSintoma $p $x $aqui } else { Conteudo $x '' (Ficha $p.Icone $(if ($aqui) { 'ok' } else { 'azul' })) }
+      $b = Peca Button Linha $p $conteudoCartao $p.Nome $x; $b.Margin = '0,0,8,8'
       if ($aqui) { $b.BorderBrush = $pincel.ok }; [void]$c.Problemas.Children.Add($b)
     }
+    if ($c.Sintoma) { FiltrarSintomas }
   }
   function Proximo { if ($st.Fim) { return -1 }; for ($i = 0; $i -lt $st.Cam.Passos.Count; $i++) { if (-not $st.Res[$i]) { return $i } }; -1 }
   function NomeOpcao([string]$Tecla) { @($todas | Where-Object { $_.Id -eq $Tecla })[0].Nome }
@@ -4265,6 +4346,10 @@ $TT_JanelaCodigo = {
       $d = New-Object Windows.Controls.StackPanel; $d.Orientation = 'Horizontal'; $i = Desenho $x.Icone azul 16; $i.Margin = '0,0,12,0'; [void]$d.Children.Add($i)
       $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
     }
+    if ($c.Sintoma) {
+      $c.Sintoma.Add_TextChanged({ FiltrarSintomas })
+      $c.LimparBusca.Add_Click({ $c.Sintoma.Clear(); [void]$c.Sintoma.Focus() })
+    }
     Problemas; $c.Menu.SelectedIndex = 0
     $c.Menu.Add_SelectionChanged({ $st.Trocou = $true; Secao })
     # Clicar no grupo que ja esta aceso tambem volta para a pagina dele
@@ -4316,6 +4401,10 @@ $TT_JanelaCodigo = {
     $w.Add_PreviewKeyDown({ param($o, $e)
       if ($e.IsRepeat -and $e.Key -eq 'Return') { $e.Handled = $true; return }   # Enter preso nao atravessa uma tela atras da outra
       if ($e.IsRepeat -or $st.Menu.IsOpen) { return }   # com o menu de uma linha aberto, as teclas (e o Esc) sao dele
+      if ($c.Sintoma -and $c.PagInicio.IsVisible) {
+        if ($e.Key -eq 'F' -and [Windows.Input.Keyboard]::Modifiers -eq 'Control') { $e.Handled = $true; [void]$c.Sintoma.Focus(); $c.Sintoma.SelectAll(); return }
+        if ($e.Key -eq 'Escape' -and $c.Sintoma.IsFocused) { $e.Handled = $true; $c.Sintoma.Clear(); [void]$c.Menu.SelectedItem.Focus(); return }
+      }
       $tarefa = $c.PagTarefa.Visibility -eq 'Visible'; $foco = [Windows.Input.Keyboard]::FocusedElement
       if ($e.Key -eq 'Escape') {
         if (-not $tarefa -and $c.PagCaminho.Visibility -eq 'Visible') { $e.Handled = $true; $c.Menu.SelectedIndex = 0; Secao; return }
@@ -4419,8 +4508,7 @@ function New-TTElo {
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
-    Cores = @{ texto = '#E8ECF2'; dim = '#A3AEBD'; ok = '#32D074'; aviso = '#FFB340'; erro = '#FF6961'; azul = '#7C9BFF'; ciano = '#9AD2EC'; destaque = '#7C9BFF'
-      botao = '#3D62E6'; tecla = '#263145'; cartao = '#161D2A'; escolhido = '#1A2542'; fundoPerigo = '#2A1518'; perigoVazio = '#7A2620'; perigoCheio = '#D92D20' }
+    Cores = $TT_CoresJanela.Clone()
     Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null; Term = $null
     Log = $(if ($script:TT_PastaSegura) { $TT_Log })
   })
