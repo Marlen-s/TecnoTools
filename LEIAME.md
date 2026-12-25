@@ -140,6 +140,17 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
+### Painéis da interface nova
+
+| Painel | Uso no atendimento |
+|---|---|
+| Saúde do PC | Enquanto aberto, consulta CPU, RAM, espaço ocupado na unidade do Windows, tempo ligado e carga da bateria quando disponível. Aguarda cinco segundos entre leituras. Amarelo a partir de 85% e vermelho a partir de 95% para CPU, RAM e espaço ocupado. Use o diagnóstico completo para investigar a causa. |
+| Favoritos | Clique na estrela ao lado de uma ferramenta para fixá-la no início. Clique de novo para remover. Os atalhos são salvos no perfil do Windows que abriu o TecnoTools, inclusive quando você usa outra conta para elevar. |
+| Impressoras | Use **Atualizar** para recarregar filas, portas, drivers e estado do spooler. **Ver fila** mostra identificadores, estados, páginas e horários, sem autor ou título. A página de teste pede confirmação e só aparece para filas reconhecidas como físicas. **Spooler e reparos** abre a opção I sem pré-selecionar a limpeza. |
+| Histórico | Reúne as últimas 100 execuções de ferramentas da interface nova neste Windows. Mostra data, ferramenta, duração e resultado. Use **Copiar resumo** para revisar e colar no chamado. O estado indica o resultado da execução, não a resolução do chamado. |
+
+Os favoritos ficam em `HKCU\Software\TecnoTools`. O histórico fica em `HKLM\SOFTWARE\TecnoTools\Historico`, separado pelo identificador da instalação do Windows ou pelo nome do PC quando o identificador não estiver disponível. Guarda apenas horário, código da ferramenta, duração e estado. Não importa logs antigos nem sincroniza entre computadores. Se faltar permissão para gravar, o painel avisa e mantém os dados na sessão.
+
 ### Outlook e OneDrive no computador atendido
 
 Na interface nova, use **N1 → Microsoft 365 → Diagnosticar Outlook e OneDrive neste PC** para consultar versões, processos e quantidades de perfis e contas na sessão atual. O diagnóstico não comprova que os arquivos estão sincronizados.

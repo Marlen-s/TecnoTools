@@ -1763,7 +1763,7 @@ Describe 'O que vale agora' {
         $script:v -join '|' | Should Be 'ligada -> desligada|Adaptive (sem mudanca)|nao existe neste modelo'
     }
     It 'toda tela de escolha informa o atual, ou esta na lista das que escolhem uma acao ou um objeto' {
-        $semAtual = 'Invoke-TTEstresse', 'Invoke-TTRemoverOffice', 'Show-TTMenuBiosLenovo', 'Edit-TTLenovoOpcao', 'Show-TTMenuBios', 'Invoke-TTImpressao', 'Read-TTAcaoConta'
+        $semAtual = 'Invoke-TTEstresse', 'Invoke-TTRemoverOffice', 'Invoke-TTOfficeLocal', 'Show-TTMenuBiosLenovo', 'Edit-TTLenovoOpcao', 'Show-TTMenuBios', 'Invoke-TTImpressao', 'Read-TTAcaoConta'
         $a = [Management.Automation.Language.Parser]::ParseFile($arquivo, [ref]$null, [ref]$null)
         $sem = foreach ($c in $a.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Read-TTUma' }, $true)) {
             $p = $c.Parent; while ($p -and $p -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $p = $p.Parent }
@@ -1797,7 +1797,7 @@ Describe 'Janela (opcao J)' {
                 $TT_Interface | Should Be $esperada
                 $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
                 $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
-                $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','OfficeN1','OfficeN2','LegendaProblemas'
+                $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','OfficeN1','OfficeN2','LegendaProblemas','FavoritosInicio'
                 $busca += 'Limpar365','FerramentasBusca','Painel365','Guias365','Ficha365','Fechar365','Titulo365','Itens365','Notas365','Copiar365','Zerar365','Estado365'
                 foreach ($nome in $busca) { [bool]$w.FindName($nome) | Should Be ($esperada -eq 'nova') }
                 $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { $_ -notin $busca -and -not $w.FindName($_) })
@@ -1821,6 +1821,63 @@ Describe 'Janela (opcao J)' {
         ($linhas | Where-Object Nome -eq 'IPv4 local').Cor | Should Be 'aviso'
         ($linhas | Where-Object Nome -eq 'DNS do Windows').Cor | Should Be 'erro'
         ($linhas | Where-Object Nome -eq 'Internet HTTPS').Cor | Should Be 'ok'
+    }
+    It 'persiste favoritos e as ultimas 100 atividades sem texto do chamado' {
+        foreach ($fn in $TT_JanelaCodigo.Ast.FindAll({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] },$true)) {
+            if ($fn.Name -in 'IniciarPaineis','RegistrarAtividade','AlternarFavorito') { . ([scriptblock]::Create($fn.Extent.Text)) }
+        }
+        function AtalhosFavoritos {}
+        $key = 'Software\TecnoTools-Teste-' + [guid]::NewGuid().ToString('N')
+        $elo = @{ Preferencias="HKEY_CURRENT_USER\$key"; ArquivoPC="HKEY_CURRENT_USER\$key\pc1" }
+        $todas = @(@{Id='N'})
+        $st = @{ Tecla='N'; Frase='texto do chamado' }
+        try {
+            IniciarPaineis
+            AlternarFavorito 'N'
+            AlternarFavorito 'office-n1'
+            AlternarFavorito 'inexistente'
+            $st.Historico = @('2026-01-01 00:00:00|N|1|3') * 100
+            $st.Relogio = [Diagnostics.Stopwatch]::StartNew()
+            RegistrarAtividade 2
+            $st = @{}; IniciarPaineis
+            $st.Favoritos -join ',' | Should Be 'N,office-n1'
+            $st.Historico.Count | Should Be 100
+            $st.Historico[0] | Should Match '\|N\|2\|\d+$'
+            $st.Historico -join ',' | Should Not Match 'chamado'
+            AlternarFavorito 'N'
+            AlternarFavorito 'office-n1'
+            $elo.ArquivoPC = "HKEY_CURRENT_USER\$key\pc2"
+            $st = @{}; IniciarPaineis
+            $st.Favoritos.Count | Should Be 0
+            $st.Historico.Count | Should Be 0
+        } finally { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($key,$false) }
+    }
+    It 'bloqueia pagina em impressora virtual, alterada ou sem confirmacao' {
+        $p = @{ Name='Fila teste'; PortName='PORTPROMPT:'; DriverName='Teste' }
+        $alvo = @{ Nome=$p.Name; Porta=$p.PortName; Driver=$p.DriverName }
+        function Get-Printer { $p }
+        function Write-TTValor {}
+        function Write-TT {}
+        function Read-TTSimNao { $controle.confirmou }
+        function Invoke-TTPaginaTeste { $controle.enviou++ }
+        $controle = @{ confirmou=$false; enviou=0 }
+        { Invoke-TTFilaSelecionada $alvo -Testar } | Should Throw 'fila virtual'
+        $p.PortName='USB001'
+        { Invoke-TTFilaSelecionada $alvo -Testar } | Should Throw 'impressora mudou'
+        $alvo.Porta=$p.PortName
+        Invoke-TTFilaSelecionada $alvo -Testar
+        $controle.enviou | Should Be 0
+        $controle.confirmou=$true
+        Invoke-TTFilaSelecionada $alvo -Testar
+        $controle.enviou | Should Be 1
+    }
+    It 'a consulta da fila omite nome do documento e do autor' {
+        function Get-Printer { @{ Name='Laser'; PortName='USB'; DriverName='XYZ' } }
+        function Get-PrintJob { @{ Id=5; DocumentName='confidencial'; UserName='privado'; JobStatus='Printing'; TotalPages=4 } }
+        function Write-TTValor($rotulo,$valor) { "$rotulo $valor" }
+        $texto = (Invoke-TTFilaSelecionada @{Nome='Laser'; Porta='USB'; Driver='XYZ'}) -join ' '
+        $texto | Should Match 'Printing'
+        $texto | Should Not Match 'confidencial|privado'
     }
     It 'oferece apenas as acoes locais aplicaveis ao perfil' {
         $d = @{ Outlook='outlook.exe'; Drive='OneDrive.exe'; Ativos=@() }

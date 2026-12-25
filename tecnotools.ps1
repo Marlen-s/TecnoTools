@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.18.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.19.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2767,7 +2767,7 @@ function Invoke-TTImpressao {
   Write-TT 'O que fazer' titulo
   $vale = if ($sp.Status -eq 'Running') { 'ligado' } else { 'parado' }
   $sel = Read-TTEscolha @(
-    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = $true; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler $pasta } }
+    [pscustomobject]@{ Nome = 'Limpar fila e reiniciar o spooler'; Detalhe = 'apaga os trabalhos presos de todas as impressoras'; Padrao = -not ($script:TT_Janela -and $TT_Interface -eq 'nova'); Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler $pasta } }
     [pscustomobject]@{ Nome = 'Reiniciar o spooler'; Detalhe = 'sem apagar a fila'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Restart-TTSpooler } }
     [pscustomobject]@{ Nome = 'Iniciar o spooler'; Detalhe = 'quando ele aparece parado'; Grupo = 'Spooler (uma opcao por vez)'; Exclui = 'grupo'; Acao = { Start-TTSpooler } }
     [pscustomobject]@{ Nome = 'Parar o spooler'; Detalhe = 'nada imprime enquanto estiver parado, por isso vai sozinho'; Estado = $vale; Grupo = 'Spooler (uma opcao por vez)'; Exclui = '*'; Risco = $true; Acao = { Stop-TTSpooler } }
@@ -3796,6 +3796,57 @@ function Get-TTCenas {
   }
   $h
 }
+# Consultas da interface nova. Executadas fora da thread WPF, apenas com o painel aberto.
+$TT_ConsultaPainel = {
+  param($Tipo)
+  #FUNCAO_VIRTUAL
+  $ErrorActionPreference = 'Stop'
+  if ($Tipo -eq 'impressoras') {
+    $sp = (Get-Service Spooler).Status.ToString()
+    $lista = @()
+    if ($sp -eq 'Running') {
+      $padrao = (Get-CimInstance Win32_Printer -Filter 'Default=True' -ErrorAction SilentlyContinue).Name
+      $lista = @(Get-Printer | Sort-Object Name | ForEach-Object {
+        @{ Nome=$_.Name; Porta=$_.PortName; Driver=$_.DriverName; Estado=[string]$_.PrinterStatus
+           Fila=$_.JobCount; Padrao=($_.Name -eq $padrao); Virtual=(Test-TTImpressoraVirtual $_) }
+      })
+    }
+    return @{ Servico=$sp; Impressoras=$lista; Hora=Get-Date }
+  }
+  $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+  $cpu = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Where-Object { $null -ne $_.LoadPercentage } | Measure-Object LoadPercentage -Average).Average
+  $disco = Get-PSDrive -Name $env:SystemDrive.TrimEnd(':') -ErrorAction SilentlyContinue
+  $bateria = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+  $ram = if ($os.TotalVisibleMemorySize -gt 0 -and $null -ne $os.FreePhysicalMemory) { 100 * (1 - $os.FreePhysicalMemory / $os.TotalVisibleMemorySize) }
+  $uso = if ($disco.Used + $disco.Free -gt 0 -and $null -ne $disco.Free) { 100 * $disco.Used / ($disco.Used + $disco.Free) }
+  $tempo = if ($os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime }
+  @{ Hora=Get-Date; Cpu=$cpu; Ram=$ram; Disco=$uso; Carga=$bateria.EstimatedChargeRemaining
+     Sistema=($os.Caption -replace '^Microsoft ',''); Build=$os.BuildNumber
+     RamLivre=$(if ($null -ne $ram) { '{0:N1} GB livres' -f ($os.FreePhysicalMemory / 1MB) })
+     DiscoLivre=$(if ($null -ne $uso) { '{0:N1} GB livres' -f ($disco.Free / 1GB) })
+     Ligado=$(if ($tempo) { '{0} d {1} h {2} min' -f $tempo.Days,$tempo.Hours,$tempo.Minutes }) }
+}
+
+function Invoke-TTFilaSelecionada($Alvo,[switch]$Testar) {
+  if (-not $Alvo.Nome) { throw 'Selecione uma impressora.' }
+  $lista = @(Get-Printer -ErrorAction Stop | Where-Object { $_.Name -eq $Alvo.Nome -and $_.PortName -eq $Alvo.Porta -and $_.DriverName -eq $Alvo.Driver })
+  if ($lista.Count -ne 1) { throw 'A impressora mudou. Atualize a central e selecione de novo.' }
+  $p = $lista[0]
+  Write-TTValor 'Impressora' $p.Name
+  Write-TTValor 'Porta' $p.PortName
+  Write-TTValor 'Driver' $p.DriverName
+  if ($Testar) {
+    if (Test-TTImpressoraVirtual $p) { throw 'A fila virtual nao aceita este teste em papel.' }
+    if (Read-TTSimNao "Enviar uma pagina de teste para $($p.Name)?" cuidado "Porta $($p.PortName). Pode consumir papel e toner." 'Imprimir' 'Cancelar') {
+      Invoke-TTPaginaTeste $p
+    } else { Write-TT 'Cancelado.' dim }
+    return
+  }
+  $jobs = @(Get-PrintJob -PrinterObject $p -ErrorAction Stop)
+  Write-TTValor 'Trabalhos na fila' $jobs.Count
+  foreach ($job in $jobs) { Write-TTValor "Trabalho $($job.Id)" "$($job.JobStatus) | $($job.TotalPages) pagina(s) | $($job.SubmittedTime)" }
+}
+
 function Get-TTDadosJanela {
   $os = Get-CimInstance Win32_OperatingSystem; $c = Get-PSDrive ($env:SystemDrive.TrimEnd(':')); $m = $script:TT_Maq
   @(
@@ -3848,6 +3899,7 @@ $TT_Suporte = ''
 $TT_N2 = ''
 if ($TT_Interface -eq 'nova') {
   $TT_Suporte = @'
+          <WrapPanel x:Name="FavoritosInicio" Margin="0,0,0,4"/>
           <StackPanel x:Name="AcoesN1" Margin="0,0,0,12">
             <TextBlock Text="N1   /   COLETA E DIAGN&#211;STICO" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11" Margin="0,0,0,6"/>
             <WrapPanel>
@@ -4274,13 +4326,256 @@ $TT_JanelaCodigo = {
     if ($st.Rota) { for ($k = 0; $k -lt $st.Cam.Passos.Count -and $Passo -lt 0; $k++) { if ($st.Cam.Passos[$k].Id -eq $Tecla -and -not $st.Res[$k]) { $Passo = $k } } }
     $st.Ocupado = $true; $st.Passo = $Passo; $st.Fim = $false; $Elo.Pedidos.Add($Tecla)
   }
+  # Paginas exclusivas da interface nova. As preferencias so armazenam IDs do catalogo.
+  function IniciarPaineis {
+    $st.Catalogo = @($todas) + @(
+      @{ Id='rede-rapida'; Nome='Triagem de rede'; Detalhe='Testar rede e gerar HTML' }
+      @{ Id='office-n1'; Nome='Outlook e OneDrive'; Detalhe='N1 - Diagnosticar neste PC' }
+      @{ Id='office-n2'; Nome='Outlook e OneDrive'; Detalhe='N2 - Reparos locais' }
+    )
+    $st.Favoritos = @()
+    $st.Historico = @()
+    $st.Memoria = $false
+    try {
+      $ids = [Microsoft.Win32.Registry]::GetValue($Elo.Preferencias,'Favoritos',$null)
+      $st.Favoritos = @($ids | Where-Object { $_ -and $_ -in $st.Catalogo.Id } | Select-Object -Unique)
+    } catch { $st.AvisoFav = $true }
+    try {
+      $dados = [Microsoft.Win32.Registry]::GetValue($Elo.ArquivoPC,'Atividades',$null)
+      $st.Historico = @($dados | Where-Object { $_ -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\|[a-zA-Z0-9-]+\|[0-3]\|\d{1,9}$' } | Select-Object -First 100)
+    } catch { $st.Memoria = $true }
+    AtalhosFavoritos
+  }
+  function AtalhosFavoritos {
+    $c.FavoritosInicio.Children.Clear()
+    foreach ($id in $st.Favoritos) {
+      $x = $st.Catalogo | Where-Object Id -eq $id | Select-Object -First 1
+      if (-not $x) { continue }
+      $nome = if ($id -like 'office-*') { "$($x.Nome) ($($id.Substring(7).ToUpper()))" } else { $x.Nome }
+      $rotulo = Texto "$([char]0x2605)  $nome" texto 12.5
+      $rotulo.TextWrapping='NoWrap'; $rotulo.TextTrimming='CharacterEllipsis'
+      $b = Peca Button Etiqueta $id $rotulo $nome $x
+      $b.ToolTip=$nome
+      $b.MaxWidth = 300; $b.Margin = '0,0,6,8'
+      $b.Add_Click({ param($o,$ev) Abrir $o.Tag })
+      [void]$c.FavoritosInicio.Children.Add($b)
+    }
+  }
+  function AlternarFavorito($id) {
+    if ($id -notin $st.Catalogo.Id) { return }
+    if ($id -in $st.Favoritos) { $st.Favoritos = @($st.Favoritos | Where-Object { $_ -ne $id }) }
+    else { $st.Favoritos += $id }
+    try {
+      [Microsoft.Win32.Registry]::SetValue($Elo.Preferencias,'Favoritos',[string[]]$st.Favoritos,[Microsoft.Win32.RegistryValueKind]::MultiString)
+      $st.AvisoFav = $false
+    } catch { $st.AvisoFav = $true }
+    AtalhosFavoritos
+  }
+  function RegistrarAtividade([int]$resultado) {
+    if (-not $st.Relogio) { return }
+    $seg = [int]$st.Relogio.Elapsed.TotalSeconds
+    $st.Relogio = $null
+    $linha = '{0:yyyy-MM-dd HH:mm:ss}|{1}|{2}|{3}' -f (Get-Date),$st.Tecla,$resultado,$seg
+    $st.Historico = @($linha) + @($st.Historico | Select-Object -First 99)
+    try {
+      [Microsoft.Win32.Registry]::SetValue($Elo.ArquivoPC,'Atividades',[string[]]$st.Historico,[Microsoft.Win32.RegistryValueKind]::MultiString)
+      $st.Memoria = $false
+    } catch { $st.Memoria = $true }
+  }
+  function BotaoPainel($texto,$acao,$tag) {
+    $b = Peca Button Etiqueta $tag $texto $texto @{}
+    $b.Margin = '0,0,8,6'
+    $b.Add_Click($acao)
+    $b
+  }
+  function InfoPainel($texto,$cor='dim') {
+    $t = Texto $texto $cor 13; $t.Margin='0,0,0,12'
+    [void]$c.Opcoes.Children.Add($t)
+  }
+  function LinhaFerramenta($x) {
+    $d = New-Object Windows.Controls.DockPanel
+    $fav = $x.Id -in $st.Favoritos
+    $rotulo = if ($fav) { "Remover $($x.Nome) dos favoritos" } else { "Adicionar $($x.Nome) aos favoritos" }
+    $estrela = Peca Button Link $x.Id (Desenho $(if ($fav) { 'E735' } else { 'E734' }) $(if ($fav) { 'aviso' } else { 'dim' }) 17) $rotulo @{}
+    $estrela.ToolTip = $rotulo; $estrela.Width = 36
+    $estrela.Add_Click({ param($o,$ev)
+      $ev.Handled=$true
+      $posicao=$c.RolaOpcoes.VerticalOffset
+      AlternarFavorito $o.Tag
+      Secao
+      $c.RolaOpcoes.ScrollToVerticalOffset($posicao)
+    })
+    [void]$d.Children.Add((Lado $estrela Right '6,0,0,6'))
+    $tecla = if ($x.Id.Length -eq 1) { $x.Id }
+    [void]$d.Children.Add((Peca Button Linha $x.Id (Conteudo $x $tecla (Ficha $Elo.Cenas[$x.Id].Icone azul)) $x.Nome $x))
+    [void]$c.Opcoes.Children.Add($d)
+  }
+  function MostrarFavoritos {
+    InfoPainel 'Clique na estrela para fixar ou remover um atalho na tela inicial. A lista vale para este perfil do Windows.'
+    if ($st.Favoritos.Count) {
+      InfoPainel 'FIXADOS' azul
+      foreach ($id in $st.Favoritos) { LinhaFerramenta ($st.Catalogo | Where-Object Id -eq $id | Select-Object -First 1) }
+    }
+    InfoPainel $(if ($st.Favoritos.Count) { 'OUTRAS FERRAMENTAS' } else { 'FERRAMENTAS' }) azul
+    foreach ($x in $st.Catalogo | Where-Object { $_.Id -notin $st.Favoritos } | Sort-Object Nome) { LinhaFerramenta $x }
+  }
+  function MostrarHistorico {
+    InfoPainel "$($Elo.Computador)   /   $($Elo.Equipamento)   /   $($st.Historico.Count) de 100 registros"
+    if ($st.Memoria) { InfoPainel 'Sem acesso ao armazenamento local. Registros desta abertura ficam apenas em memoria.' aviso }
+    if (-not $st.Historico.Count) { InfoPainel 'Nenhuma ferramenta executada nesta interface ainda.'; return }
+    $nomes = @{ 'fila-local'='Consulta da fila'; 'teste-local'='Teste de impressora'; reiniciar='Reiniciar o computador' }
+    foreach ($x in $st.Catalogo) { $nomes[$x.Id] = if ($x.Id -like 'office-*') { "$($x.Nome) - $($x.Detalhe)" } else { $x.Nome } }
+    $resumo = foreach ($registro in $st.Historico) {
+      $data,$id,$r,$seg = $registro -split '\|'
+      $nome = if ($nomes[$id]) { $nomes[$id] } else { $id }
+      $status = @('Cancelado','Finalizado','Com aviso','Com erro')[[int]$r]
+      $x = @{ Nome=$nome; Detalhe="$data    /    $(Tempo ([int]$seg))"; Estado=$status; Cor=@('dim','ok','aviso','erro')[[int]$r] }
+      $linha = Moldar (Conteudo $x) $pincel.cartao 10 '14,10'; $linha.Margin='0,0,0,6'
+      [void]$c.Opcoes.Children.Add($linha)
+      "$data | $nome | $status | $seg s"
+    }
+    $b = BotaoPainel 'Copiar resumo' { param($o,$ev)
+      $ev.Handled=$true
+      try { [Windows.Clipboard]::SetText($o.Tag); $o.Content='Copiado' } catch { $o.Content='Tente copiar de novo' }
+    } ("$($Elo.Computador)" + [Environment]::NewLine + ($resumo -join [Environment]::NewLine))
+    $b.HorizontalAlignment='Left'; $c.Opcoes.Children.Insert(1,$b)
+  }
+  function Medidor($nome,$valor,$detalhe,[bool]$bateria=$false) {
+    $disponivel = $null -ne $valor -and $valor -ge 0 -and $valor -le 100
+    $tom = if (-not $disponivel) { 'dim' } elseif ($bateria) { if ($valor -lt 20) { 'aviso' } else { 'azul' } } elseif ($valor -ge 95) { 'erro' } elseif ($valor -ge 85) { 'aviso' } else { 'azul' }
+    $p = New-Object Windows.Controls.StackPanel
+    [void]$p.Children.Add((Texto $nome dim 13))
+    $numero = Texto $(if ($disponivel) { '{0:N0}%' -f $valor } else { 'N/D' }) $tom 27
+    $numero.FontWeight='SemiBold'; [void]$p.Children.Add($numero)
+    $f = Moldar $null $pincel.tecla 3 '0'; $f.Height=6; $f.Margin='0,6,0,9'
+    if ($disponivel) {
+      $barra = Moldar $null $pincel[$tom] 3 '0'; $barra.Height=6
+      $barra.RenderTransform = New-Object Windows.Media.ScaleTransform ([double]($valor/100)),1
+      $f.Child=$barra
+    }
+    [void]$p.Children.Add($f)
+    [void]$p.Children.Add((Texto $(if ($disponivel) { $detalhe } else { 'Sem leitura' }) dim 12.5))
+    $cartao = Moldar $p $pincel.cartao 12 '16,12'; $cartao.Margin='0,0,8,8'
+    $cartao
+  }
+  function MostrarSaude($dados) {
+    $g = New-Object Windows.Controls.Primitives.UniformGrid; $g.Columns=2
+    [void]$g.Children.Add((Medidor 'Processador' $dados.Cpu 'Carga atual'))
+    [void]$g.Children.Add((Medidor 'RAM em uso' $dados.Ram $dados.RamLivre))
+    [void]$g.Children.Add((Medidor "Disco $env:SystemDrive em uso" $dados.Disco $dados.DiscoLivre))
+    if ($null -ne $dados.Carga) { [void]$g.Children.Add((Medidor 'Bateria' $dados.Carga 'Carga atual' $true)) }
+    $p = New-Object Windows.Controls.StackPanel
+    [void]$p.Children.Add((Texto 'Tempo ligado' dim 13))
+    [void]$p.Children.Add((Texto $(if ($dados.Ligado) { $dados.Ligado } else { 'Sem leitura' }) texto 21))
+    [void]$p.Children.Add((Texto $(if ($Elo.Reinicio) { 'Reinicie para aplicar ajustes' } else { $Elo.Computador }) $(if ($Elo.Reinicio) { 'aviso' } else { 'dim' }) 13))
+    $b = Moldar $p $pincel.cartao 12 '16,14'; $b.Margin='0,0,8,8'
+    [void]$g.Children.Add($b)
+    [void]$st.Corpo.Children.Add($g)
+    if ($null -ne $dados.Carga) {
+      $sistema = New-Object Windows.Controls.StackPanel
+      [void]$sistema.Children.Add((Texto 'Sistema operacional' dim 13))
+      [void]$sistema.Children.Add((Texto $(if ($dados.Sistema) { $dados.Sistema } else { 'Sem leitura' }) texto 18))
+      [void]$sistema.Children.Add((Texto "Build $($dados.Build)" dim 13))
+      $os = Moldar $sistema $pincel.cartao 12 '16,14'; $os.Margin='0,0,8,8'
+      [void]$g.Children.Add($os)
+    }
+    $nota = Texto 'CPU, RAM e disco em amarelo a partir de 85% e em vermelho a partir de 95%. Confira se o uso alto persiste.' dim 13
+    $nota.Margin='0,8,0,14'; [void]$st.Corpo.Children.Add($nota)
+  }
+  function MostrarImpressoras($dados) {
+    $sp = $dados.Servico -eq 'Running'
+    $titulo = if ($sp) { "Spooler ativo   /   Impressoras instaladas: $($dados.Impressoras.Count)" } else { 'Spooler inativo. Abra os reparos para verificar.' }
+    $t = Texto $titulo $(if ($sp) { 'ok' } else { 'aviso' })
+    $t.Margin='0,0,0,12'; [void]$st.Corpo.Children.Add($t)
+    foreach ($i in $dados.Impressoras) {
+      $p = New-Object Windows.Controls.StackPanel
+      $qtd = if ($null -eq $i.Fila) { 'sem leitura' } else { "$($i.Fila)" }
+      $tipo = if ($i.Virtual) { 'Virtual' } else { 'Impressora' }
+      $x = @{ Nome=$i.Nome; Detalhe="$tipo$(if ($i.Padrao) { ' padr'+[char]227+'o' })  /  $($i.Porta)  /  $($i.Driver)"; Estado=$i.Estado; Cor=$(if ($i.Estado -eq 'Normal') { 'ok' } else { 'aviso' }) }
+      [void]$p.Children.Add((Conteudo $x '' (Ficha 'E749' azul)))
+      $bar = New-Object Windows.Controls.WrapPanel; $bar.Margin='0,10,0,0'
+      [void]$bar.Children.Add((BotaoPainel "Ver fila ($qtd)" { param($o,$ev)
+        $ev.Handled=$true; $Elo.Impressora=$o.Tag; Abrir 'fila-local'
+      } $i))
+      if (-not $i.Virtual) {
+        [void]$bar.Children.Add((BotaoPainel ('P'+[char]225+'gina de teste') { param($o,$ev)
+          $ev.Handled=$true; $Elo.Impressora=$o.Tag; Abrir 'teste-local'
+        } $i))
+      }
+      [void]$p.Children.Add($bar)
+      $cartao = Moldar $p $pincel.cartao 12 '16,14'; $cartao.Margin='0,0,0,8'
+      [void]$st.Corpo.Children.Add($cartao)
+    }
+  }
+  function PrepararConsulta($tipo) {
+    $bar = New-Object Windows.Controls.WrapPanel
+    $botao = BotaoPainel 'Atualizar' { param($o,$ev) $ev.Handled=$true; $st.Proxima=[datetime]::MinValue } ''
+    [void]$bar.Children.Add($botao)
+    if ($tipo -eq 'saude') {
+      [void]$bar.Children.Add((BotaoPainel 'Resumo do PC' { param($o,$ev) $ev.Handled=$true; Abrir '1' } ''))
+      [void]$bar.Children.Add((BotaoPainel ('Diagn'+[char]243+'stico completo') { param($o,$ev) $ev.Handled=$true; Abrir '2' } ''))
+    } else {
+      [void]$bar.Children.Add((BotaoPainel 'Spooler e reparos' { param($o,$ev) $ev.Handled=$true; Abrir 'I' } ''))
+    }
+    [void]$c.Opcoes.Children.Add($bar)
+    $st.Info = Texto 'Consultando o Windows...' dim 13; $st.Info.Margin='0,4,0,14'
+    [void]$c.Opcoes.Children.Add($st.Info)
+    $st.Corpo = New-Object Windows.Controls.StackPanel
+    [void]$c.Opcoes.Children.Add($st.Corpo)
+    $st.Proxima=[datetime]::MinValue
+  }
+  # Uma consulta por vez. Descartar respostas de uma pagina que o analista deixou.
+  function AtualizarPainel {
+    $visivel = $c.PagOpcoes.Visibility -eq 'Visible' -and $st.Vista -in 'saude','impressoras'
+    if ($st.Consulta) {
+      $q = $st.Consulta
+      if (-not $q.Fim.IsCompleted) {
+        if ($q.Relogio.Elapsed.TotalSeconds -gt 20 -and -not $q.Parou) {
+          $q.Parou=$true; [void]$q.PS.BeginStop($null,$null)
+          if ($visivel) { $st.Info.Text='Consulta demorada. Aguarde o Windows ou tente atualizar.' }
+        }
+        return
+      }
+      try {
+        $retorno = $q.PS.EndInvoke($q.Fim)
+        if ($visivel -and $q.Corpo -eq $st.Corpo) {
+          if (-not $retorno.Count -or $q.PS.HadErrors) { throw 'Sem resultado' }
+          $dados=$retorno[0]
+          $st.Corpo.Children.Clear()
+          if ($st.Vista -eq 'saude') { MostrarSaude $dados } else { MostrarImpressoras $dados }
+          $st.Info.Text = "Leitura das $($dados.Hora.ToString('HH:mm:ss'))$(if ($st.Vista -eq 'saude') { '   /   Atualiza a cada 5 s' })"
+          $st.Info.Foreground=$pincel.dim
+        }
+      } catch {
+        if ($visivel -and $q.Corpo -eq $st.Corpo) {
+          $st.Info.Text='Falha na consulta. Use Atualizar para tentar novamente.'
+          $st.Info.Foreground=$pincel.aviso
+          $st.Corpo.Children.Clear()
+        }
+      } finally {
+        if ($st.Corpo -eq $q.Corpo) { $st.Proxima=if ($st.Vista -eq 'saude') { (Get-Date).AddSeconds(5) } else { [datetime]::MaxValue } }
+        $q.PS.Dispose(); $st.Consulta=$null
+      }
+    }
+    if (-not $visivel -or (Get-Date) -lt $st.Proxima) { return }
+    $psConsulta = [powershell]::Create()
+    [void]$psConsulta.AddScript($Elo.Consulta).AddArgument($st.Vista)
+    $st.Consulta = @{ PS=$psConsulta; Fim=$psConsulta.BeginInvoke(); Corpo=$st.Corpo; Relogio=[Diagnostics.Stopwatch]::StartNew() }
+  }
+
   function Secao {
     if ($st.Espera -in 'lista', 'escolha', 'campo', 'continua') { $st.Ir = $true; Cancelar; return }   # sai da opcao; a pagina abre quando ela terminar
     if ($st.Ocupado) { return }
     $i = $c.Menu.SelectedIndex; $st.Espera = 'fim'
     if ($i -le 0) { Problemas; Pagina PagInicio; return }
-    $x = $Elo.Secoes[$i - 1]; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
-    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id (Ficha $Elo.Cenas[$o.Id].Icone azul)) $o.Nome $o)) }
+    $x = $c.Menu.SelectedItem.Tag; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
+    $st.Vista = $x.Painel
+    if ($c.Sintoma -and $st.AvisoFav) { InfoPainel 'Os favoritos desta sessao nao puderam ser salvos.' aviso }
+    if ($x.Painel -eq 'favoritos') { MostrarFavoritos }
+    elseif ($x.Painel -eq 'historico') { MostrarHistorico }
+    elseif ($x.Painel) { PrepararConsulta $x.Painel }
+    elseif ($c.Sintoma) { foreach ($o in $x.Itens) { LinhaFerramenta $o } }
+    else { foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id (Ficha $Elo.Cenas[$o.Id].Icone azul)) $o.Nome $o)) } }
     $c.RolaOpcoes.ScrollToTop(); Pagina PagOpcoes
   }
 
@@ -4379,6 +4674,7 @@ $TT_JanelaCodigo = {
   }
   function FiltrarSintomas {
     $q = $c.Sintoma.Text.Trim()
+    Mostra FavoritosInicio (-not $q)
     $comp = [Globalization.CultureInfo]::InvariantCulture.CompareInfo
     $total = 0
     foreach ($b in $c.Problemas.Children) {
@@ -4590,6 +4886,7 @@ $TT_JanelaCodigo = {
         }
       }
       'inicio' {
+        if ($c.Sintoma) { $st.Relogio = [Diagnostics.Stopwatch]::StartNew() }
         $st.Ocupado = $true; $st.Ir = $false; $st.Cancelou = $false; $st.Mudou = $false; $st.Tecla = $m.Tecla; $st.Inicio = $null; $st.Soma = 0; $st.Fez = 0
         $c.TituloTarefa.Text = $m.Titulo; $c.Fase.Text = $m.Detalhe; $c.Fase.Foreground = $pincel.dim; Limpa; Trilha; Area $false; Trabalhando; Pagina PagTarefa
       }
@@ -4651,6 +4948,7 @@ $TT_JanelaCodigo = {
         $prox = -1; $v = $(if ($sai) { $st.Fez } else { [math]::Max($st.Pior, 1) }); if ($v -and $st.Passo -ge 0) { $st.Res[$st.Passo] = @('', 'ok', 'aviso', 'erro')[$v]; $prox = Proximo; Trilha }
         $b = $(if ($st.Passo -lt 0) { @($(if ($st.Tecla -ne 'T') { $Elo.Txt.dados }), 'Voltar') } elseif ($prox -lt 0) { @($Elo.Txt.verCaminho, $Elo.Txt.novo) }
           else { $u = $prox -eq $st.Cam.Passos.Count - 1; @($(if ($u) { $Elo.Txt.verCaminho } else { 'Resolvido' }), "$($Elo.Txt.proximo): $(NomeOpcao $st.Cam.Passos[$prox].Id)") })
+        if ($c.Sintoma) { RegistrarAtividade $v; $Elo.Reinicio = $m.Reiniciar }
         Barra '' dim $b[0] $b[1] 'fim'
         if ($sai) { if ($foi) { Secao } else { Voltar }; return }
         [void](Desfecho); $c.Atalhos.Children.Clear()
@@ -4677,9 +4975,18 @@ $TT_JanelaCodigo = {
     $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
     $todas = @($Elo.Secoes | ForEach-Object { $_.Itens })
     $inicio = if ($c.Sintoma) { 'In' + [char]237 + 'cio' } else { 'Problemas' }
-    foreach ($x in @(@{ Nome = $inicio; Icone = 'E80F' }) + @($Elo.Secoes)) {
+    $paineis = @()
+    if ($c.Sintoma) {
+      $paineis = @(
+        @{ Nome='Sa'+[char]250+'de do PC'; Icone='E9D9'; Painel='saude' }
+        @{ Nome='Favoritos'; Icone='E735'; Painel='favoritos' }
+        @{ Nome='Impressoras'; Icone='E749'; Painel='impressoras' }
+        @{ Nome='Hist'+[char]243+'rico'; Icone='E81C'; Painel='historico' }
+      )
+    }
+    foreach ($x in @(@{ Nome = $inicio; Icone = 'E80F' }) + $paineis + @($Elo.Secoes)) {
       $d = New-Object Windows.Controls.StackPanel; $d.Orientation = 'Horizontal'; $i = Desenho $x.Icone azul 16; $i.Margin = '0,0,12,0'; [void]$d.Children.Add($i)
-      $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
+      $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; $li.Tag=$x; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
     }
     if ($c.Sintoma) {
       $Elo.Cenas['rede-rapida'] = $Elo.Cenas.N
@@ -4689,6 +4996,8 @@ $TT_JanelaCodigo = {
       $c.ReparosN2.Add_Click({ Abrir 'N' })
       $c.RelatorioN2.Add_Click({ Abrir '2' })
       $Elo.Cenas['office-n1'] = $Elo.Cenas['office-n2'] = $Elo.Cenas.O
+      $Elo.Cenas['fila-local'] = $Elo.Cenas['teste-local'] = $Elo.Cenas.I
+      IniciarPaineis
       $c.OfficeN1.Add_Click({ Abrir 'office-n1' })
       $c.OfficeN2.Add_Click({ Abrir 'office-n2' })
       Preparar365
@@ -4779,6 +5088,7 @@ $TT_JanelaCodigo = {
     $tempo = New-Object Windows.Threading.DispatcherTimer; $tempo.Interval = [TimeSpan]::FromMilliseconds(120)
     $tempo.Add_Tick({
       if ($Elo.Encerrar) { $w.Close(); return }
+      if ($c.Sintoma) { AtualizarPainel }
       $m = $null; $n = 0
       while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
       if ($n) { $c.Saida.ScrollToEnd() }
@@ -4799,7 +5109,10 @@ $TT_JanelaCodigo = {
     [void]$w.ShowDialog()
     $tempo.Stop()
   } catch { $Elo.Erro = "$($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber) da janela)" }
-  finally { $Elo.Fechou = $true }
+  finally {
+    if ($st.Consulta) { [void]$st.Consulta.PS.BeginStop($null,$null); $st.Consulta.PS.Dispose() }
+    $Elo.Fechou = $true
+  }
 }
 
 # Uma tela so: com a janela aberta, o terminal some e volta no fim. Com outras abas nele (coisas do tecnico), so minimiza.
@@ -4838,6 +5151,12 @@ function Invoke-TTOpcao($Item) {
 }
 # O que as duas pontas compartilham
 function New-TTElo {
+  $pc = $env:COMPUTERNAME
+  if ($TT_Interface -eq 'nova') {
+    $guidPc = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography' -ErrorAction SilentlyContinue).MachineGuid
+    if ($guidPc -match '^[a-f0-9-]{36}$') { $pc=$guidPc }
+    $consulta = $TT_ConsultaPainel.ToString().Replace('#FUNCAO_VIRTUAL', "function Test-TTImpressoraVirtual { ${function:Test-TTImpressoraVirtual} }")
+  }
   $fila = 'Collections.Concurrent.BlockingCollection[object]'
   $txt = @{   # textos fixos da janela, que precisam de acento
     andamento = '{0} de {1} passos feitos'; subCaminho = 'Siga na ordem, ou abra direto o passo que precisar. Resolveu antes? Use Resolvido.'
@@ -4852,6 +5171,8 @@ function New-TTElo {
   [hashtable]::Synchronized(@{
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
+    Computador=$env:COMPUTERNAME; Consulta=$consulta; Reinicio=[bool]$script:TT_PrecisaReiniciar
+    Preferencias='HKEY_CURRENT_USER\Software\TecnoTools'; ArquivoPC="HKEY_LOCAL_MACHINE\SOFTWARE\TecnoTools\Historico\$pc"
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = $TT_CoresJanela.Clone()
     Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null; Term = $null
@@ -4872,6 +5193,8 @@ function Start-TTJanela {
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
       $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao -Sim Reiniciar -Nao 'Agora nao' 'Reiniciar agora?' perigo 'O computador reinicia na hora: o que nao foi salvo se perde e o acesso remoto cai.') { Restart-Computer -Force } } } }
+            elseif ($tecla -eq 'fila-local' -and $TT_Interface -eq 'nova') { @{ Texto='Fila de impressao'; Acao={ Invoke-TTFilaSelecionada $j.Impressora } } }
+            elseif ($tecla -eq 'teste-local' -and $TT_Interface -eq 'nova') { @{ Texto='Pagina de teste'; Acao={ Invoke-TTFilaSelecionada $j.Impressora -Testar } } }
             elseif ($tecla -eq 'office-n1' -and $TT_Interface -eq 'nova') { @{ Texto='Outlook e OneDrive: diagnostico local'; Acao={ Invoke-TTOfficeLocal } } }
             elseif ($tecla -eq 'office-n2' -and $TT_Interface -eq 'nova') { @{ Texto='Outlook e OneDrive: reparos locais'; Acao={ Invoke-TTOfficeLocal -Reparos } } }
             elseif ($tecla -eq 'rede-rapida' -and $TT_Interface -eq 'nova') { @{ Texto='Triagem de rede: gateway, DNS e internet'; Acao={ Invoke-TTRedeRapida } } }
