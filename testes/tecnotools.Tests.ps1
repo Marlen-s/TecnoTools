@@ -1389,7 +1389,7 @@ Describe 'Ponto de restauracao' {
         Mock Get-CimInstance { $script:pontos.Dequeue() -split ',' | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ SequenceNumber = [uint32]$_ } } }
         # numeros dos pontos antes > depois = o que o tecnico le
         foreach ($c in '5,7 > 5,7,8 = ok Ponto de restauracao criado.', ' > 1 = ok Ponto de restauracao criado.', '5,7 > 7,8 = ok Ponto de restauracao criado.',
-                       '5,7 > 5,7 = aviso Ponto de restauracao nao criado: o Windows so faz um a cada 24 h', ' >  = aviso Nao foi possivel confirmar') {
+                       '5,7 > 5,7 = dim Ponto de restauracao nao criado: o Windows so faz um a cada 24 h', ' >  = aviso Nao foi possivel confirmar') {
             $listas = ($c -split ' = ')[0]; $script:pontos = New-Object Collections.Generic.Queue[string]
             $listas -split ' > ' | ForEach-Object { $script:pontos.Enqueue($_) }
             New-TTPontoRestauracao
@@ -1600,6 +1600,29 @@ Describe 'Tamanho e limpeza do cache da Otimizacao de entrega' {
     }
 }
 
+Describe 'Hibernacao' {
+    It 'quem diz se ligou ou desligou e o arquivo, nao o powercfg' {
+        function powercfg { $script:pc = "$args" }
+        (Get-Command powercfg).CommandType | Should Be 'Function'   # nunca o de verdade
+        Mock Get-TTHiberfil { $script:hib }
+        Mock Write-TT { $script:dito = $Tipo }
+        foreach ($c in '1 on ok', '0 on erro', '0 off ok', '1 off erro') {
+            $a = $c -split ' '; $script:hib = $(if ($a[0] -eq '1') { 'arquivo' })
+            Switch-TTHibernacao ($a[1] -eq 'on'); "$($a[0]) $($script:pc -replace '/h ') $($script:dito)" | Should Be $c
+        }
+    }
+}
+
+Describe 'Resultado do SFC' {
+    It 'le no log so o que ele nao conseguiu reparar nesta vez' {
+        $log = "$TestDrive\CBS.log"
+        '2026-12-25 09:00:00, Info CSI 1 [SR] Cannot repair member file antigo', '2026-12-25 10:00:01, Info CSI 2 [SR] Repairing 1 components', '2026-12-25 10:00:02, Info CSI 3 [SR] Cannot repair member file novo' | Set-Content $log
+        @(Get-TTSfcFalhas '2026-12-25 10:00:00' $log).Line -join ';' | Should Match '^2026-12-25 10:00:02.*novo$'
+        @(Get-TTSfcFalhas '2026-12-25 11:00:00' $log).Count | Should Be 0
+        @(Get-TTSfcFalhas '2026-12-25 10:00:00' "$TestDrive\nao-existe.log").Count | Should Be 0
+    }
+}
+
 Describe 'Janela (opcao J)' {
     It 'o desenho carrega e tem todos os controles que o codigo usa' {
         Add-Type -AssemblyName PresentationFramework
@@ -1623,6 +1646,60 @@ Describe 'Janela (opcao J)' {
         ConvertTo-TTFrase 'v1 (cliente)' | Should Be 'v1 (cliente)'
         ConvertTo-TTFrase 'o Windows recria' | Should Be 'O Windows recria'
     }
+    Context 'do problema ao chamado' {
+        BeforeEach { $script:TT_Maq = [pscustomobject]@{ Marca = 'Dell'; Equipamento = 'Teste'; Portatil = $true; BiosWmi = $true } }
+        It 'cada opcao tem a sua cena, e as cenas usam eixos que a janela conhece' {
+            $cenas = Get-TTCenas; $ids = @(Get-TTSecoesJanela | ForEach-Object { $_.Itens } | ForEach-Object { $_.Id }) + 'reiniciar'
+            @($ids | Where-Object { -not $cenas[$_] }) -join ' ' | Should BeNullOrEmpty
+            $cenas.Count | Should Be $ids.Count
+            @($cenas.Values | Where-Object { $_.Eixo -cnotin 'S', 'SX', 'SY', 'X', 'Y', 'G', 'O' -or $_.Passos.Count -lt 2 -or $_.Ms -lt 500 }).Count | Should Be 0
+            @($cenas.Values | ForEach-Object { "$($_.Icone) $($_.Eixo)" } | Select-Object -Unique).Count | Should Be $cenas.Count   # nenhuma repetida
+        }
+        It 'todo caminho usa opcoes que existem e termina nos dados do chamado' {
+            $ids = @(Get-TTItensMenu | ForEach-Object { $_.Tecla })
+            foreach ($p in Get-TTProblemas) {
+                @($p.Passos | Where-Object { $_.Id -cnotin $ids -or -not $_.Porque }).Count | Should Be 0
+                $p.Passos.Count -ge 2 | Should Be $true
+                $p.Passos[-1].Id | Should Be 'T'
+            }
+        }
+        It 'sem bateria nem BIOS por WMI, esses passos saem do caminho' {
+            $script:TT_Maq.Portatil = $false; $script:TT_Maq.BiosWmi = $false
+            @(Get-TTProblemas | ForEach-Object { $_.Passos } | Where-Object { $_.Id -in '4', '7', 'B' }).Count | Should Be 0
+        }
+        It 'tampa, carga e suspensao so aparecem onde a opcao tem mesmo isso (B da Dell, notebook)' {
+            $conta = { "$(@(Get-TTProblemas | ForEach-Object { $_.Passos } | Where-Object { $_.Porque -match '^(Modo de carga|N.o ligar|Suspenso)' }).Count) $(@(Get-TTProblemas | Where-Object { $_.Nome -like 'Bateria*' }).Count)" }
+            & $conta | Should Be '4 1'
+            $script:TT_Maq.Marca = 'Lenovo'; & $conta | Should Be '2 1'
+            $script:TT_Maq.Marca = 'Dell'; $script:TT_Maq.Portatil = $false; & $conta | Should Be '0 0'
+        }
+    }
+    It 'perigo so confirma no segundo toque, depois de o botao encher; o passo so conta se algo aconteceu' {
+        $codigo = [Management.Automation.Language.Parser]::ParseInput($TT_JanelaCodigo.ToString(), [ref]$null, [ref]$null)
+        foreach ($n in 'Cedo', 'Confirmar', 'Sim', 'Armou', 'Desarmar', 'Proximo', 'Escreveu', 'Pior', 'Tratar') { . ([scriptblock]::Create($codigo.Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }.GetNewClosure(), $true).Extent.Text)) }
+        foreach ($n in 'Anima', 'Treme', 'Encher', 'Avisa', 'Pausa', 'Barra', 'Trilha', 'Mostra', 'Voltar', 'NomeOpcao') { Set-Item "function:$n" { } }
+        function Responder($R) { $script:deu += $R }
+        $c = @{ Principal = @{}; Estado = @{}; Folha = @{} }; $Elo = @{ Txt = @{} }; $script:deu = ''
+        $st = @{ Desde = (Get-Date).AddSeconds(-5); Perigo = $true; Arma = ''; Espera = 'pergunta'; Sim = 'Apagar' }
+        Confirmar; Confirmar; Confirmar
+        $script:deu | Should Be ''
+        Armou; Desarmar; Confirmar
+        $script:deu | Should Be ''
+        Armou; Confirmar
+        $script:deu | Should Be 's'
+        $st.Desde = Get-Date; Confirmar   # duplo clique vindo da tela anterior
+        $script:deu | Should Be 's'
+        $st.Desde = (Get-Date).AddHours(1); Cedo | Should Be $false   # o relogio do Windows foi atrasado: os botoes seguem valendo
+
+        $st = @{ Cam = @{ Passos = 1, 2, 3 }; Res = 'ok', $null, 'ok'; Passo = 1; Linhas = 0; Cancelou = $false; Pior = 0; Fez = 0; Frase = ''; Citadas = @(); Ir = $false }
+        Proximo | Should Be 1   # os dados do chamado copiados no comeco nao encerram o caminho
+        Escreveu dim 'Cancelado. Nada foi apagado.'; Tratar @{ T = 'fim' }
+        $st.Res[1] | Should BeNullOrEmpty
+        $st.Fez = 1; Tratar @{ T = 'fim' }   # saiu pelo Voltar, mas ja tinha feito
+        $st.Res[1] | Should Be 'ok'
+        $st.Res[1] = $null; $st.Fim = $true; Proximo | Should Be -1
+        Pior aviso 'primeiro'; Pior aviso 'segundo'; Pior ok 'terceiro'; "$($st.Pior) $($st.Frase)" | Should Be '2 primeiro'
+    }
     Context 'uma opcao rodando na janela' {
         # A janela de mentira: guarda o que seria mostrado e ja traz as respostas
         function Janela([string[]]$Respostas = @(), [bool]$Fechou = $false) {
@@ -1637,6 +1714,28 @@ Describe 'Janela (opcao J)' {
             Read-TTSimNao 'Apagar?' | Should Be $false
             Janela @() $true
             Read-TTSimNao 'Apagar?' | Should Be $false
+        }
+        It 'a pergunta leva o nivel, o efeito e os nomes dos botoes; item perigoso sobe o nivel' {
+            function Ultima { $m = $null; $u = $null; while ($script:TT_Janela.Fila.TryDequeue([ref]$m)) { if ($m.T -eq 'pergunta') { $u = $m } }; $u }
+            Janela '0', '0', '0', '0', '0', '0'
+            [void](Read-TTSimNao 'Tornar administrador? Nao = usuario comum' perigo 'Nao tem volta.' -Sim Administrador -Nao 'Usuario comum'); $m = Ultima
+            "$($m.Nivel)|$($m.Sim)|$($m.Texto)" | Should Be 'perigo|Administrador|Tornar administrador?'
+            $m.Nao | Should Be "Usu$([char]0xE1)rio comum"; $m.Efeito | Should Be "N$([char]0xE3)o tem volta."
+            [void](Read-TTSimNao 'Abrir?'); $m = Ultima; "$($m.Nivel)|$($m.Sim)" | Should Be 'leve|Sim'
+            $a = [pscustomobject]@{ Nome = 'a'; Acao = { }; Ativo = $null }; $b = [pscustomobject]@{ Nome = 'b'; Acao = { }; Ativo = $null; Perigo = 'Corta o acesso.' }
+            [void](Invoke-TTItens @($a) 'x' -Efeito 'tem volta'); (Ultima).Nivel | Should Be 'cuidado'
+            [void](Invoke-TTItens @($a, $b) 'x' -Efeito 'tem volta'); $m = Ultima; "$($m.Nivel) $($m.Efeito)" | Should Be 'perigo Corta o acesso. tem volta'
+            Mock Get-TTAlvosLixo { [pscustomobject]@{ Id = 'a'; Nome = 'Cache'; Caminhos = @(); Padrao = $true; Aviso = '' }; [pscustomobject]@{ Id = 'b'; Nome = 'Lixeira'; Caminhos = @(); Padrao = $false; Aviso = '' } }
+            Mock Get-TTTamanhoCaminhos { 5MB }; Mock Clear-TTAlvo { }
+            Janela '1', '0'; Invoke-TTLimpeza; (Ultima).Nivel | Should Be 'cuidado'
+            Janela '1,2', '0'; Invoke-TTLimpeza; $m = Ultima; $m.Nivel | Should Be 'perigo'; $m.Efeito | Should Match 'Lixeira'
+        }
+        It 'desistir dentro de um item nao e falha, e os outros itens seguem' {
+            Mock Add-TTLog { }
+            Janela 's'
+            [void](Invoke-TTItens @([pscustomobject]@{ Nome = 'a'; Ativo = $null; Acao = { throw 'cancelado pelo tecnico' } }, [pscustomobject]@{ Nome = 'b'; Ativo = $null; Acao = { } }) 'x')
+            $m = $null; $l = @(while ($script:TT_Janela.Fila.TryDequeue([ref]$m)) { if ($m.T -eq 'linha' -and $m.Tipo -ne 'titulo') { "$($m.Tipo) $($m.Texto -replace '\..*')" } })
+            $l -join '|' | Should Be 'dim Cancelado|ok Feito'
         }
         It 'pergunta sem tela na janela da erro em vez de travar' {
             Janela
@@ -1718,6 +1817,10 @@ Describe 'Janela (opcao J)' {
             Janela 's'; Invoke-TTPrograma $ps $cmd { param($t) $script:lidas += $t } | Should Be 7
             Janela '0'; [void](Invoke-TTPrograma $ps $cmd { param($t) $script:lidas += $t })
             ($script:lidas | Where-Object { $_ }) -join '|' | Should Be 'um|leu True|um|leu False'
+            foreach ($p in 'limpar=cuidado', 'continuar=perigo') {   # limpar registros orfaos nao e tirar o Office
+                Janela '0'; [void](Invoke-TTPrograma $ps "-NoProfile -Command `"Write-Host '##?##Digite SIM para $($p -replace '=.*')'; [void][Console]::In.ReadLine()`"" { })
+                $m = $null; [void]$script:TT_Janela.Fila.TryDequeue([ref]$m); $m.Nivel | Should Be ($p -replace '.*=')
+            }
         }
         It 'nenhuma opcao faz pergunta no terminal quando esta na janela' {
             $a = [Management.Automation.Language.Parser]::ParseFile($arquivo, [ref]$null, [ref]$null)

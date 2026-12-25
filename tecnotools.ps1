@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.14.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.15.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -186,8 +186,15 @@ function Read-TT([string]$Pergunta) {
   Write-TTSeg '> ' destaque -SemQuebra
   Read-TTLinha
 }
-function Read-TTSimNao([string]$Pergunta) {
-  if ($script:TT_Janela) { return ((Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento $Pergunta }) -eq 's') }
+# Nivel: leve (so le, abre ou mede), cuidado (muda, mas tem volta) ou perigo (nao tem volta, ou pode cortar o acesso de alguem).
+# Efeito: o que acontece com o Sim, numa frase. Na janela, 'perigo' pede dois toques, e os botoes levam os nomes de Sim e Nao.
+# "Nao" nunca vira "Cancelar": em varias perguntas o trabalho continua por outro caminho.
+function Read-TTSimNao([string]$Pergunta, [string]$Nivel = 'leve', [string]$Efeito, [string]$Sim = 'Sim', [string]$Nao = 'Nao') {
+  if ($script:TT_Janela) {
+    return ((Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento ($Pergunta -replace ' Nao = .*'); Nivel = $Nivel; Efeito = ConvertTo-TTAcento $Efeito
+      Sim = ConvertTo-TTAcento $Sim; Nao = ConvertTo-TTAcento $Nao }) -eq 's')
+  }
+  if ($Efeito) { Write-TTSeg "  $Efeito" $(if ($Nivel -eq 'perigo') { 'erro' } else { 'dim' }) }
   Write-TTSeg "  $Pergunta " aviso -SemQuebra
   Write-TTSeg '(s/n) > ' destaque -SemQuebra
   return ((Read-TTLinha) -match '^(s|sim|y|yes)$')
@@ -297,13 +304,13 @@ $TT_Termico = @{ Dell = @('ThermalManagement', 'Optimized'); Lenovo = @('Adaptiv
 # Senha da BIOS: pedida uma vez e mantida so na memoria desta sessao (SecureString).
 function Read-TTSenhaBios {
   if ($script:TT_SenhaBios) { return $true }
-  Write-TT 'BIOS: recusado. A BIOS deste equipamento tem senha de administrador.' aviso
+  Write-TT 'BIOS: recusado. A BIOS deste equipamento tem senha de administrador.' dim
   if ($script:TT_Janela) { $s = Read-TTCampo 'Senha da BIOS' -Senha }
   else {
     Write-TTSeg '  Senha da BIOS (Enter para pular) ' ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra
     $s = Read-TTLinha -Senha
   }
-  if (-not $s -or $s.Length -eq 0) { return $false }
+  if (-not $s -or $s.Length -eq 0) { Write-TT 'BIOS nao alterada: faltou a senha.' aviso; return $false }
   $script:TT_SenhaBios = $s; $true
 }
 function ConvertFrom-TTSenhaBios {
@@ -470,7 +477,7 @@ function New-TTPontoRestauracao {
     $depois = Get-TTUltimoPonto
     if ($depois -gt $antes) { Write-TT 'Ponto de restauracao criado.' ok }
     elseif (-not $depois) { Write-TT 'Nao foi possivel confirmar se o ponto de restauracao foi criado. Seguindo.' aviso }
-    else { Write-TT 'Ponto de restauracao nao criado: o Windows so faz um a cada 24 h e ja existe um recente. Seguindo.' aviso }
+    else { Write-TT 'Ponto de restauracao nao criado: o Windows so faz um a cada 24 h e ja existe um recente. Seguindo.' dim }
   } catch { Write-TT "Ponto de restauracao nao criado ($($_.Exception.Message.Trim())). Seguindo." aviso }
 }
 
@@ -525,7 +532,7 @@ function Show-TTEstado {
     else { Write-TTValor 'Ao fechar a tampa' 'padrao do Windows (Suspender)' }
   }
   $hib = Get-TTHiberfil
-  if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) aviso }
+  if ($hib) { Write-TTValor 'Hibernacao' ("ligada (hiberfil.sys ocupa {0:N1} GB)" -f ($hib.Length/1GB)) }
   else { Write-TTValor 'Hibernacao' 'desligada' ok }
 }
 
@@ -836,7 +843,7 @@ function ConvertTo-TTHtml($Secoes) {
 }
 
 function Invoke-TTDiagnostico {
-  $winsat = Read-TTSimNao 'Medir tambem a velocidade do disco com o WinSAT (alguns segundos)?'
+  $winsat = Read-TTSimNao -Sim Medir -Nao Pular 'Medir tambem a velocidade do disco com o WinSAT (alguns segundos)?'
   $secoes = Get-TTDiagnostico -ComWinSat:$winsat
   Show-TTSecoes $secoes
   if (-not $script:TT_PastaSegura) { Write-TT "Relatorio HTML nao gravado: a pasta $TT_Dir nao pode ser protegida." aviso; return }
@@ -846,7 +853,7 @@ function Invoke-TTDiagnostico {
   [IO.File]::WriteAllText($arq, (ConvertTo-TTHtml $secoes), (New-Object Text.UTF8Encoding $false))
   Write-TTSeg ''
   Write-TT "Relatorio HTML: $arq" ok
-  if (Read-TTSimNao 'Abrir o relatorio agora?') { Start-Process $arq }
+  if (Read-TTSimNao -Sim Abrir -Nao 'Agora nao' 'Abrir o relatorio agora?') { Start-Process $arq }
 }
 
 # ---------- tela azul (BSOD) ----------
@@ -1038,7 +1045,7 @@ function Get-TTTelasAzuis([switch]$Perguntar) {
     $exe = Get-TTBlueScreenView
     if (-not $exe -and $Perguntar) {
       Write-TT "Ha $($arqs.Count) arquivo(s) de despejo. O BlueScreenView (NirSoft, gratuito) le esses arquivos e aponta o driver provavel." texto
-      if (Read-TTSimNao 'Baixar o BlueScreenView? Ele nao e instalado.') { $exe = Get-TTBlueScreenView -Baixar }
+      if (Read-TTSimNao -Sim Baixar -Nao Pular 'Baixar o BlueScreenView? Ele nao e instalado.') { $exe = Get-TTBlueScreenView -Baixar }
     }
     if ($exe) { Write-TT 'Lendo os despejos com o BlueScreenView...' dim; $dumps = @(Read-TTBlueScreenView $exe $pasta) }
   }
@@ -1074,9 +1081,9 @@ function Invoke-TTTelaAzul {
   if ($telas.Count -gt 10) { Write-TTSeg ''; Write-TT "Mais $($telas.Count - 10) tela(s) azul(is) antes dessas." dim }
   Write-TTSeg ''
   $rep = Get-TTDriverRepetido $telas
-  if ($rep) { Write-TT ("O driver {0} aparece em {1} das {2} telas azuis: comece por ele." -f $rep.Name, $rep.Count, $telas.Count) aviso }
+  if ($rep) { Write-TT ("O driver {0} aparece em {1} das {2} telas azuis: comece por ele." -f $rep.Name, $rep.Count, $telas.Count) erro }
   $codRep = @($telas | Group-Object Codigo | Where-Object Count -ge 2 | Sort-Object Count -Descending | Select-Object -First 1)
-  if ($codRep -and -not $rep) { Write-TT ("O erro {0} se repetiu {1} vezes." -f (Format-TTCodigoBsod ([int64]$codRep[0].Name)), $codRep[0].Count) aviso }
+  if ($codRep -and -not $rep) { Write-TT ("O erro {0} se repetiu {1} vezes." -f (Format-TTCodigoBsod ([int64]$codRep[0].Name)), $codRep[0].Count) erro }
   if ($telas -and $r.Arquivos -eq 0) { Write-TT 'Os arquivos de despejo foram apagados (limpeza de disco?): da para ver o codigo, mas nao o driver.' dim }
   elseif ($r.Arquivos -and -not $r.LeuDespejos) { Write-TT 'Sem o BlueScreenView o driver provavel nao aparece; o codigo e a orientacao valem.' dim }
   if ($r.Desligamentos) {
@@ -1085,8 +1092,8 @@ function Invoke-TTTelaAzul {
   if ($telas) { Write-TT "Todos os codigos (Microsoft): $TT_BsodRef" dim }
   $cc = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'
   if ((Get-ItemProperty -LiteralPath $cc -ErrorAction SilentlyContinue).CrashDumpEnabled -eq 0) {
-    Write-TT 'O Windows nao esta gravando despejos: a proxima tela azul nao vai deixar arquivo para analisar.' aviso
-    if (Read-TTSimNao 'Ligar o despejo pequeno (minidump, poucos MB por tela azul)?') {
+    Write-TT 'O Windows nao esta gravando despejos: a proxima tela azul nao vai deixar arquivo para analisar.'
+    if (Read-TTSimNao -Sim Ligar 'Ligar o despejo pequeno (minidump, poucos MB por tela azul)?' leve 'O Windows passa a guardar um arquivo pequeno a cada tela azul.') {
       Set-ItemProperty -LiteralPath $cc -Name CrashDumpEnabled -Value 3 -Type DWord
       Write-TT 'Minidump ligado. Vale a partir da proxima tela azul.' ok
       Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Tela azul: minidump ligado (CrashDumpEnabled 0 -> 3)" -f (Get-Date))
@@ -1117,11 +1124,11 @@ function Invoke-TTEstresse {
   $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue
   if ($bat -and -not (Test-TTNaTomada)) {
     Write-TT 'Na bateria o resultado fica limitado pelo plano de energia. Ligue na tomada para um teste real.' aviso
-    if (-not (Read-TTSimNao 'Continuar mesmo assim?')) { return }
+    if (-not (Read-TTSimNao -Sim Continuar 'Continuar mesmo assim?')) { Write-TT 'Cancelado. O teste nao rodou.' dim; return }
   }
   Write-TT "Todos os nucleos em 100% por $min min. O equipamento vai esquentar e a ventoinha vai acelerar." aviso
   if (-not $script:TT_Janela) { Write-TT 'Para interromper: Ctrl+C (a carga para sozinha no fim do tempo).' dim }
-  if (-not (Read-TTSimNao 'Iniciar?')) { return }
+  if (-not (Read-TTSimNao -Sim Iniciar 'Iniciar o teste?' cuidado 'O computador esquenta e fica lento ate o fim. Salve os arquivos abertos; da para parar a qualquer momento.')) { Write-TT 'Cancelado. O teste nao rodou.' dim; return }
 
   $seg = [int]$min * 60
   $n = [Environment]::ProcessorCount
@@ -1192,7 +1199,7 @@ function Invoke-TTEstresse {
 # "2" (pensando em GHz) viraria 2 MHz e deixaria o notebook se arrastando na bateria: pergunta de novo.
 function Read-TTLimiteBateria {
   if ($script:TT_Janela) {
-    $r = Read-TTUma 'Velocidade maxima do processador na bateria' @(
+    $r = Read-TTUma 'Velocidade maxima do processador na bateria (aplica ao escolher)' @(
       @{ Id = 1; Nome = '2000 MHz'; Detalhe = 'equilibrio entre duracao da bateria e velocidade (recomendado)' }
       @{ Id = 2; Nome = '1500 MHz'; Detalhe = 'a bateria dura mais, o computador fica mais lento' }
       @{ Id = 3; Nome = '3000 MHz'; Detalhe = 'mais rapido, gasta mais' }
@@ -1237,11 +1244,17 @@ function Set-TTPerfilDesempenho {
   $true
 }
 
+# O powercfg recusa sem dar erro (maquina virtual, firmware, politica): quem diz se funcionou e o arquivo.
+function Switch-TTHibernacao([bool]$Ligar) {
+  $como = if ($Ligar) { 'ligada' } else { 'desligada' }
+  powercfg /h $(if ($Ligar) { 'on' } else { 'off' }) | Out-Null
+  if ([bool](Get-TTHiberfil) -eq $Ligar) { Write-TT "Hibernacao $como." ok } else { Write-TT "A hibernacao nao foi $($como): o Windows recusou (maquina virtual, firmware ou politica)." erro }
+}
 function Set-TTHibernacao {
   if (Get-TTHiberfil) {
-    if (Read-TTSimNao 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?') { powercfg /h off; Write-TT 'Hibernacao desligada.' ok }
+    if (Read-TTSimNao -Sim Desligar 'Desligar a hibernacao (apaga hiberfil.sys e a Inicializacao Rapida)?' cuidado 'Libera espaco no disco. Para religar, use esta mesma opcao.') { Switch-TTHibernacao $false }
   } else {
-    if (Read-TTSimNao 'Hibernacao esta desligada. Religar?') { powercfg /h on; Write-TT 'Hibernacao ligada.' ok }
+    if (Read-TTSimNao -Sim Religar 'Hibernacao esta desligada. Religar?' leve 'Volta a ocupar alguns GB no disco. Para desligar, use esta mesma opcao.') { Switch-TTHibernacao $true }
   }
 }
 
@@ -1249,7 +1262,7 @@ function Set-TTAcaoTampa {
   if ($script:TT_Janela) {
     $ops = @(@{ Id = 1; Nome = 'Nada' }, @{ Id = 2; Nome = 'Suspender' }, @{ Id = 3; Nome = 'Hibernar' }, @{ Id = 4; Nome = 'Desligar' })
     $ac = [int](Read-TTUma 'Ao fechar a tampa NA TOMADA' $ops) - 1; if ($ac -lt 0) { return }
-    $dc = [int](Read-TTUma 'Ao fechar a tampa NA BATERIA' $ops) - 1; if ($dc -lt 0) { return }
+    $dc = [int](Read-TTUma 'Ao fechar a tampa NA BATERIA (aplica ao escolher)' $ops) - 1; if ($dc -lt 0) { return }
   } else {
     Write-TT '0 = Nada   1 = Suspender   2 = Hibernar   3 = Desligar' dim
     $ac = Read-TT 'Ao fechar a tampa NA TOMADA'
@@ -1372,7 +1385,10 @@ function Invoke-TTLimpeza {
     $abertos = @(Get-Process msedge, chrome -ErrorAction SilentlyContinue)
     if ($abertos) { Write-TT 'Edge ou Chrome aberto: feche para limpar o cache inteiro (o que estiver em uso fica).' aviso }
   }
-  if (-not (Read-TTSimNao ("Apagar {0} item(ns), cerca de {1}?" -f ($sel.Count + [int]$dism), (Format-TTBytes $total)))) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
+  $semVolta = @($sel | Where-Object { -not $_.Padrao })
+  $efeito = @(if ($semVolta) { "Nao tem volta: $(@($semVolta | ForEach-Object { "$($_.Nome)$(if ($_.Aviso) { " ($($_.Aviso))" })" }) -join '; ')." } elseif ($sel) { 'So temporarios e caches: o Windows recria o que precisar. Documentos e senhas ficam.' }
+    if ($dism) { 'Os componentes antigos do Windows nao voltam: depois disso pode nao dar para desinstalar uma atualizacao.' }) -join ' '
+  if (-not (Read-TTSimNao -Sim Apagar ("Apagar {0} item(ns){1}?" -f ($sel.Count + [int]$dism), $(if ($sel) { ", cerca de $(Format-TTBytes $total)" })) $(if ($semVolta) { 'perigo' } else { 'cuidado' }) $efeito)) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
 
   $soma = [int64]0
   Write-TT 'Limpando' titulo
@@ -1650,16 +1666,20 @@ function Invoke-TTAppsFabrica {
   Write-TT 'Vai remover' titulo
   foreach ($a in $sel) { Write-TTValor $a.Tipo $a.Nome $(if ($a.Categoria -eq 'atualizador') { 'aviso' } else { 'texto' }); Show-TTComandoRemocao $a }
   if ($sel | Where-Object Categoria -eq 'atualizador') { Write-TT 'Atualizador selecionado: depois, drivers e BIOS terao de ser atualizados por outro meio.' aviso }
-  if (-not (Read-TTSimNao ("Remover {0} app(s)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
+  $efeito = @('Sai para todos os usuarios, e so volta instalando de novo.'; if ($sel | Where-Object Nome -eq 'Microsoft Edge') { 'O Edge fecha na hora: salve antes o que estiver aberto nele.' }
+    if ($sel | Where-Object Usuario) { 'Ha app instalado so para o usuario: confira acima o comando que vai rodar.' })
+  if (-not (Read-TTSimNao -Sim Remover ("Remover {0} app(s)?" -f $sel.Count) $(if ($efeito.Count -gt 1 -or ($sel | Where-Object Tipo -eq 'Programa')) { 'perigo' } else { 'cuidado' }) ($efeito -join ' '))) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
 
   New-TTPontoRestauracao
   Write-TT 'Removendo' titulo
+  $ficou = @()
   foreach ($a in $sel) {
     Write-TTSeg ("     {0,-44}" -f $a.Nome) dim -SemQuebra
-    $ok = Remove-TTApp $a
+    $ok = Remove-TTApp $a; if (-not $ok) { $ficou += $a.Nome }
     Write-TTSeg $(if ($ok) { 'removido' } else { 'continua instalado' }) $(if ($ok) { 'ok' } else { 'aviso' })
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Apps: {1} ({2}) -> {3}" -f (Get-Date), $a.Nome, $a.Tipo, $(if ($ok) { 'removido' } else { 'falhou' }))
   }
+  if ($ficou) { Write-TT "Continua instalado: $($ficou -join ', ')." erro }
   if ($script:TT_PrecisaReiniciar) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }
 }
 
@@ -1697,14 +1717,16 @@ function Invoke-TTDesinstalar {
 
   Write-TT 'Vai desinstalar' titulo
   foreach ($a in $sel) { Write-TTValor $a.Tipo $a.Nome; Show-TTComandoRemocao $a }
-  if (-not (Read-TTSimNao ("Desinstalar {0} aplicativo(s)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
+  if (-not (Read-TTSimNao -Sim Desinstalar ("Desinstalar {0} aplicativo(s)?" -f $sel.Count) perigo 'O programa e as configuracoes dele saem, e ele so volta instalando de novo. Se for o acesso remoto em uso, a conexao cai.')) { Write-TT 'Cancelado. Nada foi removido.' dim; return }
   New-TTPontoRestauracao
+  $ficou = @()
   foreach ($a in $sel) {
     Write-TTSeg ("     {0,-50}" -f $a.Nome) dim -SemQuebra
-    $ok = Remove-TTApp $a
+    $ok = Remove-TTApp $a; if (-not $ok) { $ficou += $a.Nome }
     Write-TTSeg $(if ($ok) { 'removido' } else { 'continua instalado' }) $(if ($ok) { 'ok' } else { 'aviso' })
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Desinstalar: {1} ({2}) -> {3}" -f (Get-Date), $a.Nome, $a.Tipo, $(if ($ok) { 'removido' } else { 'falhou' }))
   }
+  if ($ficou) { Write-TT "Continua instalado: $($ficou -join ', ')." erro }
 }
 
 # ---------- remover Office (script a parte: scripts/remover-office/remover-office.ps1) ----------
@@ -1876,7 +1898,7 @@ function Start-TTFerramenta([hashtable]$F, [string]$Exe) {
 
 function Remove-TTFerramentas {
   $pasta = "$TT_Dir\ferramentas"
-  if (-not (Read-TTSimNao 'Apagar todas as ferramentas baixadas?')) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
+  if (-not (Read-TTSimNao -Sim Apagar 'Apagar todas as ferramentas baixadas?' cuidado 'Vai junto o que foi salvo na pasta delas. As ferramentas podem ser baixadas de novo.')) { Write-TT 'Cancelado. Nada foi apagado.' dim; return }
   Remove-Item -LiteralPath $pasta -Recurse -Force -ErrorAction SilentlyContinue
   $ok = -not (Test-Path -LiteralPath $pasta)
   if ($ok) { Write-TT 'Ferramentas baixadas apagadas.' ok } else { Write-TT 'Sobrou alguma que continua aberta: feche e apague de novo.' aviso }
@@ -2026,7 +2048,7 @@ function Invoke-TTRemoverOffice {
     if ($op -eq '0') { return }
     if ($op -eq '2') {
       $sai = (Read-TTMarcados @(@{ Id = 1; Nome = 'Office'; Marcado = $true }, @{ Id = 2; Nome = 'Teams' }, @{ Id = 3; Nome = 'OneDrive'; Detalhe = 'so o aplicativo; os arquivos nunca sao apagados' }) 'Ver o plano' @(
-        'O que ficar desmarcado continua instalado. O que for marcado sai de todos os usuarios. Nada sai antes de voce responder Sim no plano.'
+        'O que ficar desmarcado continua instalado. O que for marcado sai de todos os usuarios. Nada sai antes de voce clicar em Continuar no plano.'
         'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao.')) -split ','
       if ($sai -contains '0') { return }
     }
@@ -2034,7 +2056,7 @@ function Invoke-TTRemoverOffice {
     Write-TT 'Abre o menu proprio: [1] Verificar (nao muda nada), [2] Remover (Office, Teams e/ou OneDrive), [3] So registros orfaos.' dim
     Write-TT 'Use quando o Office some de Aplicativos mas o instalador diz que ja existe, ou para trocar pelo Microsoft 365.' dim
     Write-TT 'Beta: testado com Microsoft 365, LTSC 2021/2024, 2019 e 2016 varejo; MSI e Store ainda nao. Comece sempre pelo [1] Verificar.' aviso
-    if (-not (Read-TTSimNao 'Abrir o removedor de Office?')) { return }
+    if (-not (Read-TTSimNao -Sim Abrir 'Abrir o removedor de Office?')) { return }
   }
   $base = if ($script:TT_PastaSegura) { Join-Path $TT_Dir 'office' } else { 'C:\Temp' }
   if ($op -eq '4') {
@@ -2057,7 +2079,7 @@ function Invoke-TTRemoverOffice {
       if ($Txt -match '^=+ (.+?) =+$') { Write-TT $Matches[1] titulo }
       elseif ($Txt -match '^Reinicie antes de instalar') { $script:TT_PrecisaReiniciar = $true; Write-TT ($Txt.Trim() -replace ' \(opcao 5 do menu\)') aviso }
       elseif ($Txt -match '^Nao precisa reiniciar') { Write-TT $Txt.Trim() ok }
-      else { Write-TTSeg $Txt.TrimEnd() $(if ($Txt -match '\[P\d+\]|ATENCAO|ERRO|[Ff]alh') { 'aviso' } else { 'texto' }) }
+      else { Write-TTSeg $Txt.TrimEnd() $(if ($Txt -match '\[FALHA\]|parou no meio') { 'erro' } elseif ($Txt -match '\[P\d+\]|ATENCAO|ERRO|(?<!sem )falh') { 'aviso' } else { 'texto' }) }
     })
   } else {
     Reset-TTTela
@@ -2239,7 +2261,7 @@ function Invoke-TTPrivacidade {
       else { Write-TT "Opcao '$p' invalida. Nada foi alterado." aviso; return }
     }
   }
-  if (-not (Read-TTSimNao ("Aplicar {0} item(ns)?" -f $sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
+  if (-not (Read-TTSimNao -Sim Aplicar ("Aplicar {0} item(ns)?" -f $sel.Count) cuidado 'Muda politicas do Windows e do Edge. A opcao R desfaz, menos o app Copilot, que volta pela Microsoft Store.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   New-TTPontoRestauracao
   foreach ($it in $sel) {
     Set-TTItemPrivacidade $it
@@ -2247,7 +2269,7 @@ function Invoke-TTPrivacidade {
     Write-TT ("{0}: {1}" -f $it.Nome, $(if ($ok) { 'aplicado' } else { 'aplicado em parte (confira a politica da empresa/Intune)' })) $(if ($ok) { 'ok' } else { 'aviso' })
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Privacidade: {1} -> {2}" -f (Get-Date), $it.Nome, $(if ($ok) { 'aplicado' } else { 'parcial' }))
   }
-  Write-TT 'Algumas mudancas so aparecem depois de sair e entrar no Windows (ou reiniciar).' aviso
+  Write-TT 'Algumas mudancas so aparecem depois de sair e entrar no Windows (ou reiniciar).' dim
 }
 
 # ---------- melhorias do Windows (tweaks, opcao M) ----------
@@ -2323,7 +2345,7 @@ function Invoke-TTMelhorias {
     'Copilot, propaganda e telemetria ficam na opcao C; programas que abrem com o Windows, na opcao P.')
   if ((Get-TTRaizUsuario) -ne 'HKCU:') { $notas += "Os ajustes de usuario vao para quem esta logado na tela, nao para $env:USERNAME." }
   $sel = @(Read-TTEscolha @(Get-TTItensMelhorias) $notas)
-  if (Invoke-TTItens $sel 'Melhorias' 'aplicar', 'desfazer' -Ponto) { Write-TT 'Para valer tudo: sair e entrar no Windows, ou reiniciar.' aviso }
+  if (Invoke-TTItens $sel 'Melhorias' 'aplicar', 'desfazer' -Ponto -Efeito 'Tudo tem volta: escolha o item de novo, ou use a opcao R.') { Write-TT 'Para valer tudo: sair e entrar no Windows, ou reiniciar.' dim }
 }
 
 # Parte da opcao R
@@ -2331,7 +2353,7 @@ function Undo-TTMelhorias {
   $sel = @(Get-TTItensMelhorias | Where-Object { Test-TTItemDesfazer $_ })
   if (-not $sel) { return }
   Write-TT "Melhorias do Windows aplicadas: $($sel.Nome -join ', ')." dim
-  if (-not (Read-TTSimNao "Desfazer tambem as melhorias do Windows ($($sel.Count))?")) { return }
+  if (-not (Read-TTSimNao -Sim Desfazer -Nao 'Pular esta parte' "Desfazer tambem as melhorias do Windows ($($sel.Count))?" cuidado 'Voltam ao padrao do Windows. Para aplicar de novo, use a opcao M.')) { return }
   foreach ($i in $sel) { try { Set-TTItemPrivacidade $i -Desfazer } catch { Write-TT "$($i.Nome): $($_.Exception.Message)" erro } }
   Write-TT 'Melhorias desfeitas. Para valer tudo: sair e entrar no Windows, ou reiniciar.' ok
 }
@@ -2347,13 +2369,13 @@ function Invoke-TTRecomendado {
   $lista = 'perfil de desempenho, desligar hibernacao'
   if ($dell) { $lista += ', BIOS: nao ligar ao abrir a tampa, carga da bateria Adaptive' }
   Write-TT "Vai aplicar: $lista." dim
-  if (-not (Read-TTSimNao 'Aplicar?')) { return }
+  if (-not (Read-TTSimNao -Sim Aplicar 'Aplicar o recomendado?' cuidado 'A opcao R volta aos padroes. O que muda na BIOS vale depois de reiniciar.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   if (-not @(Set-TTPerfilDesempenho)[-1]) { return }
   if ($dell) {
     [void](Set-TTBios 'PowerOnLidOpen' 'Disabled')
     if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
   }
-  powercfg /h off; Write-TT 'Hibernacao desligada.' ok
+  Switch-TTHibernacao $false
   Show-TTEstado
 }
 
@@ -2363,7 +2385,7 @@ function Restore-TTPadroes {
   if ($dell) { Write-TT 'BIOS Dell: perfil termico Optimized, ligar ao abrir a tampa Enabled, carga da bateria Adaptive.' aviso }
   $lenovo = $script:TT_Maq.Marca -eq 'Lenovo' -and $script:TT_Maq.BiosWmi -and $null -ne (Get-TTBiosValor $TT_Termico.Lenovo[0])
   if ($lenovo) { Write-TT 'BIOS Lenovo: perfil termico na tomada Balanced.' aviso }
-  if (-not (Read-TTSimNao 'Confirmar?')) { return }
+  if (-not (Read-TTSimNao -Sim Restaurar 'Restaurar os padroes?' perigo 'Volta ao padrao de fabrica, nao ao que estava antes. Planos de energia personalizados se perdem.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   if ($dell) {
     [void](Set-TTBios 'ThermalManagement' 'Optimized'); [void](Set-TTBios 'PowerOnLidOpen' 'Enabled')
     if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
@@ -2373,10 +2395,10 @@ function Restore-TTPadroes {
   [void][TT.Power]::PowerSetUserConfiguredACPowerMode([ref]$z)
   [void][TT.Power]::PowerSetUserConfiguredDCPowerMode([ref]$z)
   powercfg /restoredefaultschemes
-  powercfg /h on
+  Switch-TTHibernacao $true
   # Privacidade e IA: pergunta separada, porque quem restaura energia nem sempre quer a propaganda de volta
   $priv = @(Get-TTItensPrivacidade | Where-Object { Test-TTItemDesfazer $_ })
-  if ($priv.Count -and (Read-TTSimNao ("Desfazer tambem Privacidade e IA ({0})?" -f (($priv.Nome) -join ', ')))) {
+  if ($priv.Count -and (Read-TTSimNao -Sim Desfazer -Nao 'Pular esta parte' ("Desfazer tambem Privacidade e IA ({0})?" -f (($priv.Nome) -join ', ')) cuidado 'Copilot, propaganda e telemetria voltam ao padrao do Windows. Para aplicar de novo, use a opcao C.')) {
     foreach ($it in $priv) { Set-TTItemPrivacidade $it -Desfazer }
     Write-TT 'Privacidade e IA de volta ao padrao do Windows (o app Copilot volta so pela Microsoft Store).' ok
   }
@@ -2438,11 +2460,13 @@ function Edit-TTLenovoOpcao {
   $c = $lista[[int]$n - 1]
   $v = Read-TTOpcaoBios $c.Nome @{} $c.Valor
   if (-not $v -or $v -eq $c.Valor) { Write-TT 'Nada alterado.' dim; return }
-  if (Test-TTBitLocker) {
+  $bl = Test-TTBitLocker
+  if ($bl) {
     Write-TT 'O BitLocker esta ligado: mudar boot, Secure Boot ou TPM pode fazer o Windows pedir a chave de recuperacao ao ligar.' aviso
     Write-TT "Tenha a chave em maos ou suspenda o BitLocker antes, por um reinicio: manage-bde -protectors -disable $env:SystemDrive -RebootCount 1" aviso
   }
-  if (Read-TTSimNao "Mudar $($c.Nome) de $($c.Valor) para $($v)?") { [void](Set-TTBios $c.Nome $v) }
+  $boot = $bl -or $c.Nome -match 'Boot|TPM|Security ?Chip|SATA|RAID|VMD|UEFI|CSM'   # os nomes variam por modelo
+  if (Read-TTSimNao -Sim Mudar "Mudar $($c.Nome) de $($c.Valor) para $($v)?" $(if ($boot) { 'perigo' } else { 'cuidado' }) $(if ($boot) { 'Ao reiniciar, o Windows pode pedir a chave do BitLocker ou nao abrir. Tenha a chave em maos.' } else { 'Vale depois de reiniciar. Para desfazer, volte aqui e escolha o valor anterior.' })) { [void](Set-TTBios $c.Nome $v) }
 }
 
 # Dell
@@ -2495,7 +2519,7 @@ function Show-TTMenuBios {
       '2' {
         if ($null -eq $tampa) { break }
         $novo = if ($tampa -eq 'Enabled') { 'Disabled' } else { 'Enabled' }
-        if (Read-TTSimNao "Mudar de $tampa para ${novo}?") { [void](Set-TTBios 'PowerOnLidOpen' $novo) }   # ${}: "$novo?" seria a variavel "novo?"
+        if (Read-TTSimNao -Sim Mudar "Mudar de $tampa para ${novo}?" cuidado 'Vale depois de reiniciar. Para desfazer, volte aqui.') { [void](Set-TTBios 'PowerOnLidOpen' $novo) }   # ${}: "$novo?" seria a variavel "novo?"
         Wait-TT
       }
       '3' { Set-TTCargaBateria; Wait-TT }
@@ -2513,7 +2537,7 @@ function Show-TTMenuBios {
 
 # ---------- chamados do dia a dia (impressao, SMB, rede, reparo, hora, dados) ----------
 # Item: Nome, Detalhe, Grupo (titulo acima dele, quando muda), Padrao (entra com Enter), Risco (amarelo), Estado (texto),
-# Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }
+# Ativo ($true/$false = alterna; $null = so executa), Acao { param($a) }, Perigo (frase: o que se perde; pede para segurar o botao)
 # Exclui = 'grupo' (so um deste grupo por vez) ou '*' (so sozinho). Na janela, marcar um desmarca na hora os que nao combinam.
 # NaoCom = nomes de outros itens que nao combinam com este (basta um dos dois dizer).
 function Test-TTConflito($A, $B) { $A.Exclui -eq '*' -or $B.Exclui -eq '*' -or ($A.Exclui -eq 'grupo' -and $A.Grupo -eq $B.Grupo) -or $B.Nome -in $A.NaoCom -or $A.Nome -in $B.NaoCom }
@@ -2526,7 +2550,7 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
   if ($script:TT_Janela) {
     if ($Dica -like 'Em amarelo*' -and -not ($Itens | Where-Object { $_.Risco -or $_.Ativo })) { $Dica = '' }
     $n = 0
-    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco
+    $esc = Read-TTMarcados @($Itens | ForEach-Object { $n++; @{ Id = $n; Nome = $_.Nome; Detalhe = $_.Detalhe; Grupo = $_.Grupo; Estado = $_.Estado; Cor = $(if ($_.Ativo) { 'ok' }); Marcado = $_.Padrao; Risco = $_.Risco; Perigo = $_.Perigo
         Fora = @(for ($k = 0; $k -lt $Itens.Count; $k++) { if ($k -ne $n - 1 -and (Test-TTConflito $_ $Itens[$k])) { "$($k + 1)" } }) } }) $Botao $Dica
     if ($esc -eq '0') { return }
     $sel = @($esc -split ',' | ForEach-Object { $Itens[[int]$_ - 1] })
@@ -2561,11 +2585,12 @@ function Read-TTEscolha([array]$Itens, [string[]]$Dica = 'Em amarelo: so quando 
   $sel
 }
 # Mostra o que vai fazer, confirma e executa cada item (um erro num item nao impede os outros).
-function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar', 'desligar'), [switch]$Ponto) {
+function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar', 'desligar'), [switch]$Ponto, [string]$Efeito) {
   if (-not $Sel) { Write-TT 'Nada selecionado. Nada foi alterado.' dim; return $false }
   Write-TT 'Vai fazer' titulo
   foreach ($a in $Sel) { Write-TTValor $(if ($null -eq $a.Ativo) { 'executar' } else { $Verbos[[int]$a.Ativo] }) $a.Nome $(if ($a.Risco) { 'aviso' } else { 'texto' }) }
-  if (-not (Read-TTSimNao ("Confirmar {0} item(ns)?" -f $Sel.Count))) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  $pg = @($Sel | ForEach-Object Perigo | Where-Object { $_ } | Select-Object -Unique); if ($pg) { $Efeito = (@($pg) + $Efeito | Where-Object { $_ }) -join ' ' }
+  if (-not (Read-TTSimNao -Sim Executar ("Confirmar {0} item(ns)?" -f $Sel.Count) $(if ($pg) { 'perigo' } else { 'cuidado' }) $Efeito)) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   if ($Ponto) { New-TTPontoRestauracao }
   foreach ($a in $Sel) {
     Write-TT $a.Nome titulo
@@ -2574,7 +2599,9 @@ function Invoke-TTItens([array]$Sel, [string]$Area, [string[]]$Verbos = @('ligar
       else { & $a.Acao $a | Out-Host }   # Out-Host: sem ele a saida dos comandos sumiria no retorno desta funcao
       $r = 'feito'; Write-TT 'Feito.' ok
     }
-    catch { $r = "falhou: $($_.Exception.Message.Trim())"; Write-TT $r erro }
+    catch {
+      if ($_.Exception.Message -like 'cancelado*') { $r = 'cancelado'; Write-TT 'Cancelado. Este item nao foi alterado.' dim } else { $r = "falhou: $($_.Exception.Message.Trim())"; Write-TT $r erro }
+    }
     Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  {1}: {2} -> {3}" -f (Get-Date), $Area, $a.Nome, $r)
   }
   $true
@@ -2633,7 +2660,7 @@ function Start-TTSpooler {
   $s = & $le
   if ($s.State -eq 'Running') { Write-TT "O spooler ja estava ligado (processo $($s.ProcessId)). Nada mudou." ok; return }
   if ($s.StartMode -eq 'Disabled') {
-    if (-not (Read-TTSimNao 'O spooler foi desativado neste computador, talvez de proposito. Ativar e deixar ligando com o Windows?')) { throw 'cancelado pelo tecnico' }
+    if (-not (Read-TTSimNao -Sim Ativar 'O spooler foi desativado neste computador, talvez de proposito. Ativar e deixar ligando com o Windows?' cuidado 'A empresa pode ter desativado por seguranca: confirme antes.')) { throw 'cancelado pelo tecnico' }
     Set-Service Spooler -StartupType Automatic -ErrorAction Stop
   }
   Start-Service Spooler -ErrorAction Stop
@@ -2680,7 +2707,7 @@ function Invoke-TTPaginaTeste($Imp, [int]$Prazo = 45) {
     Start-Sleep -Milliseconds 500
   }
   Write-TT 'O Windows entregou a pagina: ela saiu da fila sem erro.' ok
-  if (-not (Read-TTSimNao "A pagina de teste saiu no papel em '$($Imp.Name)'?")) {
+  if (-not (Read-TTSimNao -Sim Saiu -Nao 'Nao saiu' "A pagina de teste saiu no papel em '$($Imp.Name)'?")) {
     throw 'a pagina nao saiu no papel. Confira papel, toner e o painel, e se a porta aponta para a impressora certa'
   }
   Write-TT 'Saiu no papel, confirmado por quem esta no atendimento.' ok
@@ -2725,12 +2752,12 @@ function Invoke-TTImpressao {
         $p = & $leImp -SoPapel
         if (Test-TTImpressoraVirtual $p) { throw "'$($p.Name)' so gera arquivo, sem papel: escolha uma impressora de verdade" }
         Invoke-TTPaginaTeste $p } }
-    [pscustomobject]@{ Nome = 'Remover impressora'; Detalhe = 'pergunta qual; tira tambem a porta se nenhuma outra usar'; Risco = $true; Grupo = 'Impressora'
+    [pscustomobject]@{ Nome = 'Remover impressora'; Detalhe = 'pergunta qual; tira tambem a porta se nenhuma outra usar'; Risco = $true; Grupo = 'Impressora'; Perigo = 'A impressora so volta sendo instalada de novo. Voce ainda escolhe qual e confirma.'
       Acao = { param($a)
         if (-not $imp) { $imp = @(& $leLista); & $mostra }
         if (-not $imp) { throw 'nenhuma impressora instalada neste computador' }
         $p = & $leImp
-        if (-not (Read-TTSimNao "Remover '$($p.Name)'?")) { throw 'cancelado pelo tecnico' }
+        if (-not (Read-TTSimNao -Sim Remover "Remover '$($p.Name)'?" perigo "Para voltar, e preciso instalar de novo. Anote a porta: $($p.PortName)")) { throw 'cancelado pelo tecnico' }
         Remove-Printer -Name $p.Name -ErrorAction Stop
         if (-not (Get-Printer -ErrorAction SilentlyContinue | Where-Object PortName -eq $p.PortName)) { Remove-PrinterPort -Name $p.PortName -ErrorAction SilentlyContinue } } }
     # 0x0000011b / 0x00000709: protecoes de RPC de impressao (2021+). Afrouxa seguranca: so quando o erro aparecer.
@@ -2739,7 +2766,7 @@ function Invoke-TTImpressao {
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcUseNamedPipeProtocol', 1),
       @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\RPC', 'RpcProtocols', 7)))
   )
-  if (-not (Invoke-TTItens $sel 'Impressao')) { return }
+  if (-not (Invoke-TTItens $sel 'Impressao' -Efeito $(if ($sel | Where-Object Nome -like 'Limpar fila*') { 'O que esta esperando na fila, de todas as impressoras, tera de ser impresso de novo.' }))) { return }
   if ($sel | Where-Object Reg) {
     try { Restart-TTSpooler } catch { Write-TT "A correcao so vale depois de reiniciar o spooler, e ele nao reiniciou: $($_.Exception.Message)" erro }
   }
@@ -2767,7 +2794,7 @@ function Get-TTFirewallPastas {
 }
 function Enable-TTFirewallPastas($F) {
   if (-not $F.Redes) { throw 'nenhuma rede ligada: conecte o cabo ou o Wi-Fi primeiro' }
-  $muda = @($F.Redes | Where-Object Perfil -eq 'Public' | Where-Object { Read-TTSimNao "Passar a rede '$($_.Nome)' de publica para particular? So se for a rede da empresa ou de casa" })
+  $muda = @($F.Redes | Where-Object Perfil -eq 'Public' | Where-Object { Read-TTSimNao -Sim 'Rede confiavel' -Nao 'Manter publica' "Passar a rede '$($_.Nome)' de publica para particular? So se for a rede da empresa ou de casa" cuidado 'Os outros aparelhos desta rede passam a enxergar o computador. Nunca em hotel, aeroporto ou Wi-Fi aberto.' })
   $abre = @($F.Redes | Where-Object { $_.Perfil -ne 'Public' }) + $muda
   if (-not $abre) { throw 'cancelado: em rede publica as pastas continuam fechadas' }
   if (@($abre | Where-Object { $_.Perfil -replace 'Public', 'Private' -notin $F.Ignora }).Count -eq 0) { throw 'a politica da empresa manda o firewall ignorar as regras deste PC: libere por ela (GPO ou Intune)' }
@@ -2872,7 +2899,7 @@ function Invoke-TTSmb {
   Write-TT 'Entre PCs com Windows atual, nao precisa de nada em amarelo: confira o compartilhamento, a permissao da pasta e o firewall.' dim
   $sel = Read-TTEscolha $itens 'Em amarelo: deixa a rede menos segura; marque so o que o chamado pede. Item ligado: marcar desliga.'
   if ($sel | Where-Object { $_.Risco -and -not $_.Ativo }) { Write-TT 'SMBv1 e as liberacoes em amarelo deixam a rede menos segura (SMBv1 foi a porta do WannaCry). Use so quando precisar.' aviso }
-  if (-not (Invoke-TTItens $sel 'SMB')) { return }
+  if (-not (Invoke-TTItens $sel 'SMB' -Efeito 'O item que continuar na lista volta marcando de novo. Desligar um item pode cortar o aparelho que dependia dele.')) { return }
   if ($mudou.Smb1) { Write-TT 'Reinicie o computador para a mudanca no SMBv1 valer.' aviso }
 }
 
@@ -2880,8 +2907,8 @@ function Invoke-TTSmb {
 # ninguem consegue responder e quem chamou desfaz. Retorna $true so se o tecnico apertar S a tempo.
 function Confirm-TTMudanca([int]$Segundos = 90) {
   if ($script:TT_Janela) {
-    Write-TT 'Clique em Sim se a internet e o acesso remoto continuam funcionando. Sem resposta, volta ao que era.' aviso
-    $ok = (Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento 'Manter a mudanca?'; Prazo = $Segundos }) -eq 's'
+    Write-TT 'Clique em Manter se a internet e o acesso remoto continuam funcionando. Sem resposta, volta ao que era.' aviso
+    $ok = (Read-TTResposta @{ T = 'pergunta'; Texto = ConvertTo-TTAcento 'Manter a mudanca?'; Prazo = $Segundos; Nivel = 'cuidado'; Efeito = ConvertTo-TTAcento 'Sem resposta, volta sozinho ao que era.'; Sim = 'Manter'; Nao = 'Desfazer agora' }) -eq 's'
   } else {
     Write-TT "Se o acesso remoto e a internet continuam funcionando, aperte S em ate $Segundos s. Sem resposta, volta ao que era." aviso
     $fim = (Get-Date).AddSeconds($Segundos); $ult = -1; $ok = $false
@@ -2922,11 +2949,11 @@ function Test-TTRede {
   foreach ($p in $passos) {
     $ok = try { [bool](& $p[1]) } catch { $false }
     # Muito roteador e firewall ignora ping: so e defeito se o passo seguinte tambem falhar
-    if (-not $ok -and $p[0] -eq $passos[0][0]) { $ping = $false; Write-TTValor $p[0] 'nao respondeu ao ping' aviso; continue }
+    if (-not $ok -and $p[0] -eq $passos[0][0]) { $ping = $false; Write-TTValor $p[0] 'nao respondeu ao ping'; continue }
     Write-TTValor $p[0] $(if ($ok) { 'ok' } else { 'falhou' }) $(if ($ok) { 'ok' } else { 'erro' })
     if (-not $ok) {
       $onde = if ($ping) { $p } else { $passos[0] }
-      Write-TT "Parou aqui: $($onde[2])." aviso; Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Rede: falhou em {1}" -f (Get-Date), $onde[0]); return
+      Write-TT "Parou aqui: $($onde[2])." erro; Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Rede: falhou em {1}" -f (Get-Date), $onde[0]); return
     }
   }
   Write-TT 'Rede e internet funcionando.' ok
@@ -2940,9 +2967,9 @@ function Invoke-TTRede {
   $sel = Read-TTEscolha @(
     [pscustomobject]@{ Nome = 'Limpar cache DNS'; Detalhe = 'site que nao abre ou abre o endereco antigo'; Padrao = $true
       Acao = { param($a) Clear-DnsClientCache; ipconfig.exe /flushdns | Out-Null } }
-    [pscustomobject]@{ Nome = 'Renovar IP'; Detalhe = 'a rede cai por alguns segundos (o acesso remoto pode cair)'; Risco = $true
+    [pscustomobject]@{ Nome = 'Renovar IP'; Detalhe = 'a rede cai por alguns segundos (o acesso remoto pode cair)'; Risco = $true; Perigo = 'A rede cai por alguns segundos, e o acesso remoto pode cair junto.'
       Acao = { param($a) ipconfig.exe /renew | Out-Null } }
-    [pscustomobject]@{ Nome = 'Resetar Winsock e TCP/IP'; Detalhe = 'pede reinicio; IP fixo configurado na placa se perde'; Risco = $true
+    [pscustomobject]@{ Nome = 'Resetar Winsock e TCP/IP'; Detalhe = 'pede reinicio; IP fixo configurado na placa se perde'; Risco = $true; Perigo = 'O reset apaga o IP fixo e nao tem volta: anote antes o IP, o gateway e o DNS mostrados acima.'
       Acao = { param($a) netsh.exe winsock reset | Out-Null; netsh.exe int ip reset | Out-Null; $script:TT_PrecisaReiniciar = $true; Write-TT 'Reinicie o computador para concluir.' aviso } }
     [pscustomobject]@{ Nome = 'Desligar proxy'; Detalhe = 'do usuario e do sistema; volta sozinho em 90 s se ninguem confirmar'; Risco = $true
       Estado = $(if ($px) { 'ligado' } else { 'desligado' })
@@ -2959,7 +2986,7 @@ function Invoke-TTRede {
           throw 'sem confirmacao: proxy voltou ao que era'
         } } }
   )
-  if (Invoke-TTItens $sel 'Rede') { Test-TTRede }
+  if (Invoke-TTItens $sel 'Rede' -Efeito $(if ($sel | Where-Object Nome -eq 'Desligar proxy') { 'A internet pode parar. Se ninguem confirmar em 90 s, o proxy volta sozinho.' })) { Test-TTRede }
 }
 
 # Programa de console com a saida indo para a janela, linha por linha ($Linha recebe cada uma). Linha que comeca com ##?## e
@@ -2978,8 +3005,11 @@ function Invoke-TTPrograma([string]$Exe, [string]$Argumentos, [scriptblock]$Linh
     if ($q) { $partes = @([regex]::Split($c.Resto + [string]::new($c.Buf, 0, $q), '\r\n|\n|\r(?=[^\n])')); $c.Resto = $partes[-1] }
     else { $partes = @($c.Resto, ''); $c.Resto = ''; $canais = @($canais | Where-Object { $_.Fonte -ne $c.Fonte }) }
     foreach ($t in $partes[0..($partes.Count - 2)] | Select-Object -First ($partes.Count - 1)) {
-      if ($t -match '^##\?##(.*)') { $p.StandardInput.WriteLine($(if ($Matches[1] -match 'SIM' -and (Read-TTSimNao 'Continuar? O que vai sair esta acima.')) { 'SIM' } else { '' })) }
-      else { & $Linha $t }
+      if ($t -match '^##\?##(.*)') {
+        $perg = $Matches[1]; $limpa = $perg -match 'limpar'
+        $sim = $perg -match 'SIM' -and (Read-TTSimNao -Sim Continuar 'Continuar? O que vai sair esta acima.' $(if ($limpa) { 'cuidado' } else { 'perigo' }) $(if ($limpa) { 'So restos de um Office ja removido, com copia de seguranca do registro.' } else { 'Os programas da lista fecham e saem, para todos os usuarios. So voltam instalando de novo. Copie antes os arquivos PST.' }))
+        $p.StandardInput.WriteLine($(if ($sim) { 'SIM' } else { '' }))
+      } else { & $Linha $t }
     }
     if ($q) { $c.Ler = $c.Fonte.ReadAsync($c.Buf, 0, 4096) }
   }
@@ -2995,6 +3025,10 @@ function Invoke-TTNaTela([string]$Exe, [string]$Argumentos) {
   }
   (Start-Process -FilePath $Exe -ArgumentList $Argumentos -NoNewWindow -Wait -PassThru).ExitCode
 }
+# O que o SFC nao conseguiu reparar desde $Desde. Vem do log dele, que nao muda com o idioma do Windows.
+function Get-TTSfcFalhas([string]$Desde, [string]$Log = "$env:SystemRoot\Logs\CBS\CBS.log") {
+  Select-String -LiteralPath $Log -SimpleMatch '[SR] Cannot repair' -ErrorAction SilentlyContinue | Where-Object { [string]::CompareOrdinal($_.Line, $Desde) -ge 0 }
+}
 function Invoke-TTReparo {
   Write-TT 'Reparo do Windows' titulo
   $sel = Read-TTEscolha @(
@@ -3002,7 +3036,10 @@ function Invoke-TTReparo {
       Acao = { param($a)
         $cod = Invoke-TTNaTela "$env:SystemRoot\System32\Dism.exe" '/Online /Cleanup-Image /RestoreHealth'
         if ($cod) { Write-TT "DISM terminou com codigo $cod (sem internet o reparo pode falhar). Seguindo com o SFC." aviso }
-        [void](Invoke-TTNaTela "$env:SystemRoot\System32\sfc.exe" '/scannow')
+        $t0 = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+        $cod = Invoke-TTNaTela "$env:SystemRoot\System32\sfc.exe" '/scannow'
+        if (Get-TTSfcFalhas $t0) { throw 'o SFC achou arquivos que nao conseguiu reparar. Reinicie e rode de novo; a lista esta em C:\Windows\Logs\CBS\CBS.log' }
+        if ($cod) { Write-TT "SFC terminou com codigo $cod. Leia acima o que ele encontrou." aviso }
         Write-TT 'Detalhes do SFC: C:\Windows\Logs\CBS\CBS.log. Reinicie se ele corrigiu algo.' dim } }
     [pscustomobject]@{ Nome = 'Resetar o Windows Update'; Detalhe = 'Update travado ou com erro; ele baixa tudo de novo'
       Acao = { param($a)
@@ -3017,7 +3054,7 @@ function Invoke-TTReparo {
         } finally { Start-Service $sv -ErrorAction SilentlyContinue }
         Write-TT 'Pronto. Abra o Windows Update e procure atualizacoes de novo.' dim } }
   )
-  [void](Invoke-TTItens $sel 'Reparo')
+  [void](Invoke-TTItens $sel 'Reparo' -Efeito 'Nao feche o TecnoTools no meio. O reset do Update guarda copia das pastas antigas.')
 }
 
 function Invoke-TTHora {
@@ -3035,7 +3072,7 @@ function Invoke-TTHora {
     if ($semFonte) { Write-TT 'O relogio nao sincroniza com nenhum servidor e vai se atrasar ou adiantar: sincronize abaixo.' aviso }
   }
   Write-TT 'Relogio errado causa falha de login no Office/Teams e erro de certificado em sites.' dim
-  if (-not (Read-TTSimNao 'Sincronizar o relogio agora?')) { return }
+  if (-not (Read-TTSimNao -Sim Sincronizar 'Sincronizar o relogio agora?' cuidado 'Acerta a hora e deixa a sincronizacao ligada.')) { return }
   Set-Service w32time -StartupType Automatic; Start-Service w32time -ErrorAction SilentlyContinue
   w32tm.exe /resync /force | Out-Null
   # Fora de dominio, sem fonte valida: usa o servidor da Microsoft. Em dominio, a hora vem do servidor da empresa: nao mexe.
@@ -3105,7 +3142,8 @@ function Invoke-TTInicializacao {
   $itens = @(Get-TTInicializacao | Sort-Object @{ e = { -not $_.Padrao } }, @{ e = { -not $_.Ativo } }, Nome)
   if (-not $itens) { Write-TT 'Nada inicia com o Windows (alem do proprio sistema).' ok; return }
   $sel = Read-TTEscolha $itens @('Desligar nao desinstala: o programa continua abrindo normalmente pelo menu Iniciar.', 'Escolher um item ja desligado liga de novo.')
-  if (Invoke-TTItens $sel 'Inicializacao') { Write-TT 'Vale a partir do proximo login.' dim }
+  foreach ($i in $sel | Where-Object { $_.Risco -and $_.Ativo }) { $i | Add-Member Perigo 'Antivirus, VPN, acesso remoto ou nuvem pode nao abrir no proximo login.' -Force }
+  if (Invoke-TTItens $sel 'Inicializacao' -Efeito 'O programa continua instalado. Para voltar, escolha o item de novo.') { Write-TT 'Vale a partir do proximo login.' dim }
 }
 
 # ---------- usuarios e administradores da maquina (opcao U) ----------
@@ -3185,7 +3223,7 @@ function Read-TTNovaSenha([string]$Conta, [switch]$SemSenha) {
   $le = { param($Txt) if ($script:TT_Janela) { Read-TTCampo $Txt -Senha } else { Write-TTSeg "  $Txt " ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra; Read-TTLinha -Senha } }
   while ($true) {
     $a = & $le "Senha nova de $Conta$(if ($SemSenha) { ' (em branco = sem senha)' })"; if (-not $a) { return }
-    if ($a.Length -eq 0) { if ($SemSenha -and (Read-TTSimNao 'Sem senha, qualquer pessoa na frente do computador entra nesta conta, e ela nao serve para acesso remoto nem pasta de rede. Criar assim mesmo?')) { return $a }; return }
+    if ($a.Length -eq 0) { if ($SemSenha -and (Read-TTSimNao -Sim 'Criar assim' 'Sem senha, qualquer pessoa na frente do computador entra nesta conta, e ela nao serve para acesso remoto nem pasta de rede. Criar assim mesmo?' cuidado 'Da para por uma senha depois, em Trocar a senha.')) { return $a }; return }
     $b = & $le 'A mesma senha, de novo'; if (-not $b -or $b.Length -eq 0) { return }
     if ((ConvertFrom-TTSegredo $a) -ceq (ConvertFrom-TTSegredo $b)) { return $a }
     Write-TT 'As duas senhas nao ficaram iguais. Digite de novo.' aviso
@@ -3245,7 +3283,7 @@ function Read-TTItemCriar($Item) {
   } while ($x)
   $s = Read-TTNovaSenha "$env:COMPUTERNAME\$n" -SemSenha
   if (-not $s) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
-  $adm = Read-TTSimNao "Tornar $env:COMPUTERNAME\$n administrador? Nao = usuario comum"
+  $adm = Read-TTSimNao -Sim Administrador -Nao 'Usuario comum' "Tornar $env:COMPUTERNAME\$n administrador? Nao = usuario comum" cuidado 'Administrador instala programas e muda tudo no computador. Da para tirar depois.'
   $Item.Nome = "Criar $env:COMPUTERNAME\$n ($(if ($adm) { 'administrador' } else { 'usuario comum' })$(if (-not $s.Length) { ', SEM SENHA' }))"; $Item.Risco = $adm -or -not $s.Length
   $Item.Dados = @{ Nome = $n; Senha = $s; Admin = $adm }; $true
 }
@@ -3256,7 +3294,7 @@ function Read-TTItemSenha($Item) {
   $s = Read-TTNovaSenha "$env:COMPUTERNAME\$($u.Name)"
   if (-not $s) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   if ($u.Disabled) { Write-TT 'A conta esta desativada, e trocar a senha nao ativa.' aviso }
-  $Item.Nome = "Trocar a senha de $env:COMPUTERNAME\$($u.Name)"; $Item.Dados = @{ Nome = $u.Name; Senha = $s }; $true
+  $Item.Nome = "Trocar a senha de $env:COMPUTERNAME\$($u.Name)"; $Item.Dados = @{ Nome = $u.Name; Senha = $s }; $Item | Add-Member Perigo 'A pessoa perde as senhas salvas no navegador e os arquivos criptografados.' -Force; $true
 }
 function Read-TTItemAtivar($Item) {
   $u = $Item.Conta; $quem = "$env:COMPUTERNAME\$($u.Name)"
@@ -3265,7 +3303,7 @@ function Read-TTItemAtivar($Item) {
     if (-not (Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PasswordLastSet) { Write-TT "$quem nunca teve senha: use primeiro 'Trocar a senha'. Nada foi alterado." erro; return $false }
   } elseif ($u.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-TT "$quem abriu o TecnoTools: entre com outra conta para desativar esta." erro; return $false }
   elseif (@(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso agora: a pessoa segue trabalhando e so nao entra de novo." aviso }
-  $Item.Nome = "$(if ($u.Disabled) { 'Reativar' } else { 'Desativar' }) $quem"; $Item.Risco = -not $u.Disabled
+  $Item.Nome = "$(if ($u.Disabled) { 'Reativar' } else { 'Desativar' }) $quem"; $Item.Risco = -not $u.Disabled; if ($Item.Risco) { $Item | Add-Member Perigo 'A pessoa nao entra mais neste computador ate a conta ser reativada.' -Force }
   $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Ativa = [bool]$u.Disabled }; $true
 }
 function Read-TTItemExcluir($Item) {
@@ -3274,9 +3312,9 @@ function Read-TTItemExcluir($Item) {
   if ($perfil.Loaded -or @(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso: a pessoa precisa sair do Windows (ou reinicie o computador). Nada foi alterado." erro; return $false }
   Write-TT 'Excluir nao tem volta: outra conta com o mesmo nome nao recupera os acessos. Para so bloquear a entrada, use "Desativar".' aviso
   $pasta = $perfil.LocalPath
-  $apaga = $pasta -and (Read-TTSimNao "Apagar tambem os arquivos em $pasta (Documentos, Area de Trabalho, Downloads...)? Nao = a pasta fica")
+  $apaga = $pasta -and (Read-TTSimNao -Sim 'Apagar arquivos' -Nao 'Manter a pasta' "Apagar tambem os arquivos em $pasta (Documentos, Area de Trabalho, Downloads...)? Nao = a pasta fica" perigo 'Os arquivos da pessoa neste computador sao apagados de vez, sem Lixeira. Na duvida, mantenha a pasta.')
   $Item.Nome = "Excluir $quem$(if ($apaga) { " e APAGAR $pasta" } elseif ($pasta) { " e manter $pasta" })"
-  $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Arquivos = [bool]$apaga }; $true
+  $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Arquivos = [bool]$apaga }; $Item | Add-Member Perigo "Excluir nao tem volta$(if ($apaga) { ', e os arquivos da pessoa vao junto' }). Para so bloquear a entrada, use Desativar." -Force; $true
 }
 function Read-TTItemOutra($Item, [string[]]$Ligacao) {
   $perg = "Quem vira administrador ($($Item.Aceita))"
@@ -3303,7 +3341,7 @@ function Read-TTItemOutra($Item, [string[]]$Ligacao) {
 }
 # O que da para fazer com uma conta da lista. Titulo = como aparece no menu dela.
 function Get-TTAcoesConta($C) {
-  if (-not $C.Fixo) { [pscustomobject]@{ Titulo = $(if ($C.Ativo) { 'Tirar de administrador' } else { 'Tornar administrador' }); Nome = $C.Nome; Sid = $C.Sid; Ativo = $C.Ativo; Risco = $C.Risco; Acao = $C.Acao } }
+  if (-not $C.Fixo) { [pscustomobject]@{ Titulo = $(if ($C.Ativo) { 'Tirar de administrador' } else { 'Tornar administrador' }); Nome = $C.Nome; Sid = $C.Sid; Ativo = $C.Ativo; Risco = $C.Risco; Acao = $C.Acao; Perigo = $(if ($C.Risco) { 'Esta conta abriu o TecnoTools: sem ser administradora, ela nao abre mais.' }) } }
   if (-not $C.Conta) { return }
   [pscustomobject]@{ Titulo = 'Trocar a senha'; Nome = ''; Ativo = $null; Risco = $false; Conta = $C.Conta; Dados = $null
     Pergunta = { param($a) Read-TTItemSenha $a }; Acao = { param($a) Set-TTSenhaLocal $a.Dados.Nome $a.Dados.Senha } }
@@ -3361,7 +3399,7 @@ function Invoke-TTUsuarios {
     if ($null -eq $item) { return }
     if ($script:TT_Janela) { Clear-TTTela }   # em cima da lista fica so o resultado da ultima acao
     if (-not $item -or ($item.Pergunta -and -not (& $item.Pergunta $item))) { continue }
-    if ((Invoke-TTItens @($item) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and $null -ne $item.Ativo) {
+    if ((Invoke-TTItens @($item) 'Usuarios' 'tornar administrador', 'tirar de administrador' -Efeito $(if (-not $item.Perigo -and $item.Sid -and (Get-TTNomeSid $item.Sid)) { 'Da para voltar atras nesta mesma tela.' })) -and $null -ne $item.Ativo) {
       Write-TT 'Ser ou deixar de ser administrador vale quando a pessoa sair do Windows e entrar de novo.' aviso }
     $todas = @(Get-TTContasAdmins)
   }
@@ -3399,39 +3437,38 @@ function Get-TTItensMenu {
   $m = $script:TT_Maq
   $biosNota = if (-not $m.BiosWmi) { 'indisponivel' } else { '' }
   @(
-    @{ Secao = 'DIAGNOSTICO' }
-    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Usado = $true; Acao = { Show-TTEstado } }
+    @{ Secao = 'ENTENDER'; Icone = 'E9D9' }
+    @{ Tecla = '1'; Texto = 'Resumo da maquina'; Acao = { Show-TTEstado } }
+    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Acao = { Show-TTDadosChamado } }
     @{ Tecla = '2'; Texto = 'Diagnostico completo + relatorio HTML'; Acao = { Invoke-TTDiagnostico } }
+    @{ Tecla = 'E'; Texto = 'Tela azul (BSOD): ultimas falhas e o driver provavel'; Acao = { Invoke-TTTelaAzul } }
     @{ Tecla = '3'; Texto = 'Teste de estresse da CPU'; Acao = { Invoke-TTEstresse } }
     @{ Tecla = '4'; Texto = 'Relatorio de bateria do Windows'; Nota = $(if (-not $m.Portatil) { 'sem bateria' }); Acao = { New-TTRelatorioBateria } }
-    @{ Tecla = 'E'; Texto = 'Tela azul (BSOD): ultimas falhas e o driver provavel'; Acao = { Invoke-TTTelaAzul } }
-    @{ Secao = 'OTIMIZACAO' }
-    @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { [void](Set-TTPerfilDesempenho) } }
-    @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
-    @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
-    @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
-    @{ Tecla = 'M'; Texto = 'Melhorias do Windows (tweaks: recomendados para a empresa e adicionais)'; Acao = { Invoke-TTMelhorias } }
-    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Acao = { Invoke-TTLimpeza } }
-    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
-    @{ Secao = 'APLICATIVOS' }
-    @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox, Edge...)'; Acao = { Invoke-TTAppsFabrica } }
-    @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
-    @{ Tecla = 'L'; Texto = 'Instalar aplicativos (Microsoft 365, Teams, AnyDesk, Chrome...)'; Acao = { Invoke-TTInstalar } }
-    @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
-    @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
-    @{ Secao = 'CHAMADOS DO DIA A DIA' }
+    @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, AIDA64, IP Scanner, Autoruns...)'; Acao = { Invoke-TTFerramentas } }
+    @{ Secao = 'RESOLVER'; Icone = 'E90F' }
+    @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
     @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
     @{ Tecla = 'S'; Texto = 'SMB: pasta de rede com NAS, scanner ou PC antigo'; Acao = { Invoke-TTSmb } }
-    @{ Tecla = 'N'; Texto = 'Rede: teste e reparo (DNS, IP, Winsock, proxy)'; Acao = { Invoke-TTRede } }
     @{ Tecla = 'W'; Texto = 'Reparo do Windows: DISM/SFC e Windows Update travado'; Acao = { Invoke-TTReparo } }
     @{ Tecla = 'H'; Texto = 'Hora: conferir e sincronizar o relogio'; Acao = { Invoke-TTHora } }
-    @{ Tecla = 'T'; Texto = 'Dados para o chamado (copia para colar no ticket)'; Usado = $true; Acao = { Show-TTDadosChamado } }
+    @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
+    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Acao = { Invoke-TTLimpeza } }
     @{ Tecla = 'U'; Texto = 'Usuarios da maquina: criar, senha, desativar, excluir, administradores'; Acao = { Invoke-TTUsuarios } }
-    @{ Tecla = 'F'; Texto = 'Ferramentas portateis (CrystalDiskInfo, AIDA64, IP Scanner, Autoruns...)'; Acao = { Invoke-TTFerramentas } }
-    @{ Secao = "BIOS ($($m.Marca))" }
-    @{ Tecla = 'B'; Texto = 'Opcoes de BIOS'; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
-    @{ Secao = '' }
+    @{ Secao = 'PROGRAMAS'; Icone = 'E896' }
+    @{ Tecla = 'L'; Texto = 'Instalar aplicativos (Microsoft 365, Teams, AnyDesk, Chrome...)'; Acao = { Invoke-TTInstalar } }
+    @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
+    @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox, Edge...)'; Acao = { Invoke-TTAppsFabrica } }
+    @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
+    @{ Secao = 'AJUSTAR'; Icone = 'EC4A' }
+    @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
+    @{ Tecla = '5'; Texto = 'Perfil de desempenho (tomada max. / bateria economica)'; Acao = { [void](Set-TTPerfilDesempenho) } }
+    @{ Tecla = 'M'; Texto = 'Melhorias do Windows (tweaks: recomendados para a empresa e adicionais)'; Acao = { Invoke-TTMelhorias } }
+    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
+    @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
+    @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
+    @{ Tecla = 'B'; Texto = "Opcoes de BIOS ($($m.Marca))"; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Tecla = 'R'; Texto = 'Restaurar padroes'; Acao = { Restore-TTPadroes } }
+    @{ Secao = '' }
     @{ Tecla = 'J'; Texto = 'Abrir em janela (beta)'; Volta = $true; Acao = { Start-TTJanela } }
     @{ Tecla = '0'; Texto = 'Sair' }
   )
@@ -3471,9 +3508,9 @@ function Show-TTMenu([array]$Itens) {
 
 # O arquivo e ASCII: os acentos entram so na janela. Vale para rotulos e mensagens, nunca para nome de pasta (depois de \ ou /).
 $TT_Acentos = @{}
-foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
+foreach ($p in ([regex]::Unescape('nao=n\u00e3o ja=j\u00e1 so=s\u00f3 ha=h\u00e1 ate=at\u00e9 tambem=tamb\u00e9m varios=v\u00e1rios varias=v\u00e1rias unico=\u00fanico ultima=\u00faltima ultimas=\u00faltimas ultimos=\u00faltimos proximo=pr\u00f3ximo serao=ser\u00e3o sera=ser\u00e1 vao=v\u00e3o estao=est\u00e3o voce=voc\u00ea possivel=poss\u00edvel disponivel=dispon\u00edvel indisponivel=indispon\u00edvel provavel=prov\u00e1vel maquina=m\u00e1quina diagnostico=diagn\u00f3stico relatorio=relat\u00f3rio relatorios=relat\u00f3rios economica=econ\u00f4mica economico=econ\u00f4mico hibernacao=hiberna\u00e7\u00e3o acao=a\u00e7\u00e3o acoes=a\u00e7\u00f5es otimizacao=otimiza\u00e7\u00e3o fabrica=f\u00e1brica padrao=padr\u00e3o padroes=padr\u00f5es opcao=op\u00e7\u00e3o opcoes=op\u00e7\u00f5es impressao=impress\u00e3o relogio=rel\u00f3gio usuario=usu\u00e1rio usuarios=usu\u00e1rios memoria=mem\u00f3ria serie=s\u00e9rie numero=n\u00famero numeros=n\u00fameros dominio=dom\u00ednio versao=vers\u00e3o inicio=in\u00edcio sessao=sess\u00e3o codigo=c\u00f3digo historico=hist\u00f3rico temporarios=tempor\u00e1rios execucao=execu\u00e7\u00e3o restauracao=restaura\u00e7\u00e3o concluida=conclu\u00edda invalida=inv\u00e1lida mudanca=mudan\u00e7a mudancas=mudan\u00e7as politica=pol\u00edtica publica=p\u00fablica publicas=p\u00fablicas politicas=pol\u00edticas administracao=administra\u00e7\u00e3o configuracao=configura\u00e7\u00e3o configuracoes=configura\u00e7\u00f5es edicao=edi\u00e7\u00e3o obrigatoria=obrigat\u00f3ria minimo=m\u00ednimo recomendacao=recomenda\u00e7\u00e3o recomendacoes=recomenda\u00e7\u00f5es anuncio=an\u00fancio sugestoes=sugest\u00f5es seguranca=seguran\u00e7a conteudo=conte\u00fado maxima=m\u00e1xima maximo=m\u00e1ximo max=m\u00e1x area=\u00e1rea inicializacao=inicializa\u00e7\u00e3o desinstalacao=desinstala\u00e7\u00e3o informacao=informa\u00e7\u00e3o informacoes=informa\u00e7\u00f5es servico=servi\u00e7o servicos=servi\u00e7os frequencia=frequ\u00eancia eficiencia=efici\u00eancia equilibrio=equil\u00edbrio saude=sa\u00fade inesperado=inesperado pagina=p\u00e1gina botao=bot\u00e3o rapida=r\u00e1pida confirmacao=confirma\u00e7\u00e3o apos=ap\u00f3s inventario=invent\u00e1rio aleatoria=aleat\u00f3ria alem=al\u00e9m alguem=algu\u00e9m antivirus=antiv\u00edrus atencao=aten\u00e7\u00e3o atualizacao=atualiza\u00e7\u00e3o atualizacoes=atualiza\u00e7\u00f5es audio=\u00e1udio automatica=autom\u00e1tica carcaca=carca\u00e7a codigos=c\u00f3digos comecando=come\u00e7ando comecar=come\u00e7ar comeca=come\u00e7a comecaria=come\u00e7aria conexao=conex\u00e3o confiavel=confi\u00e1vel correcao=corre\u00e7\u00e3o critico=cr\u00edtico criticos=cr\u00edticos disponiveis=dispon\u00edveis dispensavel=dispens\u00e1vel duracao=dura\u00e7\u00e3o endereco=endere\u00e7o espaco=espa\u00e7o estavel=est\u00e1vel horario=hor\u00e1rio invalido=inv\u00e1lido invalidos=inv\u00e1lidos liberacoes=libera\u00e7\u00f5es licenca=licen\u00e7a medicao=medi\u00e7\u00e3o minima=m\u00ednima ninguem=ningu\u00e9m noticias=not\u00edcias nucleo=n\u00facleo nucleos=n\u00facleos orfaos=\u00f3rf\u00e3os orientacao=orienta\u00e7\u00e3o proposito=prop\u00f3sito propria=pr\u00f3pria proprio=pr\u00f3prio protecao=prote\u00e7\u00e3o proxima=pr\u00f3xima rapido=r\u00e1pido reinicio=rein\u00edcio remocao=remo\u00e7\u00e3o sincronizacao=sincroniza\u00e7\u00e3o sao=s\u00e3o suspensao=suspens\u00e3o tecnico=t\u00e9cnico terao=ter\u00e3o termica=t\u00e9rmica termico=t\u00e9rmico titulo=t\u00edtulo ultimo=\u00faltimo util=\u00fatil video=v\u00eddeo virgula=v\u00edrgula saudavel=saud\u00e1vel permissao=permiss\u00e3o excecao=exce\u00e7\u00e3o extensoes=extens\u00f5es instalacao=instala\u00e7\u00e3o integracao=integra\u00e7\u00e3o licencas=licen\u00e7as orfao=\u00f3rf\u00e3o pendencias=pend\u00eancias referencia=refer\u00eancia referencias=refer\u00eancias responsavel=respons\u00e1vel secundario=secund\u00e1rio senao=sen\u00e3o temporario=tempor\u00e1rio verificacao=verifica\u00e7\u00e3o associacoes=associa\u00e7\u00f5es ativacao=ativa\u00e7\u00e3o conclusao=conclus\u00e3o domestico=dom\u00e9stico legitimo=leg\u00edtimo movel=m\u00f3vel musicas=m\u00fasicas recuperacao=recupera\u00e7\u00e3o maos=m\u00e3os gravacao=grava\u00e7\u00e3o organizacao=organiza\u00e7\u00e3o demonstracao=demonstra\u00e7\u00e3o animacao=anima\u00e7\u00e3o transparencia=transpar\u00eancia classico=cl\u00e1ssico extensao=extens\u00e3o portateis=port\u00e1teis mae=m\u00e3e avancar=avan\u00e7ar virus=v\u00edrus le=l\u00ea unica=\u00fanica funcao=fun\u00e7\u00e3o dao=d\u00e3o copias=c\u00f3pias duvida=d\u00favida tera=ter\u00e1 atras=atr\u00e1s') -split ' ')) { $a = $p -split '='; $TT_Acentos[$a[0]] = $a[1] }
 function ConvertTo-TTAcento([string]$Texto) {
-  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|desativada|ligada|ligado|gravando|logado|registrado|instalado|usando|lenta)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\bda(?= para ver\b)', ('d' + [char]0xE1) -creplace '\bcopia guardada\b', ('c' + [char]0xF3 + 'pia guardada') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
+  $t = $Texto -creplace '\b([Nn])ao e\b', ('$1' + [char]0xE3 + 'o ' + [char]0xE9) -creplace '\b([Nn])ada e\b', ('$1ada ' + [char]0xE9) -creplace '\bE so\b', ([char]0xC9 + ' s' + [char]0xF3) -creplace '\besta(?= (com|em|acima|desligada|desativada|ligada|ligado|gravando|logado|registrado|instalado|usando|lenta|esperando)\b)', ('est' + [char]0xE1) -creplace '\be(?= (a real|outro driver|sintoma|preciso)\b)|(?<=\bideal )e\b', ([string][char]0xE9) -creplace '\b([Dd])a(?= para\b)', ('$1' + [char]0xE1) -creplace '\bcopia(?= (guardada|de seguranca|das pastas)\b)', ('c' + [char]0xF3 + 'pia') -creplace '\bpara por(?= uma senha\b)', ('para p' + [char]0xF4 + 'r') -creplace '(?<=/ )media(?= /)', ('m' + [char]0xE9 + 'dia')
   [regex]::Replace($t, '(?<![\\/\w])[A-Za-z]+(?![\\\w])', [Text.RegularExpressions.MatchEvaluator]{
     param($m)
     $n = $TT_Acentos[$m.Value.ToLower()]
@@ -3492,17 +3529,57 @@ function Split-TTTexto([string]$Texto) {
 }
 # O menu de sempre, dividido nos grupos da barra lateral.
 function Get-TTSecoesJanela {
-  $nomes = @{ 'DIAGNOSTICO' = 'Diagnostico'; 'OTIMIZACAO' = 'Otimizacao'; 'APLICATIVOS' = 'Aplicativos'; 'CHAMADOS DO DIA A DIA' = 'Chamados' }
   $sec = New-Object Collections.Generic.List[object]
   foreach ($it in Get-TTItensMenu) {
     if ($it.ContainsKey('Secao')) {
-      if ($it.Secao) { $n = $nomes[$it.Secao]; if (-not $n) { $n = 'BIOS e padroes' }; $sec.Add(@{ Nome = ConvertTo-TTAcento $n; Itens = New-Object Collections.Generic.List[object] }) }
+      if ($it.Secao) { $sec.Add(@{ Nome = $it.Secao.Substring(0, 1) + $it.Secao.Substring(1).ToLower(); Icone = $it.Icone; Itens = New-Object Collections.Generic.List[object] }) }
     } elseif ($it.Tecla -notin '0', 'J') {
       $t = Split-TTTexto $it.Texto
-      $sec[$sec.Count - 1].Itens.Add(@{ Id = $it.Tecla; Nome = $t[0]; Detalhe = "$($t[1]) $(if ($it.Nota) { ConvertTo-TTAcento "($($it.Nota))" })".Trim(); Usado = [bool]$it.Usado })
+      $sec[$sec.Count - 1].Itens.Add(@{ Id = $it.Tecla; Nome = $t[0]; Detalhe = "$($t[1]) $(if ($it.Nota) { ConvertTo-TTAcento "($($it.Nota))" })".Trim() })
     }
   }
   $sec.ToArray()
+}
+# Do que o cliente reclama ate resolver: as opcoes na ordem em que um analista usaria. Nada roda sozinho, e o ultimo passo e
+# sempre T (dados do chamado). Passo que nao serve para esta maquina (sem bateria, sem BIOS por WMI) fica de fora.
+function Get-TTProblemas {
+  $fora = @(Get-TTItensMenu | Where-Object { $_.Nota } | ForEach-Object { $_.Tecla })
+  $lista = @(
+    , @('PC lento', 'Demora para abrir, engasga', 'EC4A', '2 Disco, memoria e dias ligado: acha a causa', 'P Menos programas ao ligar', 'A Tira os apps de fabrica', '9 Libera espaco no disco', 'M Alivia o Windows', '5 Desempenho maximo na tomada', '3 Mostra se o calor freia o processador')
+    , @('Trava ou tela azul', 'Reinicia sozinho, congela', 'EBE8', 'E Codigo do erro e o driver provavel', '2 Saude do disco; a memoria se testa com o mdsched', '3 Testa sob carga e calor', 'W Repara arquivos do Windows', 'D Tira o programa culpado')
+    , @('Sem internet', 'Wi-Fi ou cabo sem navegar', 'E774', 'N Mostra onde parou e repara', 'H Hora errada bloqueia sites', 'F WinMTR, se cai de vez em quando')
+    , @('Nao imprime', 'Fila presa, erro 0x11b', 'E749', 'I Limpa a fila e testa', 'N Impressora de rede depende da rede', 'I Testa de novo ou corrige o erro 0x11b')
+    , @('Office ou Teams nao entra', 'Login, ativacao, licenca', 'E75C', 'H Hora errada impede o login', 'N O login depende da rede', 'O Procura sobras de outro Office', 'L Instala com a licenca certa')
+    , @('Pasta de rede ou scanner', 'NAS, digitalizar para pasta', 'E8CE', 'N Confere a rede primeiro', 'H Hora errada recusa a senha', 'S Libera o acesso que falta')
+    , @('Disco cheio', 'Falta espaco no C:', 'EA99', '9 Apaga o que o Windows refaz', '6 A hibernacao ocupa varios GB', 'F WinDirStat mostra o que ocupa', 'D Tira programas grandes', '1 Confere o espaco que sobrou')
+    , @('Windows Update travado', 'Nao baixa ou nao instala', 'E777', '9 Libera espaco para atualizar', 'W Zera o Windows Update e repara', '9 Depois de atualizar, apaga as copias')
+    , @('Programa nao abre', 'Erro de DLL, fecha sozinho', 'E8FC', 'L Visual C++, se falta VCRUNTIME140', 'D Tira para instalar de novo', 'W Repara arquivos do Windows')
+    , @('Esquenta ou faz barulho', 'Ventoinha alta, fica lento', 'ECAD', '3 Mede temperatura e queda', 'F HWMonitor mostra os sensores', 'P Menos programas abertos', 'B Perfil termico mais frio', '3 Mede de novo e compara')
+    , @('Bateria acaba rapido', 'Dura pouco fora da tomada', 'E83F', '2 Saude abaixo de 60%: trocar a bateria', '4 Historico de uso e capacidade', '5 Limita o processador na bateria', 'M Suspenso sem rede gasta menos', 'B Modo de carga da bateria')
+    , @('Nao suspende direito', 'Liga sozinho, tampa, mochila', 'E708', '1 Mostra a tampa e a hibernacao', '7 O que fazer ao fechar a tampa', '6 Religar, se usar Hibernar', 'B Nao ligar ao abrir a tampa', 'M Suspenso sem rede')
+    , @('Virus ou propaganda', 'Pop-up, pagina trocada', 'EA18', 'F Safety Scanner e Autoruns', 'P O que abre junto com o Windows', 'D Tira o que nao devia estar', 'N Proxy deixado por virus', 'W Repara o que foi danificado')
+    , @('Senha ou conta', 'Esqueceu, saiu da empresa', 'E72E', 'U Trocar senha, criar, desativar')
+    , @('PC novo', 'Preparar para entregar', 'E7F8', '1 Confere a maquina', 'A Tira os apps de fabrica', 'C Copilot, propaganda e telemetria', 'M Ajustes para empresa', 'P Menos programas ao ligar', '8 Energia e hibernacao', 'L Office, Teams, Chrome...', 'U Conta de quem vai usar', '2 Relatorio de entrega')
+  )
+  # Dentro da B, a tampa e a carga so existem no menu da Dell, em notebook
+  $sem = @(if (-not $script:TT_Maq.Portatil) { 'M Suspenso*' }; if (-not $script:TT_Maq.Portatil -or $script:TT_Maq.Marca -ne 'Dell') { 'B Modo de carga*', 'B Nao ligar*' })
+  foreach ($p in $lista | Where-Object { $script:TT_Maq.Portatil -or $_[0] -ne 'Bateria acaba rapido' }) {
+    @{ Nome = ConvertTo-TTAcento $p[0]; Detalhe = ConvertTo-TTAcento $p[1]; Icone = $p[2]
+      Passos = @(@($p[3..($p.Count - 1)]) + 'T Copia os dados do PC para o ticket' | Where-Object { $x = $_; $x.Substring(0, 1) -notin $fora -and -not ($sem | Where-Object { $x -like $_ }) } | ForEach-Object { @{ Id = $_.Substring(0, 1); Porque = ConvertTo-TTAcento $_.Substring(2) } }) }
+  }
+}
+# O desenho e o movimento de cada opcao enquanto ela trabalha: icone, eixo (O opacidade, S tamanho, X, Y, G giro), valores,
+# duracao de uma volta em ms e o ponto fixo.
+function Get-TTCenas {
+  $h = @{}
+  foreach ($l in '1 E977 O .3,1,.3 1800', '2 E9D9 S 1,1.15,.95,1.1,1 1000', '3 ECAD SY 1,1.18,.94,1.12,1 700 0.5,1', '4 E83F SX .3,1 1400 0,0.5', 'E EBE8 X 0,-6,6,-3,0 900',
+    '5 EC4A G -35,20,0 900', '6 E708 O 1,.25,1 2600', '7 E7F8 SY 1,.15,1 1600 0.5,1', '8 E735 S .4,1.2,1 900', 'M E9E9 X 0,-5,5,0 1200', '9 EA99 G -18,18,-18 700 1,0', 'C ED1A SY 1,.1,1 900',
+    'A E7B8 X 0,24 900', 'D E74D G 0,-10,10,-6,0 500 0.5,1', 'L E896 Y -12,0 800', 'P E7E8 S 1,.82,1 900', 'O E75C X -8,8,-8 700',
+    'I E749 Y 0,2,4,6,0 800', 'S E8CE X -16,0 1200', 'N E774 SX 1,-1,1 2400', 'W E90F G 0,-35,0 800', 'H E823 G 0,360 2400', 'T E8C8 Y 0,-8,0 600', 'U E77B Y 10,0 700',
+    'F EC7A S .6,1.1,1 800 0.5,1', 'B E950 O 1,.4,1,.4,1,1 900', 'R E777 G 0,-360 1200', 'reiniciar E7E8 O 1,.3,1 900') {
+    $c = $l -split ' '; $h[$c[0]] = @{ Icone = $c[1]; Eixo = $c[2]; Passos = [double[]]($c[3] -split ','); Ms = [int]$c[4]; Origem = $(if ($c[5]) { $c[5] } else { '0.5,0.5' }) }
+  }
+  $h
 }
 function Get-TTDadosJanela {
   $os = Get-CimInstance Win32_OperatingSystem; $c = Get-PSDrive ($env:SystemDrive.TrimEnd(':')); $m = $script:TT_Maq
@@ -3512,8 +3589,8 @@ function Get-TTDadosJanela {
     , @('Windows', "$($os.Caption -replace '^Microsoft ') (build $($os.BuildNumber))")
     , @('Processador', "$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)".Trim())
     , @('Memoria', ('{0} GB' -f [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)))
-    , @("Disco $env:SystemDrive", ('{0} livres de {1}' -f (Format-TTBytes $c.Free), (Format-TTBytes ($c.Free + $c.Used))))
-  ) | ForEach-Object { @{ Rotulo = ConvertTo-TTAcento $_[0]; Valor = "$($_[1])" } }
+    , @("Disco $env:SystemDrive", ('{0} livres de {1}' -f (Format-TTBytes $c.Free), (Format-TTBytes ($c.Free + $c.Used))), ($c.Used / ($c.Free + $c.Used)))
+  ) | ForEach-Object { @{ Rotulo = ConvertTo-TTAcento $_[0]; Valor = "$($_[1])"; Uso = $_[2] } }
 }
 
 # Pergunta para a janela e espera. Janela fechada = '0' (cancelar).
@@ -3528,7 +3605,7 @@ function Read-TTResposta([hashtable]$Pergunta) {
 function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
   foreach ($i in $Itens) {
     @{ Id = "$($i.Id)"; Nome = $(if ($Literal -or $i.Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
-      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco; Fora = @($i.Fora | Where-Object { $_ }); Acoes = @($i.Acoes | Where-Object { $_ } | ForEach-Object { ConvertTo-TTAcento $_ }) }
+      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco; Perigo = ConvertTo-TTAcento $i.Perigo; Fora = @($i.Fora | Where-Object { $_ }); Acoes = @($i.Acoes | Where-Object { $_ } | ForEach-Object { ConvertTo-TTAcento $_ }) }
   }
 }
 # Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
@@ -3548,58 +3625,87 @@ function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @(), 
 
 $TT_JanelaXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="TecnoTools" Width="940" Height="680" MinWidth="700" MinHeight="460" WindowStartupLocation="CenterScreen"
-        Background="#080F1A" Foreground="#D5DBE3" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+        Title="TecnoTools" Width="1040" Height="720" MinWidth="700" MinHeight="460" WindowStartupLocation="CenterScreen"
+        Background="#0B0F17" Foreground="#E8ECF2" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True">
   <Window.Resources>
     <Style x:Key="Botao" TargetType="Button">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="Background" Value="#14203A"/><Setter Property="MinWidth" Value="96"/>
-      <Setter Property="Margin" Value="8,0,0,0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Background" Value="#263145"/><Setter Property="MinWidth" Value="104"/>
+      <Setter Property="Margin" Value="10,0,0,0"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="#2A3A5C" BorderThickness="1" CornerRadius="4" Padding="14,7">
-          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <Grid RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
+          <Border x:Name="f" BorderBrush="#FFFFFF" BorderThickness="2" CornerRadius="21" Margin="-3" Opacity="0"/>
+          <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="18" Padding="20,9"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
+            <ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></ContentPresenter.Resources></ContentPresenter></Border>
+          <Border x:Name="h" Background="#FFFFFF" CornerRadius="18" Opacity="0" IsHitTestVisible="False"/>
+        </Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#9AD2EC"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Background" Value="#14203A"/><Setter Property="Foreground" Value="#6C7788"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="0.10" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="0.95" Duration="0:0:0.08"/><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="0.95" Duration="0:0:0.08"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.28"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.8"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+              <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.28"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.8"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+            </Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="Opacity" Value="0.9"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Background" Value="#1B2332"/><Setter Property="Foreground" Value="#6E7A8C"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Linha" TargetType="Button">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Background" Value="#161D2A"/><Setter Property="BorderBrush" Value="#232D3F"/><Setter Property="Margin" Value="0,0,0,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="b" Background="Transparent" BorderBrush="#1C2940" BorderThickness="0,0,0,1" Padding="12,10">
-          <ContentPresenter/></Border>
+        <Grid RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
+          <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="12"/>
+          <Border x:Name="h" Background="#FFFFFF" CornerRadius="12" Opacity="0"/>
+          <Border Background="Transparent" Padding="14,11"><ContentPresenter VerticalAlignment="Center"/></Border>
+        </Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="0.05" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="0.98" Duration="0:0:0.08"/><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="0.98" Duration="0:0:0.08"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+            <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.2"/><DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Marca" TargetType="CheckBox">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="Margin" Value="0,0,0,4"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
-        <Border x:Name="f" Background="Transparent" BorderBrush="#1C2940" BorderThickness="0,0,0,1" Padding="12,9">
+        <Border x:Name="f" Background="#161D2A" BorderBrush="Transparent" BorderThickness="1" CornerRadius="10" Padding="12,8">
           <DockPanel>
-            <Border x:Name="b" DockPanel.Dock="Left" Width="18" Height="18" CornerRadius="3" BorderBrush="#6C7788" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Center">
-              <Path x:Name="v" Data="M 3,8 L 7,12 L 13,4" Stroke="#FFFFFF" StrokeThickness="2" Visibility="Hidden"/></Border>
-            <ContentPresenter/>
+            <Border x:Name="b" DockPanel.Dock="Left" Width="22" Height="22" CornerRadius="11" BorderBrush="#8793A5" BorderThickness="1.5" Margin="0,0,12,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+              <Border.RenderTransform><ScaleTransform x:Name="s"/></Border.RenderTransform>
+              <Path x:Name="v" Data="M 5,10 L 8.5,13.5 L 14.5,6.5" Stroke="#FFFFFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Hidden"/></Border>
+            <ContentPresenter VerticalAlignment="Center"/>
           </DockPanel></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsChecked" Value="True"><Setter TargetName="v" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter TargetName="b" Property="BorderBrush" Value="#3D62E6"/></Trigger>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="f" Property="Background" Value="#111C31"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="Background" Value="#111C31"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="f" Property="Background" Value="#1C2534"/></Trigger>
+          <Trigger Property="IsChecked" Value="True"><Setter TargetName="v" Property="Visibility" Value="Visible"/><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter TargetName="b" Property="BorderBrush" Value="#3D62E6"/><Setter TargetName="f" Property="Background" Value="#1A2542"/>
+            <Trigger.EnterActions><BeginStoryboard><Storyboard>
+              <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" From="0.7" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="1"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+              <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" From="0.7" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="1"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+            </Storyboard></BeginStoryboard></Trigger.EnterActions></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="f" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Etiqueta" TargetType="Button">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FontSize" Value="12.5"/><Setter Property="Margin" Value="0,0,6,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="FontSize" Value="12.5"/><Setter Property="Margin" Value="0,0,6,6"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="b" Background="#17264A" BorderBrush="#2A3A5C" BorderThickness="1" CornerRadius="4" Padding="9,3"><ContentPresenter/></Border>
+        <Border x:Name="b" Background="#1F2C52" BorderBrush="Transparent" BorderThickness="1" CornerRadius="12" Padding="11,3"><ContentPresenter/></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#9AD2EC"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#2A3A6C"/></Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Link" TargetType="Button">
-      <Setter Property="Foreground" Value="#9AD2EC"/><Setter Property="FontSize" Value="12"/><Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
+      <Setter Property="Foreground" Value="#7C9BFF"/><Setter Property="FontSize" Value="12.5"/><Setter Property="HorizontalAlignment" Value="Left"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border Background="Transparent" Padding="0,3"><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
       <Style.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
@@ -3607,142 +3713,294 @@ $TT_JanelaXaml = @'
     </Style>
     <Style x:Key="MenuLinha" TargetType="ContextMenu">
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
-        <Border Background="#14203A" BorderBrush="#4F75FE" BorderThickness="1" Padding="0,4"><StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
+        <Border Background="#1F2838" BorderBrush="#3A475E" BorderThickness="1" CornerRadius="10" Padding="5"><StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="MenuAcao" TargetType="MenuItem">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FontSize" Value="14"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#E8ECF2"/><Setter Property="FontSize" Value="14"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
-        <Border x:Name="b" Background="Transparent" Padding="16,8"><ContentPresenter ContentSource="Header"/></Border>
+        <Border x:Name="b" Background="Transparent" CornerRadius="6" Padding="14,8"><ContentPresenter ContentSource="Header"/></Border>
         <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#C3CBD8"/><Setter Property="Margin" Value="10,0,10,3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" Padding="15,9"><ContentPresenter/></Border>
+        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="9" Padding="10,8"><ContentPresenter/></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#111C31"/></Trigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#17264A"/><Setter TargetName="b" Property="BorderBrush" Value="#4F75FE"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#6C7788"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#1A2231"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#24345F"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#6E7A8C"/></Trigger>
         </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Caixa" TargetType="Control">
+      <Setter Property="Background" Value="#161D2A"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#36435A"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Control">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10"><ScrollViewer x:Name="PART_ContentHost"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#7C9BFF"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ScrollBar">
       <Setter Property="Width" Value="10"/><Setter Property="MinWidth" Value="10"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
         <Track x:Name="PART_Track" IsDirectionReversed="True"><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
-          <Border Background="#2A3A5C" CornerRadius="4" Margin="2,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
+          <Border Background="#3A475E" CornerRadius="3" Margin="3,0,1,0"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb></Track>
       </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Corta" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="#A3AEBD"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="ToolTip" Value="{x:Null}"/></Trigger></Style.Triggers>
+    </Style>
+    <Style x:Key="Titulao" TargetType="TextBlock">
+      <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/><Setter Property="FontSize" Value="24"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#FFFFFF"/><Setter Property="TextWrapping" Value="Wrap"/>
     </Style>
   </Window.Resources>
   <Grid>
-    <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition/></Grid.ColumnDefinitions>
-    <DockPanel Background="#0C1524">
-      <TextBlock DockPanel.Dock="Top" Margin="18,18,12,14" FontSize="18" FontWeight="SemiBold"><Run Foreground="#6D8DFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
-      <TextBlock x:Name="Versao" DockPanel.Dock="Bottom" Margin="18,8,12,14" FontSize="12" Foreground="#8A94A3"/>
-      <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Style="{StaticResource Link}" Margin="18,10,12,0"/>
-      <StackPanel x:Name="Aviso" DockPanel.Dock="Bottom" Margin="18,8,12,0" Visibility="Collapsed">
-        <TextBlock Text="Reinicie o computador para concluir as mudan&#231;as." FontSize="12" Foreground="#E3B341" TextWrapping="Wrap"/>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="206"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <DockPanel Background="#10151F">
+      <TextBlock DockPanel.Dock="Top" Margin="21,20,12,16" FontSize="18" FontWeight="SemiBold" FontFamily="Segoe UI Variable Display, Segoe UI"><Run Foreground="#7C9BFF">Tecno</Run><Run Foreground="#9AD2EC">Tools</Run></TextBlock>
+      <TextBlock x:Name="Versao" DockPanel.Dock="Bottom" Margin="21,2,12,16" FontSize="12" Foreground="#8793A5"/>
+      <Button x:Name="IrTexto" DockPanel.Dock="Bottom" Content="Menu de texto" Style="{StaticResource Link}" Margin="21,10,12,0"/>
+      <Border x:Name="Aviso" DockPanel.Dock="Bottom" Margin="10,8,10,0" Padding="12,10" CornerRadius="12" Background="#2A2113" Visibility="Collapsed"><StackPanel>
+        <TextBlock Text="Reinicie o computador para concluir as mudan&#231;as." FontSize="12.5" Foreground="#FFB340" TextWrapping="Wrap"/>
         <Button x:Name="Reiniciar" Content="Reiniciar agora" Style="{StaticResource Link}" Margin="0,4,0,0"/>
-      </StackPanel>
-      <ListBox x:Name="Menu"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
+      </StackPanel></Border>
+      <ListBox x:Name="Menu" AutomationProperties.Name="Grupos"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
     </DockPanel>
-    <Grid Grid.Column="1" Margin="24,18,24,18">
-      <ScrollViewer x:Name="PagInicio" VerticalScrollBarVisibility="Auto">
-        <StackPanel>
-          <TextBlock x:Name="Equipamento" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap"/>
-          <Grid x:Name="Dados" Margin="0,12,0,20"><Grid.ColumnDefinitions><ColumnDefinition Width="130"/><ColumnDefinition/></Grid.ColumnDefinitions></Grid>
-          <TextBlock Text="Mais usados" Foreground="#8A94A3" FontSize="13" Margin="0,0,0,4"/>
-          <StackPanel x:Name="Usados"/>
-        </StackPanel>
-      </ScrollViewer>
-      <ScrollViewer x:Name="PagOpcoes" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
-        <StackPanel>
-          <TextBlock x:Name="TituloSecao" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,10"/>
-          <StackPanel x:Name="Opcoes"/>
-        </StackPanel>
-      </ScrollViewer>
-      <DockPanel x:Name="PagTarefa" Visibility="Collapsed">
-        <TextBlock x:Name="TituloTarefa" DockPanel.Dock="Top" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,0,0,10"/>
-        <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
-          <Button x:Name="Principal" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#3D62E6" Foreground="#FFFFFF"/>
-          <Button x:Name="Secundario" DockPanel.Dock="Right" Style="{StaticResource Botao}"/>
-          <TextBlock x:Name="Estado" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#8A94A3" AutomationProperties.LiveSetting="Polite"/>
+    <Grid Grid.Column="1" Margin="28,22,20,20">
+      <DockPanel x:Name="PagInicio">
+        <TextBlock DockPanel.Dock="Top" Text="O que est&#225; acontecendo?" Style="{StaticResource Titulao}" FontSize="27"/>
+        <TextBlock DockPanel.Dock="Top" Text="Escolha o problema e siga o caminho at&#233; resolver." Foreground="#A3AEBD" Margin="0,4,0,14"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="0,0,8,0">
+          <UniformGrid x:Name="Problemas" Columns="3" Margin="0,0,-8,0"/>
+          <Border Background="#10151F" CornerRadius="14" Padding="18,14" Margin="0,12,0,0"><StackPanel>
+            <DockPanel><Button x:Name="DadosChamado" DockPanel.Dock="Right" Content="Copiar dados do chamado" Style="{StaticResource Link}" Margin="12,0,0,0"/>
+              <TextBlock x:Name="Equipamento" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap"/></DockPanel>
+            <UniformGrid x:Name="Dados" Columns="3" Margin="0,6,0,0"/>
+          </StackPanel></Border>
+        </StackPanel></ScrollViewer>
+      </DockPanel>
+      <DockPanel x:Name="PagOpcoes" Visibility="Collapsed">
+        <TextBlock x:Name="TituloSecao" DockPanel.Dock="Top" Style="{StaticResource Titulao}" Margin="0,0,0,14"/>
+        <ScrollViewer x:Name="RolaOpcoes" VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Opcoes" Margin="0,0,8,0"/></ScrollViewer>
+      </DockPanel>
+      <DockPanel x:Name="PagCaminho" Visibility="Collapsed">
+        <Button x:Name="OutroProblema" DockPanel.Dock="Top" Content="&#x2039; Problemas" Style="{StaticResource Link}" FontSize="13.5"/>
+        <TextBlock x:Name="TituloCaminho" DockPanel.Dock="Top" Style="{StaticResource Titulao}"/>
+        <TextBlock x:Name="SubCaminho" DockPanel.Dock="Top" Foreground="#A3AEBD" TextWrapping="Wrap" Margin="0,4,0,16"/>
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,14,8,0">
+          <Button x:Name="Seguir" DockPanel.Dock="Right" Style="{StaticResource Botao}" Background="#3D62E6" Foreground="#FFFFFF"/>
+          <Button x:Name="Resolvido" DockPanel.Dock="Right" Content="Resolvido" Style="{StaticResource Botao}"/>
+          <TextBlock/>
         </DockPanel>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel x:Name="Passos" Margin="0,0,8,0"/></ScrollViewer>
+      </DockPanel>
+      <DockPanel x:Name="PagTarefa" Visibility="Collapsed" Margin="0,0,8,0">
+        <WrapPanel x:Name="Trilha" DockPanel.Dock="Top" Margin="0,0,0,12" Visibility="Collapsed"/>
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+          <Grid x:Name="Palco" DockPanel.Dock="Left" Width="64" Height="64" Margin="0,0,16,0">
+            <Ellipse x:Name="Onda" Width="46" Height="46" StrokeThickness="2" Opacity="0" RenderTransformOrigin="0.5,0.5"/>
+            <Ellipse x:Name="Disco" Width="58" Height="58" RenderTransformOrigin="0.5,0.5"/>
+            <TextBlock x:Name="Icone" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="26" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Path x:Name="Certo" Data="M 20,33 L 29,42 L 45,24" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeDashArray="12" StrokeDashOffset="12" Visibility="Collapsed"/>
+          </Grid>
+          <Button x:Name="Copiar" DockPanel.Dock="Right" Content="Copiar texto" Style="{StaticResource Link}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+          <StackPanel VerticalAlignment="Center"><TextBlock x:Name="TituloTarefa" Style="{StaticResource Titulao}" FontSize="22"/><TextBlock x:Name="Fase" Style="{StaticResource Corta}" FontSize="13" MaxHeight="36" Margin="0,2,0,0"/></StackPanel>
+        </DockPanel>
+        <DockPanel DockPanel.Dock="Bottom" MinHeight="36" Margin="0,14,0,0">
+          <Button x:Name="Principal" DockPanel.Dock="Right" RenderTransformOrigin="0.5,0.5" Stylus.IsPressAndHoldEnabled="False"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource Botao}"><Setter Property="Foreground" Value="#FFFFFF"/></Style></Button.Style></Button>
+          <Button x:Name="Secundario" DockPanel.Dock="Right" Style="{StaticResource Botao}"/>
+          <TextBlock x:Name="Estado" Style="{StaticResource Corta}" VerticalAlignment="Center" MaxHeight="58" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+        <WrapPanel x:Name="Atalhos" DockPanel.Dock="Bottom" Margin="0,12,0,-4" Visibility="Collapsed"/>
+        <Border x:Name="Folha" DockPanel.Dock="Bottom" CornerRadius="14" Padding="18,14" Margin="0,12,0,0" BorderThickness="1" Visibility="Collapsed"><StackPanel>
+          <TextBlock x:Name="PergTexto" FontSize="16" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap" AutomationProperties.LiveSetting="Assertive"/>
+          <TextBlock x:Name="PergEfeito" TextWrapping="Wrap" Margin="0,5,0,0"/>
+          <Border x:Name="Contagem" Height="4" CornerRadius="2" Background="#FFB340" Margin="0,12,0,0" RenderTransformOrigin="0,0.5" Visibility="Collapsed"/>
+        </StackPanel></Border>
         <DockPanel x:Name="PagMarcados" DockPanel.Dock="Bottom" Margin="0,12,0,0" Visibility="Collapsed">
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
             <Button x:Name="Desmarcar" DockPanel.Dock="Right" Content="Desmarcar todos" Style="{StaticResource Link}"/>
-            <TextBlock Text="Selecionados" FontSize="12.5" Foreground="#8A94A3"/>
+            <TextBlock Text="Selecionados" FontSize="12.5" Foreground="#A3AEBD" VerticalAlignment="Center"/>
           </DockPanel>
-          <ScrollViewer MaxHeight="66" VerticalScrollBarVisibility="Auto"><WrapPanel x:Name="Marcados"/></ScrollViewer>
+          <ScrollViewer MaxHeight="66" VerticalScrollBarVisibility="Auto" Focusable="False"><WrapPanel x:Name="Marcados"/></ScrollViewer>
         </DockPanel>
+        <Border x:Name="Andamento" DockPanel.Dock="Top" Height="5" CornerRadius="2.5" Background="#1C2534" Margin="0,0,0,12" Visibility="Collapsed"><Border x:Name="Barrinha" CornerRadius="2.5" Background="#7C9BFF" RenderTransformOrigin="0,0.5"/></Border>
         <Grid>
           <Grid.RowDefinitions><RowDefinition x:Name="LinhaSaida"/><RowDefinition x:Name="LinhaLista" Height="Auto"/></Grid.RowDefinitions>
-          <RichTextBox x:Name="Saida" IsReadOnly="True" Background="#0C1524" Foreground="#D5DBE3" BorderThickness="0" Padding="8" FontFamily="Consolas" FontSize="13" VerticalScrollBarVisibility="Auto"/>
+          <Border x:Name="CaixaSaida" Background="#10151F" CornerRadius="14" BorderThickness="1" Padding="5,7">
+            <Border.Style><Style TargetType="Border"><Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#7C9BFF"/></Trigger></Style.Triggers></Style></Border.Style>
+            <RichTextBox x:Name="Saida" AutomationProperties.Name="Resultado" IsReadOnly="True" Background="Transparent" Foreground="#E8ECF2" BorderThickness="0" Padding="8,4" FontSize="13.5" VerticalScrollBarVisibility="Auto"/></Border>
           <DockPanel x:Name="PagLista" Grid.Row="1" Visibility="Collapsed">
-            <TextBlock x:Name="Pergunta" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,8,0,8"/>
-            <TextBox x:Name="Campo" DockPanel.Dock="Top" Background="#0C1524" Foreground="#FFFFFF" CaretBrush="#FFFFFF" BorderBrush="#2A3A5C" Padding="8,6" Margin="0,0,0,8"/>
-            <PasswordBox x:Name="Senha" DockPanel.Dock="Top" Background="#0C1524" Foreground="#FFFFFF" CaretBrush="#FFFFFF" BorderBrush="#2A3A5C" Padding="8,6" Margin="0,0,0,8"/>
-            <ScrollViewer VerticalScrollBarVisibility="Auto">
-              <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#8A94A3" Margin="0,12,8,0"/></StackPanel>
+            <TextBlock x:Name="Pergunta" DockPanel.Dock="Top" TextWrapping="Wrap" FontSize="15" Margin="0,10,0,10"/>
+            <TextBox x:Name="Campo" DockPanel.Dock="Top" Style="{StaticResource Caixa}" CaretBrush="#FFFFFF" Padding="12,9" Margin="0,0,0,10"/>
+            <PasswordBox x:Name="Senha" DockPanel.Dock="Top" Style="{StaticResource Caixa}" CaretBrush="#FFFFFF" Padding="12,9" Margin="0,0,0,10"/>
+            <ScrollViewer x:Name="RolaLista" VerticalScrollBarVisibility="Auto" Focusable="False">
+              <StackPanel><StackPanel x:Name="Lista"/><TextBlock x:Name="Notas" TextWrapping="Wrap" FontSize="12.5" Foreground="#A3AEBD" Margin="4,10,8,0"/></StackPanel>
             </ScrollViewer>
           </DockPanel>
         </Grid>
       </DockPanel>
     </Grid>
+    <Border x:Name="Moldura" Grid.ColumnSpan="2" BorderBrush="#FF6961" BorderThickness="3" Opacity="0" IsHitTestVisible="False"/>
   </Grid>
 </Window>
 '@
 
-# Roda na thread da janela. $Elo = o que as duas pontas compartilham. Textos daqui sem acento de proposito (arquivo ASCII).
+# Roda na thread da janela. $Elo = o que as duas pontas compartilham. Texto fixo com acento vem de $Elo.Txt (arquivo ASCII).
 $TT_JanelaCodigo = {
   function Texto([string]$Txt, [string]$Tom = 'texto', [double]$Tam = 14) {
     $t = New-Object Windows.Controls.TextBlock
     $t.Text = $Txt; $t.Foreground = $pincel[$Tom]; $t.FontSize = $Tam; $t.TextWrapping = 'Wrap'; $t
   }
-  # Numero ou letra, nome + detalhe, e o estado a direita: o mesmo desenho para opcoes e para itens de marcar
-  function Conteudo($X, [string]$Tecla) {
+  function Glifo([string]$Hex) { [string][char][Convert]::ToInt32($Hex, 16) }
+  function Desenho([string]$Hex, [string]$Tom, [double]$Tam) { $t = Texto (Glifo $Hex) $Tom $Tam; $t.FontFamily = $c.Icone.FontFamily; $t.HorizontalAlignment = 'Center'; $t.VerticalAlignment = 'Center'; $t }
+  function Moldar($Dentro, $Fundo, [double]$Raio, [string]$Folga) { $b = New-Object Windows.Controls.Border; $b.Background = $Fundo; $b.CornerRadius = $Raio; $b.Padding = $Folga; $b.VerticalAlignment = 'Center'; $b.Child = $Dentro; $b }
+  function Lado($El, [string]$Onde, [string]$Margem) { $El.Margin = $Margem; [Windows.Controls.DockPanel]::SetDock($El, $Onde); $El }
+  function Ficha([string]$Hex, [string]$Tom) { $f = Moldar (Desenho $Hex $Tom 17) $fraco[$Tom] 10 '0'; $f.Width = 36; $f.Height = 36; $f }
+  # Icone, nome + detalhe, estado e tecla a direita: o mesmo desenho para problemas, opcoes e itens de marcar
+  function Conteudo($X, [string]$Tecla, $Icone) {
     $d = New-Object Windows.Controls.DockPanel
-    if ($Tecla) { $k = Texto $Tecla ciano; $k.Width = 26; $k.VerticalAlignment = 'Center'; [void]$d.Children.Add($k) }
-    if ($X.Estado) { $n = Texto $X.Estado $X.Cor 12.5; $n.VerticalAlignment = 'Center'; $n.Margin = '12,0,0,0'; [Windows.Controls.DockPanel]::SetDock($n, 'Right'); [void]$d.Children.Add($n) }
-    $p = New-Object Windows.Controls.StackPanel; $p.VerticalAlignment = 'Center'; [void]$p.Children.Add((Texto $X.Nome))
+    if ($Icone) { [void]$d.Children.Add((Lado $Icone Left '0,0,12,0')) }
+    if ($Tecla) { [void]$d.Children.Add((Lado (Moldar (Texto $Tecla dim 12.5) $pincel.tecla 6 '8,2') Right '12,0,0,0')) }
+    if ($X.Estado) { [void]$d.Children.Add((Lado (Moldar (Texto $X.Estado $X.Cor 12.5) $pincel.tecla 10 '10,3') Right '12,0,0,0')) }
+    $p = New-Object Windows.Controls.StackPanel; $p.VerticalAlignment = 'Center'; $n = Texto $X.Nome; $n.FontWeight = 'SemiBold'; [void]$p.Children.Add($n)
     if ($X.Detalhe) { [void]$p.Children.Add((Texto $X.Detalhe $(if ($X.Risco) { 'aviso' } else { 'dim' }) 12.5)) }
+    if ($X.Perigo) { [void]$p.Children.Add((Texto $X.Perigo erro 12.5)) }
     [void]$d.Children.Add($p); $d
   }
-  function Peca([string]$Tipo, [string]$Estilo, $Marca, $Dentro, [string]$Nome) {
+  function Peca([string]$Tipo, [string]$Estilo, $Marca, $Dentro, [string]$Nome, $X) {   # $X: estado, detalhe e perigo para o leitor de tela
     $b = New-Object "Windows.Controls.$Tipo"; $b.Style = $w.FindResource($Estilo); $b.Tag = $Marca; $b.Content = $Dentro
-    [Windows.Automation.AutomationProperties]::SetName($b, $Nome); $b
+    [Windows.Automation.AutomationProperties]::SetName($b, $Nome); [Windows.Automation.AutomationProperties]::SetHelpText($b, (@($X.Estado, $X.Detalhe, $X.Perigo | Where-Object { $_ }) -join '. ')); $b
   }
+  # O leitor de tela so le o texto que mudou se for avisado (evento do .NET 4.7.1; sem ele, nada muda)
+  function Avisa($El) { try { [Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($El).RaiseAutomationEvent('LiveRegionChanged') } catch { } }
   function Mostra([string]$Nome, $Sim) { $c[$Nome].Visibility = $(if ($Sim) { 'Visible' } else { 'Collapsed' }) }
-  function Pagina([string]$Nome) { foreach ($n in 'PagInicio', 'PagOpcoes', 'PagTarefa') { Mostra $n ($n -eq $Nome) } }
-  # Com uma lista na tela, o que a opcao ja escreveu fica em cima dela, com altura limitada
+
+  # ---- movimento. $V = um valor (vai ate ele) ou varios (passa por todos). $Modo: sempre, mola, quica, reto.
+  # Sem animacao (Windows com elas desligadas, area de trabalho remota, video sem aceleracao) tudo aparece ja no estado final.
+  function Eixo($El) {
+    if ($El.RenderTransform -isnot [Windows.Media.TransformGroup]) {
+      $g = New-Object Windows.Media.TransformGroup; foreach ($t in 'Scale', 'Rotate', 'Translate') { $g.Children.Add((New-Object "Windows.Media.${t}Transform")) }
+      $El.RenderTransform = $g
+    }
+    $El.RenderTransform.Children
+  }
+  function Anima($El, [string]$P, [double[]]$V, [int]$Ms, [string]$Modo) {
+    if ($P -eq 'S') { Anima $El SX $V $Ms $Modo; Anima $El SY $V $Ms $Modo; return }
+    $e, $dp = $props[$P]; $alvo = $(if ($e -ge 0) { (Eixo $El)[$e] } else { $El })
+    if (-not $mexe -or -not $Ms) { $alvo.BeginAnimation($dp, $null); if ($Modo -ne 'sempre') { $alvo.SetValue($dp, $V[-1]) }; return }
+    $a = New-Object Windows.Media.Animation.DoubleAnimationUsingKeyFrames; $a.Duration = [TimeSpan]::FromMilliseconds($Ms)
+    $s = $(switch ($Modo) { 'mola' { New-Object Windows.Media.Animation.BackEase } 'quica' { New-Object Windows.Media.Animation.BounceEase -Property @{ Bounces = 2; Bounciness = 3 } } 'reto' { $null } 'sempre' { New-Object Windows.Media.Animation.SineEase -Property @{ EasingMode = 'EaseInOut' } } default { New-Object Windows.Media.Animation.CubicEase } })
+    for ($i = 0; $i -lt $V.Count; $i++) {
+      $q = New-Object Windows.Media.Animation.EasingDoubleKeyFrame; $q.Value = $V[$i]; $q.EasingFunction = $s
+      $q.KeyTime = [Windows.Media.Animation.KeyTime]::FromPercent($(if ($V.Count -gt 1) { $i / ($V.Count - 1) } else { 1 })); [void]$a.KeyFrames.Add($q)
+    }
+    if ($Modo -eq 'sempre') { $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever; [Windows.Media.Animation.Timeline]::SetDesiredFrameRate($a, 30) }   # leve no acesso remoto
+    $alvo.BeginAnimation($dp, $a)
+  }
+  function Chega($El, [string]$Eixo, [double]$De) { Anima $El $Eixo $De, 0 220; Anima $El O 0, 1 180 }
+  function Treme($El) { Anima $El X 0, -7, 6, -4, 3, 0 340 reto }
+  function Calma {
+    foreach ($p in 'X', 'Y', 'G') { Anima $c.Icone $p 0 0 }; Anima $c.Icone S 1 0; Anima $c.Icone O 1 0
+    Anima $c.Onda O 0 0; Anima $c.Onda S 1 0; Anima $c.Moldura O 0 0; Anima $c.Principal S 1 0
+  }
+  function Cena([string]$Hex, [string]$Tom) {
+    Calma; Mostra Certo $false; Mostra Icone $true; $c.Icone.RenderTransformOrigin = '0.5,0.5'
+    $c.Icone.Text = Glifo $Hex; $c.Icone.Foreground = $pincel[$Tom]; $c.Disco.Fill = $fraco[$Tom]; $c.Onda.Stroke = $pincel[$Tom]
+  }
+  # O movimento da opcao: so enquanto ela trabalha. Parado = esperando o analista.
+  function Mexer {
+    $x = $Elo.Cenas[$st.Tecla]; Cena $x.Icone azul
+    $c.Icone.RenderTransformOrigin = $x.Origem; Anima $c.Icone $x.Eixo $x.Passos $x.Ms sempre
+  }
+
+  # ---- paginas
+  function Pagina([string]$Nome, [double]$De = 14) {
+    foreach ($n in 'PagInicio', 'PagOpcoes', 'PagCaminho', 'PagTarefa') { Mostra $n ($n -eq $Nome) }
+    Chega $c[$Nome] X $De
+  }
+  # Com uma lista na tela, o que a opcao ja escreveu fica em cima dela, com altura limitada; em janela baixa a lista tem preferencia
   function Area([bool]$Lista) {
-    Mostra PagLista $Lista; Mostra Saida (-not $Lista -or $st.Linhas)
+    Mostra PagLista $Lista; Mostra CaixaSaida $c.Saida.Document.Blocks.Count
     $c.LinhaSaida.Height = $(if ($Lista) { 'Auto' } else { '*' }); $c.LinhaLista.Height = $(if ($Lista) { '*' } else { 'Auto' })
-    $c.Saida.MaxHeight = $(if ($Lista) { 215 } else { [double]::PositiveInfinity })
-    if (-not $Lista) { Mostra PagMarcados $false }
+    $c.CaixaSaida.MaxHeight = $(if ($Lista) { [math]::Max(60.0, [math]::Min(215.0, $w.ActualHeight - 505)) } else { [double]::PositiveInfinity })
+    Mostra PagMarcados ($Lista -and $st.Marcar -and $w.ActualHeight -ge 560)   # em janela baixa o espaco e da lista; o botao diz quantos sao
   }
   # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem; vazio = trabalhando.
   function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
-    $st.Espera = $Espera; $st.Prazo = $null; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
+    $st.Espera = $Espera; $st.Prazo = $null; $st.Arma = ''; $st.Perigo = $false; $st.Desde = Get-Date; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
     foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; Mostra $x[0] $x[1] }
-    $c.Principal.IsDefault = $Espera -ne 'pergunta'   # Enter nunca confirma um Sim sem querer
-    $c.Menu.IsEnabled = $Espera -in 'lista', 'escolha', 'campo', 'continua', 'fim'
+    $c.Principal.Background = $pincel.botao; Mostra Folha $false; Mostra Contagem $false; Mostra Andamento $false; Mostra Atalhos $false; Mostra Copiar ($Espera -eq 'fim' -and $st.Linhas); Calma
+    $c.Principal.IsDefault = $Espera -notin 'pergunta', 'fechar'   # Enter nunca confirma um Sim sem querer
+    $c.Menu.IsEnabled = $Espera -in 'lista', 'escolha', 'campo', 'continua', 'fim'; [Windows.Automation.AutomationProperties]::SetHelpText($c.Secundario, '')
   }
-  function Trabalhando([string]$Txt = 'Trabalhando') { $st.Inicio = Get-Date; $st.Pct = ''; $st.Fazendo = $Txt; Barra "$Txt..." dim '' '' '' }
+  # A tela acabou de trocar: este clique ou tecla ainda era para a anterior (duplo clique, S a mais). Relogio atrasado nao trava.
+  function Cedo { $q = ((Get-Date) - $st.Desde).TotalMilliseconds; $q -ge 0 -and $q -lt 500 }
+  function Tempo([int]$S) { "$(if ($S -ge 60) { "$([math]::Floor($S / 60)) min " })$($S % 60) s" }
+  function Pausa { if ($st.Inicio) { $st.Soma += $st.Inicio.Elapsed.TotalSeconds }; $st.Inicio = $null }
+  function Trabalhando([string]$Txt = 'Trabalhando') { Pausa; $st.Inicio = [Diagnostics.Stopwatch]::StartNew(); $st.Fazendo = $Txt; $st.Pct = ''; Barra "$Txt..." dim '' '' ''; Mexer }   # cronometro: a opcao H muda a hora do Windows
   # Respondeu: a contagem recomeca e o PowerShell segue
-  function Responder($R) { Area $false; Trabalhando; $Elo.Respostas.Add($R) }
+  function Responder($R) {
+    if ($st.Espera -eq 'lista' -or ($R -eq 's' -and $st.Muda -and -not $st.Mudou)) { $st.Pior = 0; $st.Frase = ''; $st.Mudou = $st.Espera -eq 'pergunta' }   # daqui em diante conta o resultado da acao
+    Area $false; Trabalhando; $Elo.Respostas.Add($R)
+  }
+  function Esperar { Barra "$($st.Fazendo)..." dim $(if ($st.Antes) { 'Parar' }) '' $st.Antes; Mexer }   # desistiu de fechar: a tarefa segue como estava
   function Cancelar { if ($st.Espera -ne 'pergunta') { $st.Cancelou = $true }; Responder '0' }
-  function Abrir([string]$Tecla) { if (-not $st.Ocupado) { $st.Ocupado = $true; $Elo.Pedidos.Add($Tecla) } }
+  function Abrir([string]$Tecla, [int]$Passo = -1) {
+    if ($st.Ocupado) { return }
+    # Aberta de dentro do caminho (tecla ou atalho do resultado): conta como o passo dela que falta fazer, e Voltar volta ao caminho
+    $st.Rota = $c.PagCaminho.Visibility -eq 'Visible' -or ($c.PagTarefa.Visibility -eq 'Visible' -and $st.Rota)
+    if ($st.Rota) { for ($k = 0; $k -lt $st.Cam.Passos.Count -and $Passo -lt 0; $k++) { if ($st.Cam.Passos[$k].Id -eq $Tecla -and -not $st.Res[$k]) { $Passo = $k } } }
+    $st.Ocupado = $true; $st.Passo = $Passo; $st.Fim = $false; $Elo.Pedidos.Add($Tecla)
+  }
   function Secao {
     if ($st.Espera -in 'lista', 'escolha', 'campo', 'continua') { $st.Ir = $true; Cancelar; return }   # sai da opcao; a pagina abre quando ela terminar
     if ($st.Ocupado) { return }
-    $i = $c.Menu.SelectedIndex
-    if ($i -le 0) { Pagina PagInicio; return }
+    $i = $c.Menu.SelectedIndex; $st.Espera = 'fim'
+    if ($i -le 0) { Problemas; Pagina PagInicio; return }
     $x = $Elo.Secoes[$i - 1]; $c.TituloSecao.Text = $x.Nome; $c.Opcoes.Children.Clear()
-    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id) $o.Nome)) }
-    Pagina PagOpcoes
+    foreach ($o in $x.Itens) { [void]$c.Opcoes.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id (Ficha $Elo.Cenas[$o.Id].Icone azul)) $o.Nome $o)) }
+    $c.RolaOpcoes.ScrollToTop(); Pagina PagOpcoes
   }
+
+  # ---- caminho: do problema ao chamado. $st.Cam = o problema; $st.Res = como cada passo terminou; $st.Fim = o analista disse que resolveu
+  function Problemas {
+    $c.Problemas.Children.Clear()
+    foreach ($p in $Elo.Problemas) {
+      $aqui = $st.Cam -eq $p; $x = @{ Nome = $p.Nome; Detalhe = $(if ($aqui) { $Elo.Txt.andamento -f @($st.Res | Where-Object { $_ }).Count, $p.Passos.Count } else { $p.Detalhe }) }
+      $b = Peca Button Linha $p (Conteudo $x '' (Ficha $p.Icone $(if ($aqui) { 'ok' } else { 'azul' }))) $p.Nome $x; $b.Margin = '0,0,8,8'
+      if ($aqui) { $b.BorderBrush = $pincel.ok }; [void]$c.Problemas.Children.Add($b)
+    }
+  }
+  function Proximo { if ($st.Fim) { return -1 }; for ($i = 0; $i -lt $st.Cam.Passos.Count; $i++) { if (-not $st.Res[$i]) { return $i } }; -1 }
+  function NomeOpcao([string]$Tecla) { @($todas | Where-Object { $_.Id -eq $Tecla })[0].Nome }
+  function Sinal($R, [bool]$Atual) {   # ok, aviso, erro, atual ou por fazer
+    if ($R) { Desenho @{ ok = 'E73E'; aviso = 'E7BA'; erro = 'E783' }[$R] $R 14 } else { $e = New-Object Windows.Shapes.Ellipse; $e.Width = $e.Height = 10; $e.StrokeThickness = 2; $e.Stroke = $pincel[$(if ($Atual) { 'azul' } else { 'dim' })]; if ($Atual) { $e.Fill = $pincel.azul }; $e }
+  }
+  function Caminho([double]$De = 14) {
+    $p = $st.Cam; $n = Proximo; $c.TituloCaminho.Text = $p.Nome; $c.Passos.Children.Clear(); $i = 0
+    $c.SubCaminho.Text = $(if ($n -lt 0) { $Elo.Txt.fimCaminho } else { $Elo.Txt.subCaminho })
+    foreach ($s in $p.Passos) {
+      $sin = New-Object Windows.Controls.Grid; $sin.Width = 20; [void]$sin.Children.Add((Sinal $st.Res[$i] ($i -eq $n))); $sin.VerticalAlignment = 'Center'
+      $x = @{ Nome = NomeOpcao $s.Id; Detalhe = $s.Porque; Estado = $(if ($st.Res[$i]) { $Elo.Txt["passo$($st.Res[$i])"] }); Cor = $st.Res[$i] }
+      $b = Peca Button Linha $i (Conteudo $x $s.Id $sin) $x.Nome $x; if ($i -eq $n) { $b.Background = $pincel.escolhido }
+      [void]$c.Passos.Children.Add($b); if ($i -lt 12) { Anima $b O 0, 1 (140 + 45 * $i) }; $i++
+    }
+    Mostra Resolvido ($n -ge 0 -and $n -lt $p.Passos.Count - 1)
+    $c.Seguir.Content = $(if ($n -lt 0) { $Elo.Txt.novo } else { "Abrir $($p.Passos[$n].Id)  $([char]0xB7)  $(NomeOpcao $p.Passos[$n].Id)" }); $c.Seguir.Tag = $n
+    Pagina PagCaminho $De; [void]$c.Seguir.Focus(); if ($n -ge 0) { $c.Passos.Children[$n].BringIntoView() }
+  }
+  function Trilha {   # os passos em miniatura, no alto da tarefa
+    $c.Trilha.Children.Clear(); Mostra Trilha ($st.Passo -ge 0); if ($st.Passo -lt 0) { return }
+    $t = Texto "$($st.Cam.Nome)  $([char]0xB7)  $($Elo.Txt.passoDe -f ($st.Passo + 1), $st.Cam.Passos.Count)" dim 12.5; $t.Margin = '0,0,12,0'; [void]$c.Trilha.Children.Add($t)
+    for ($i = 0; $i -lt $st.Cam.Passos.Count; $i++) { $s = Sinal $st.Res[$i] ($i -eq $st.Passo); $s.VerticalAlignment = 'Center'; $s.Margin = '0,0,7,0'; [void]$c.Trilha.Children.Add($s) }
+  }
+  function Encerrar { Abrir 'T' ($st.Cam.Passos.Count - 1); $st.Fim = $true }
+  function Novo { $st.Cam = $null; $st.Passo = -1; $c.Menu.SelectedIndex = 0; Secao }
+  function Voltar { if ($st.Rota) { Caminho -14 } else { Secao } }
+  function Seguir { $n = Proximo; if ($n -lt 0) { Novo } else { Abrir $st.Cam.Passos[$n].Id $n } }
+
   # O Windows pode abrir a janela atras do terminal; ligar e desligar o Topmost traz para a frente
   function Frente { $w.WindowState = 'Normal'; $w.Topmost = $true; [void]$w.Activate(); $w.Topmost = $false }
   function NomeDe($X) { [Windows.Automation.AutomationProperties]::GetName($X) }
@@ -3759,13 +4017,14 @@ $TT_JanelaCodigo = {
   function Separar($X) {
     if ($st.Quieto) { return }
     $sai = @($c.Lista.Children | Where-Object { $_.IsChecked -and "$($_.Tag)" -in $st.Fora["$($X.Tag)"] })
-    if ($sai) { $st.Quieto = $true; foreach ($k in $sai) { $k.IsChecked = $false }; $st.Quieto = $false }
-    $c.Estado.Text = $(if ($sai) { $Elo.Troca -f (NomeDe $X), (@($sai | ForEach-Object { NomeDe $_ }) -join ', ') } else { '' })
+    if ($sai) { $st.Quieto = $true; foreach ($k in $sai) { $k.IsChecked = $false; Treme $k }; $st.Quieto = $false }
+    $c.Estado.Text = $(if ($sai) { $Elo.Txt.troca -f (NomeDe $X), (@($sai | ForEach-Object { NomeDe $_ }) -join ', ') } else { '' })
   }
   function Montar($m) {
-    $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $c.Pergunta.Text = $m.Pergunta; $st.Inicio = $null; $st.Cancelou = $false
-    Mostra Pergunta $m.Pergunta; Mostra Campo ($m.Busca -or ($m.T -eq 'campo' -and -not $m.Senha)); Mostra Senha $m.Senha; Mostra PagMarcados ($m.T -eq 'lista')
-    $st.Espera = ''; $c.Campo.Text = $m.Padrao; Area $true
+    $c.Lista.Children.Clear(); $c.Notas.Text = $m.Notas; $c.Pergunta.Text = $m.Pergunta; Pausa; $st.Cancelou = $false
+    Mostra Pergunta $m.Pergunta; Mostra Campo ($m.Busca -or ($m.T -eq 'campo' -and -not $m.Senha)); Mostra Senha $m.Senha; $st.Marcar = $m.T -eq 'lista'
+    foreach ($x in $c.Campo, $c.Senha) { [Windows.Automation.AutomationProperties]::SetName($x, "$($m.Pergunta)") }
+    $st.Espera = ''; $c.Campo.Text = $m.Padrao; Area $true; $c.RolaLista.ScrollToTop(); Chega $c.PagLista Y 16
   }
   # Linha com Acoes: o botao direito abre o menu sozinho; o clique e o teclado passam por Escolher
   function MenuDe($X) {
@@ -3781,40 +4040,107 @@ $TT_JanelaCodigo = {
     if (-not $B.ContextMenu) { Responder $B.Tag; return }
     $B.ContextMenu.PlacementTarget = $B; $B.ContextMenu.Placement = $(if ($B.IsMouseOver) { 'MousePoint' } else { 'Bottom' }); $B.ContextMenu.IsOpen = $true
   }
-  function Titulo([string]$Txt) { $t = Texto $Txt ciano 13; $t.Margin = '0,12,0,4'; [void]$c.Lista.Children.Add($t) }
-  function Paragrafo { $p = New-Object Windows.Documents.Paragraph; $p.Margin = '0'; $c.Saida.Document.Blocks.Add($p); $st.Par = $p; $p }
-  function Trecho([string]$Txt, [string]$Tom) { $r = New-Object Windows.Documents.Run $Txt; $r.Foreground = $pincel[$Tom]; $r }
-  function Limpa { $c.Saida.Document.Blocks.Clear(); $st.Par = $null; $st.Linhas = 0 }
-  function Escreveu([string]$Tom) { $st.Linhas++; if ($Tom -ne 'dim') { $st.Cancelou = $false } }
+  function Titulo([string]$Txt) { $t = Texto $Txt dim 13; $t.FontWeight = 'SemiBold'; $t.Margin = '4,12,0,6'; [void]$c.Lista.Children.Add($t) }
+
+  # ---- pergunta. Perigo pede dois toques: o primeiro arma e o botao enche, travado; so o segundo confirma. Segurar o botao
+  # seria mais curto, mas no acesso remoto o "soltar" pode se perder, e a acao se completaria sozinha.
+  function Perguntar($m, [string]$Espera) {
+    if ($Espera -eq 'fechar') { $st.Antes = $st.Espera } else { Pausa }
+    $st.Cancelou = $false; Area $false; $tom = $(switch ($m.Nivel) { 'perigo' { 'erro' } 'cuidado' { 'aviso' } default { 'azul' } })
+    Barra $Elo.Txt.teclas dim $m.Nao $m.Sim $Espera
+    $st.Perigo = $m.Nivel -eq 'perigo'; $st.Muda = $m.Nivel -in 'perigo', 'cuidado'; $st.Sim = $m.Sim
+    $c.PergTexto.Text = $m.Texto; $c.PergEfeito.Text = $m.Efeito; $c.PergEfeito.Foreground = $pincel[$(if ($st.Perigo) { 'erro' } else { 'dim' })]; Mostra PergEfeito $m.Efeito
+    $c.Folha.Background = $pincel[$(if ($st.Perigo) { 'fundoPerigo' } else { 'cartao' })]; $c.Folha.BorderBrush = $pincel[$tom]
+    Mostra Folha $true; Chega $c.Folha Y 28; Cena $(if ($st.Muda) { 'E7BA' } else { 'E9CE' }) $tom
+    if ($st.Perigo) {
+      Anima $c.Icone Y -34, 0 620 quica; Anima $c.Onda S 1, 1.45 1300 sempre; Anima $c.Onda O .9, 0 1300 sempre; Anima $c.Moldura O .25, .95, .25 1500 sempre
+      if (-not $mexe) { $c.Moldura.Opacity = .8 }
+      $g = New-Object Windows.Media.LinearGradientBrush; $g.StartPoint = '0,0'; $g.EndPoint = '1,0'
+      foreach ($s in @('perigoCheio', 0), @('perigoCheio', 0), @('perigoVazio', 0), @('perigoVazio', 1)) { $g.GradientStops.Add((New-Object Windows.Media.GradientStop $pincel[$s[0]].Color, $s[1])) }
+      $st.Enche = $g.GradientStops; $c.Principal.Background = $g
+    } elseif ($st.Muda) { Anima $c.Icone S 1, 1.25, 1 460 }
+    if ($m.Prazo) { $st.Prazo = (Get-Date).AddSeconds($m.Prazo); $st.PrazoTotal = $m.Prazo; Mostra Contagem $true; if ($mexe) { Anima $c.Contagem SX 1, 0 ($m.Prazo * 1000) reto } }
+    [Windows.Automation.AutomationProperties]::SetHelpText($c.Secundario, "$($m.Texto) $($m.Efeito)"); [void]$c.Secundario.Focus()
+  }
+  function Encher([double]$Ate, [int]$Ms) {
+    foreach ($i in 1, 2) {
+      if ($mexe -and $Ms) { $st.Enche[$i].BeginAnimation([Windows.Media.GradientStop]::OffsetProperty, (New-Object Windows.Media.Animation.DoubleAnimation $Ate, ([Windows.Duration][TimeSpan]::FromMilliseconds($Ms)))) }
+      else { $st.Enche[$i].BeginAnimation([Windows.Media.GradientStop]::OffsetProperty, $null); $st.Enche[$i].Offset = $Ate }
+    }
+  }
+  function Desarmar { $st.Arma = ''; Encher 0 200; Anima $c.Principal S 1 0; $c.Estado.Text = $Elo.Txt.desarmou; Avisa $c.Estado }
+  function Confirmar {
+    if (Cedo) { return }
+    if (-not $st.Perigo) { Sim; return }
+    switch ($st.Arma) {
+      '' { $st.Arma = 'enchendo'; $st.ArmaT = Get-Date; Encher 1 1200; $c.Estado.Text = $Elo.Txt.lendo; Avisa $c.Estado; Treme $c.Folha }
+      'enchendo' { Treme $c.Principal }
+      'pronto' { Sim }
+    }
+  }
+  function Sim { if ($st.Espera -eq 'fechar') { Matar } else { Responder 's' } }
+  function Armou { $st.Arma = 'pronto'; $st.ArmaT = Get-Date; Encher 1 0; $c.Estado.Text = $Elo.Txt.armou; Avisa $c.Estado; Anima $c.Principal S 1, 1.05, 1 900 sempre }
+  # Tarefa travada nao pode prender o tecnico: encerra este PowerShell a forca, porque quem trabalha pode estar preso dentro do
+  # Windows. Antes traz o terminal de volta, senao ele ficaria escondido para sempre.
+  function Matar {
+    if ($Elo.Log) { try { Add-Content -Path $Elo.Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  Fechado a forca durante: {1}" -f (Get-Date), $c.TituloTarefa.Text) -ErrorAction Stop } catch {} }
+    if ($Elo.Term) { [void][TT.Tela]::ShowWindow($Elo.Term.Janela, $Elo.Term.Volta) }
+    [Diagnostics.Process]::GetCurrentProcess().Kill()
+  }
+
+  # ---- resultado
+  function Pior([string]$Tom, [string]$Txt) {
+    $n = [array]::IndexOf(('', 'ok', 'aviso', 'erro'), $Tom); if ($n -lt 1 -or $n -lt $st.Pior) { return }
+    if ($n -gt $st.Pior) { $st.Frase = '' }; $st.Pior = $n; if ($Txt -and $Txt -ne 'Feito.' -and ($n -eq 1 -or -not $st.Frase)) { $st.Frase = $Txt }   # de aviso e erro vale o primeiro: os outros costumam ser consequencia
+  }
+  function Desfecho {
+    $r = @('ok', 'ok', 'aviso', 'erro')[$st.Pior]; Cena @{ ok = 'E73E'; aviso = 'E7BA'; erro = 'E783' }[$r] $r
+    if ($r -eq 'ok') { Mostra Icone $false; Mostra Certo $true; Anima $c.Certo D 12, 0 420; Anima $c.Disco S .6, 1 420 mola; Anima $c.Onda S 1, 1.5 700; Anima $c.Onda O .9, 0 700 }
+    elseif ($r -eq 'aviso') { Anima $c.Icone S .5, 1 420 mola } else { Treme $c.Palco }
+    $t = $Elo.Txt[$(if ($r -eq 'erro' -and $st.Tecla -in '1', '2', '3', '4', 'E') { 'achou' } else { $r })]
+    $c.Fase.Text = (@($t, ($st.Frase -replace '^falhou: '), $(if ([int]$st.Soma) { Tempo $st.Soma })) | Where-Object { $_ }) -join "  $([char]0xB7)  "; $c.Fase.Foreground = $pincel[$r]; $r
+  }
+  function Paragrafo { $p = New-Object Windows.Documents.Paragraph; $p.Margin = '0'; $c.Saida.Document.Blocks.Add($p); Mostra CaixaSaida $true; $st.Par = $p; $p }
+  function Trecho([string]$Txt, [string]$Tom, [string]$Fonte) { $r = New-Object Windows.Documents.Run $Txt; $r.Foreground = $pincel[$Tom]; if ($Fonte) { $r.FontFamily = $Fonte }; $r }
+  function Limpa { $c.Saida.Document.Blocks.Clear(); $st.Par = $null; $st.Linhas = 0; $st.Pior = 0; $st.Frase = ''; $st.Citadas = @() }
+  # A saida cita outra opcao ("opcao W")? No fim, ela vira um botao.
+  function Escreveu([string]$Tom, [string]$Txt) {
+    $st.Linhas++; if ($Tom -ne 'dim') { $st.Cancelou = $false }; if ($Txt -match '^\s*Cancelado\b') { $st.Cancelou = $true }   # recusou a confirmacao: nao e um resultado
+    foreach ($x in [regex]::Matches($Txt, '\bop\S{1,2}o ([A-Z1-9])\b')) { $k = $x.Groups[1].Value; if ($k -cne $st.Tecla -and $k -cnotin $st.Citadas -and $todas.Id -ccontains $k) { $st.Citadas += $k } }
+  }
   function Tratar($m) {
     if ($st.Ir -and $m.T -in 'lista', 'escolha', 'campo', 'continua') { $Elo.Respostas.Add('0'); return }
     switch ($m.T) {
       'dados' {
         foreach ($x in $m.Linhas) {
-          $g = $c.Dados; $g.RowDefinitions.Add((New-Object Windows.Controls.RowDefinition)); $l = $g.RowDefinitions.Count - 1; $k = 0
-          foreach ($t in (Texto $x.Rotulo dim), (Texto $x.Valor)) { $t.Margin = '0,3'; [Windows.Controls.Grid]::SetRow($t, $l); [Windows.Controls.Grid]::SetColumn($t, $k); [void]$g.Children.Add($t); $k = 1 }
+          $p = New-Object Windows.Controls.StackPanel; $p.Margin = '0,8,16,0'; [void]$p.Children.Add((Texto $x.Rotulo dim 12.5)); [void]$p.Children.Add((Texto $x.Valor))
+          if ($x.Uso) { $f = Moldar $null $pincel.tecla 2 '0'; $f.Height = 4; $f.Margin = '0,6,0,0'; $b = Moldar $null $pincel[$(if ($x.Uso -ge .93) { 'erro' } elseif ($x.Uso -ge .85) { 'aviso' } else { 'azul' })] 2 '0'; $b.Height = 4; $f.Child = $b; [void]$p.Children.Add($f); Anima $b SX 0, $x.Uso 900 }
+          [void]$c.Dados.Children.Add($p)
         }
       }
-      'inicio' { $st.Ocupado = $true; $st.Ir = $false; $st.Cancelou = $false; $c.TituloTarefa.Text = $m.Titulo; Limpa; Area $false; Trabalhando; Pagina PagTarefa }
+      'inicio' {
+        $st.Ocupado = $true; $st.Ir = $false; $st.Cancelou = $false; $st.Mudou = $false; $st.Tecla = $m.Tecla; $st.Inicio = $null; $st.Soma = 0; $st.Fez = 0
+        $c.TituloTarefa.Text = $m.Titulo; $c.Fase.Text = $m.Detalhe; $c.Fase.Foreground = $pincel.dim; Limpa; Trilha; Area $false; Trabalhando; Pagina PagTarefa
+      }
       'limpa' { Limpa }
       'estado' { $st.Fazendo = $m.Texto; if (-not $st.Espera) { $c.Estado.Text = "$($m.Texto)..." } }
-      'parar' { $i = $st.Inicio; Barra $c.Estado.Text dim 'Parar' '' 'parar'; $st.Inicio = $i }
+      'parar' { Barra $c.Estado.Text dim 'Parar' '' 'parar'; Mexer }
       'seg' {
         if (-not $st.Par) { [void](Paragrafo) }
-        $t = $m.Texto
-        if ($t.StartsWith("`r")) { $st.Par.Inlines.Clear(); $t = $t.TrimStart("`r") }   # linha que se atualiza no lugar
-        $st.Par.Inlines.Add((Trecho $t $m.Cor)); if ($m.Quebra) { $st.Par = $null }
-        if ($t.Trim()) { Escreveu $m.Cor }
+        $t = $m.Texto; $vivo = $t.StartsWith("`r")
+        if ($vivo) { $st.Par.Inlines.Clear(); $t = $t.TrimStart("`r"); $st.Vivo = $true }   # linha que se atualiza no lugar
+        $st.Par.Inlines.Add((Trecho $t $m.Cor 'Consolas')); if ($t.Trim()) { Escreveu $m.Cor $t; if (-not $st.Vivo) { Pior $m.Cor '' } }
+        if ($m.Quebra) { $st.Par = $null; $st.Vivo = $false }
       }
-      'pct' { $st.Pct = " ($($m.Valor)%)" }
+      'pct' { if ($st.Espera -in '', 'parar') { Mostra Andamento $true; Anima $c.Barrinha SX ([int]$m.Valor / 100) 300; $st.Pct = " ($($m.Valor)%)" } }
       'linha' {
         if ($m.Tipo -eq 'titulo' -and $m.Texto -eq $c.TituloTarefa.Text) { return }   # ja esta escrito no alto
         $p = Paragrafo; $st.Par = $null
-        if ($m.Tipo -eq 'titulo') { $p.Margin = '0,10,0,4'; $r = Trecho $m.Texto ciano; $r.FontWeight = 'Bold'; $p.Inlines.Add($r) }
+        if ($m.Tipo -eq 'titulo') { $p.Margin = '0,12,0,4'; $r = Trecho $m.Texto ciano; $r.FontWeight = 'SemiBold'; $r.FontSize = 15; $p.Inlines.Add($r) }
         else {
-          $s = @{ ok = 'OK  '; aviso = '!   '; erro = 'X   ' }[$m.Tipo]
-          if ($s) { $p.Inlines.Add((Trecho $s $m.Tipo)) }
-          $p.Inlines.Add((Trecho $m.Texto $(if ($m.Tipo -eq 'ok') { 'texto' } else { $m.Tipo }))); Escreveu $m.Tipo
+          $s = @{ ok = 'E73E'; aviso = 'E7BA'; erro = 'E783' }[$m.Tipo]; $p.Margin = '0,2'
+          if ($s) { $p.Inlines.Add((Trecho (Glifo $s) $m.Tipo $c.Icone.FontFamily.Source)); $p.Inlines.Add((Trecho '  ' texto)) }
+          $p.Inlines.Add((Trecho $m.Texto $(if ($m.Tipo -eq 'ok') { 'texto' } else { $m.Tipo }))); Escreveu $m.Tipo $m.Texto; Pior $m.Tipo $m.Texto; if ($m.Tipo -in 'ok', 'erro') { $st.Fez = $st.Pior }
         }
       }
       'lista' {
@@ -3822,7 +4148,7 @@ $TT_JanelaCodigo = {
         $g = ''
         foreach ($x in $m.Itens) {
           if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; Titulo $g }
-          $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k)
+          $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome $x; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k)
         }
         Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
         if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }   # o primeiro pode ser um titulo
@@ -3831,7 +4157,7 @@ $TT_JanelaCodigo = {
         Montar $m; $g = ''
         foreach ($x in $m.Itens) {
           if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; Titulo $g }
-          $b = Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome; if ($x.Acoes) { $b.ContextMenu = MenuDe $x }; [void]$c.Lista.Children.Add($b)
+          $b = Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome $x; if ($x.Acoes) { $b.ContextMenu = MenuDe $x }; [void]$c.Lista.Children.Add($b)
         }
         Barra '' dim $m.Voltar '' 'escolha'
         if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }
@@ -3840,21 +4166,24 @@ $TT_JanelaCodigo = {
         Montar $m; Barra '' dim 'Cancelar' 'OK' 'campo'
         if ($m.Senha) { $c.Senha.Clear(); [void]$c.Senha.Focus() } else { $c.Campo.SelectAll(); [void]$c.Campo.Focus() }
       }
-      'pergunta' {
-        $st.Inicio = $null; $st.Cancelou = $false; Area $false; Barra $m.Texto aviso $Elo.Nao 'Sim' 'pergunta'; $st.Texto = $m.Texto
-        if ($m.Prazo) { $st.Prazo = (Get-Date).AddSeconds($m.Prazo) }
-        [void]$c.Secundario.Focus()
-      }
+      'pergunta' { Perguntar $m 'pergunta' }
       'continua' {
-        if ($st.Cancelou) { $Elo.Respostas.Add('0'); return }
-        $st.Inicio = $null; Barra '' dim '' 'Continuar' 'continua'; [void]$c.Principal.Focus()
+        if ($st.Cancelou -or -not $st.Linhas) { $Elo.Respostas.Add('0'); return }   # nada para ler
+        Pausa; Barra '' dim '' 'Continuar' 'continua'; [void]$c.Principal.Focus()
       }
       'fim' {
-        $s = $(if ($st.Inicio) { [int]((Get-Date) - $st.Inicio).TotalSeconds } else { 0 })
-        $sai = $st.Ir -or $st.Cancelou -or -not $st.Linhas   # saiu sem fazer nada: volta direto para as opcoes
-        $st.Ocupado = $false; $st.Ir = $false; $st.Inicio = $null; Barra $(if ($s) { "Terminou em $s s" } else { 'Terminou' }) dim 'Copiar texto' 'Voltar' 'fim'
-        Mostra Aviso $m.Reiniciar
-        if ($sai) { Secao } else { [void]$c.Principal.Focus() }
+        Pausa
+        $sai = $st.Ir -or $st.Cancelou -or -not $st.Linhas   # saiu pelo Voltar ou sem fazer nada: volta direto para as opcoes
+        $st.Ocupado = $false; $foi = $st.Ir; $st.Ir = $false; Mostra Aviso $m.Reiniciar
+        # U e B so terminam pelo Voltar, e a N pode ser so a conferencia: o passo conta se algo ja deu certo ou errado
+        $prox = -1; $v = $(if ($sai) { $st.Fez } else { [math]::Max($st.Pior, 1) }); if ($v -and $st.Passo -ge 0) { $st.Res[$st.Passo] = @('', 'ok', 'aviso', 'erro')[$v]; $prox = Proximo; Trilha }
+        $b = $(if ($st.Passo -lt 0) { @($(if ($st.Tecla -ne 'T') { $Elo.Txt.dados }), 'Voltar') } elseif ($prox -lt 0) { @($Elo.Txt.verCaminho, $Elo.Txt.novo) }
+          else { $u = $prox -eq $st.Cam.Passos.Count - 1; @($(if ($u) { $Elo.Txt.verCaminho } else { 'Resolvido' }), "$($Elo.Txt.proximo): $(NomeOpcao $st.Cam.Passos[$prox].Id)") })
+        Barra '' dim $b[0] $b[1] 'fim'
+        if ($sai) { if ($foi) { Secao } else { Voltar }; return }
+        [void](Desfecho); $c.Atalhos.Children.Clear()
+        foreach ($k in @($st.Citadas | Where-Object { $prox -lt 0 -or $_ -ne $st.Cam.Passos[$prox].Id }) | Select-Object -First 3) { [void]$c.Atalhos.Children.Add((Peca Button Etiqueta $k "Abrir $k  $([char]0xB7)  $(NomeOpcao $k)" "Abrir $(NomeOpcao $k)")) }
+        Mostra Atalhos $c.Atalhos.Children.Count; [void]$c.Principal.Focus()
       }
     }
   }
@@ -3862,19 +4191,35 @@ $TT_JanelaCodigo = {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
     $w = [Windows.Markup.XamlReader]::Parse($Elo.Xaml)
     $c = @{}; foreach ($n in [regex]::Matches($Elo.Xaml, 'x:Name="([A-Z]\w+)"')) { $n = $n.Groups[1].Value; $c[$n] = $w.FindName($n) }
-    $pincel = @{}; foreach ($k in $Elo.Cores.Keys) { $pincel[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($Elo.Cores[$k])); $pincel[$k].Freeze() }
-    $st = @{ Ocupado = $false; Espera = 'fim'; Ir = $false; Cancelou = $false; Linhas = 0; Inicio = $null; Prazo = $null; Texto = ''; Fazendo = ''; Par = $null; Botao = ''; Pct = ''; Quieto = $false; Menu = $null; Calado = [datetime]::MinValue }
-    $c.Saida.Document.PagePadding = '0'
+    $pincel = @{}; $fraco = @{}
+    foreach ($k in $Elo.Cores.Keys) {
+      $pincel[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($Elo.Cores[$k])); $fraco[$k] = $pincel[$k].Clone(); $fraco[$k].Opacity = .16; $pincel[$k].Freeze(); $fraco[$k].Freeze()
+    }
+    $mexe = [Windows.SystemParameters]::ClientAreaAnimation -and -not [Windows.SystemParameters]::IsRemoteSession -and ([Windows.Media.RenderCapability]::Tier -shr 16) -gt 0
+    $props = @{ SX = 0, [Windows.Media.ScaleTransform]::ScaleXProperty; SY = 0, [Windows.Media.ScaleTransform]::ScaleYProperty; G = 1, [Windows.Media.RotateTransform]::AngleProperty
+      X = 2, [Windows.Media.TranslateTransform]::XProperty; Y = 2, [Windows.Media.TranslateTransform]::YProperty; O = -1, [Windows.UIElement]::OpacityProperty; D = -1, [Windows.Shapes.Shape]::StrokeDashOffsetProperty }
+    $st = @{ Ocupado = $false; Espera = 'fim'; Ir = $false; Cancelou = $false; Linhas = 0; Inicio = $null; Soma = 0; Prazo = $null; PrazoTotal = 0; Fazendo = ''; Par = $null; Vivo = $false; Botao = ''; Pct = ''; Quieto = $false; Menu = $null; Calado = [datetime]::MinValue
+      Desde = [datetime]::MinValue; Perigo = $false; Muda = $false; Mudou = $false; Sim = ''; Antes = ''; Arma = ''; ArmaT = $null; Enche = $null; Pior = 0; Frase = ''; Citadas = @(); Tecla = ''; Cam = $null; Passo = -1; Res = @(); Trocou = $false; Fez = 0; Rota = $false; Fim = $false; Marcar = $false }
+    $c.Saida.Document.PagePadding = '0'; $c.Saida.Document.FontFamily = $w.FontFamily; $c.Saida.Document.FontSize = 13.5; $c.Certo.Stroke = $pincel.ok
     $w.Height = [math]::Min($w.Height, [Windows.SystemParameters]::WorkArea.Height); $w.Width = [math]::Min($w.Width, [Windows.SystemParameters]::WorkArea.Width)   # tela pequena
     $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
-    foreach ($n in @($Elo.Inicio) + @($Elo.Secoes | ForEach-Object { $_.Nome })) { [void]$c.Menu.Items.Add($n) }
     $todas = @($Elo.Secoes | ForEach-Object { $_.Itens })
-    foreach ($o in $todas | Where-Object { $_.Usado }) { [void]$c.Usados.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id) $o.Nome)) }
-    $c.Menu.SelectedIndex = 0
-    $c.Menu.Add_SelectionChanged({ Secao })
+    foreach ($x in @(@{ Nome = 'Problemas'; Icone = 'E80F' }) + @($Elo.Secoes)) {
+      $d = New-Object Windows.Controls.StackPanel; $d.Orientation = 'Horizontal'; $i = Desenho $x.Icone azul 16; $i.Margin = '0,0,12,0'; [void]$d.Children.Add($i)
+      $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
+    }
+    Problemas; $c.Menu.SelectedIndex = 0
+    $c.Menu.Add_SelectionChanged({ $st.Trocou = $true; Secao })
+    # Clicar no grupo que ja esta aceso tambem volta para a pagina dele
+    $c.Menu.Add_PreviewMouseLeftButtonUp({ param($o, $e) if (-not $st.Trocou -and [Windows.Controls.ItemsControl]::ContainerFromElement($c.Menu, $e.OriginalSource)) { Secao }; $st.Trocou = $false })
+    $c.PagInicio.Add_SizeChanged({ $c.Problemas.Columns = $c.Dados.Columns = $(if ($c.PagInicio.ActualWidth -lt 640) { 2 } else { 3 }) })
+    $w.Add_SizeChanged({ $c.Principal.MaxWidth = $c.Seguir.MaxWidth = $w.ActualWidth * .37; if ($c.PagLista.Visibility -eq 'Visible') { Area $true } })   # nome comprido nao empurra o resto da barra
     $clique = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
-    foreach ($n in 'Usados', 'Opcoes') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
-    $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($e.Source -is [Windows.Controls.Button]) { Escolher $e.Source } })
+    $c.Problemas.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $p = $e.Source.Tag; if ($st.Cam -ne $p) { $st.Cam = $p; $st.Res = @($null) * $p.Passos.Count; $st.Fim = $false }; Caminho })
+    foreach ($n in 'Opcoes', 'Atalhos') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
+    $c.Passos.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $i = $e.Source.Tag; Abrir $st.Cam.Passos[$i].Id $i })
+    $c.Seguir.Add_Click({ Seguir }); $c.Resolvido.Add_Click({ Encerrar }); $c.OutroProblema.Add_Click({ $c.Menu.SelectedIndex = 0; Secao }); $c.DadosChamado.Add_Click({ Abrir 'T' })
+    $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($e.Source -is [Windows.Controls.Button] -and -not (Cedo)) { Escolher $e.Source } })
     $c.Marcados.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $e.Source.Tag.IsChecked = $false })
     $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [Windows.RoutedEventHandler]{ param($o, $e) Separar $e.OriginalSource; Contar })
     $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [Windows.RoutedEventHandler]{ Contar })
@@ -3889,54 +4234,56 @@ $TT_JanelaCodigo = {
       $c.Estado.Text = $(if ($n) { '' } else { 'Nada com esse nome.' })
     })
     $c.Principal.Add_Click({
+      if (Cedo) { return }
       switch ($st.Espera) {
         'lista' { Responder (@($c.Lista.Children | Where-Object IsChecked | ForEach-Object Tag) -join ',') }
         'campo' { if ($c.Senha.Visibility -eq 'Visible') { $x = $c.Senha.SecurePassword; $c.Senha.Clear(); Responder $x } else { Responder "=$($c.Campo.Text.Trim())" } }
-        'pergunta' { Responder 's' }
         'continua' { Responder '1' }
-        'fim' { Secao }
+        'fim' { if ($st.Passo -lt 0) { Voltar } else { Seguir } }
+        { $_ -in 'pergunta', 'fechar' } { Confirmar }
       }
     })
     $c.Secundario.Add_Click({
-      if ($st.Espera -eq 'parar') { $Elo.Parar = $true; Barra 'Parando...' dim '' '' ''; $st.Inicio = $null; return }
+      if ($st.Espera -eq 'parar') { $Elo.Parar = $true; Pausa; Barra 'Parando...' dim '' '' ''; return }
+      if ($st.Espera -eq 'fechar') { Esperar; return }
       if ($st.Espera -ne 'fim') { Cancelar; return }
-      $d = $c.Saida.Document
-      try { [Windows.Clipboard]::SetText((New-Object Windows.Documents.TextRange $d.ContentStart, $d.ContentEnd).Text); $c.Estado.Text = 'Texto copiado' } catch { $c.Estado.Text = 'Nada copiado. Tente de novo.' }
+      if ($st.Passo -lt 0) { Abrir 'T' } elseif ($c.Secundario.Content -eq 'Resolvido') { Encerrar } else { Caminho -14 }
+    })
+    $c.Copiar.Add_Click({
+      $d = $c.Saida.Document; $t = (New-Object Windows.Documents.TextRange $d.ContentStart, $d.ContentEnd).Text -replace (Glifo 'E73E'), 'OK' -replace (Glifo 'E7BA'), '!' -replace (Glifo 'E783'), 'X'
+      try { [Windows.Clipboard]::SetText($t); $c.Estado.Text = 'Texto copiado' } catch { $c.Estado.Text = 'Nada copiado. Tente de novo.' }
     })
     $c.IrTexto.Add_Click({ $Elo.Texto = $true; $w.Close() })
     $c.Reiniciar.Add_Click({ Abrir 'reiniciar' })
     # Teclado: S/N nas perguntas, o numero ou a letra da linha nas escolhas e nas opcoes, Esc para voltar
     $w.Add_PreviewKeyDown({ param($o, $e)
+      if ($e.IsRepeat -and $e.Key -eq 'Return') { $e.Handled = $true; return }   # Enter preso nao atravessa uma tela atras da outra
       if ($e.IsRepeat -or $st.Menu.IsOpen) { return }   # com o menu de uma linha aberto, as teclas (e o Esc) sao dele
+      $tarefa = $c.PagTarefa.Visibility -eq 'Visible'; $foco = [Windows.Input.Keyboard]::FocusedElement
       if ($e.Key -eq 'Escape') {
-        if ($c.PagTarefa.Visibility -ne 'Visible' -or $st.Espera -in '', 'parar') { return }
+        if (-not $tarefa -and $c.PagCaminho.Visibility -eq 'Visible') { $e.Handled = $true; $c.Menu.SelectedIndex = 0; Secao; return }
+        if (-not $tarefa -or $st.Espera -in '', 'parar') { return }
         $e.Handled = $true
-        switch ($st.Espera) { 'fim' { Secao } 'continua' { Responder '1' } default { Cancelar } }
+        switch ($st.Espera) { 'fim' { Voltar } 'continua' { Responder '1' } 'fechar' { Esperar } default { Cancelar } }
         return
       }
-      $foco = [Windows.Input.Keyboard]::FocusedElement
+      $perg = $tarefa -and $st.Espera -in 'pergunta', 'fechar'
+      if ($perg -and $e.Key -eq 'Return' -and $foco -eq $c.Principal) { $e.Handled = $true; Treme $c.Principal; return }   # Tab + Enter tambem nao confirma
       if ($foco -is [Windows.Controls.TextBox] -or $foco -is [Windows.Controls.PasswordBox] -or ([int][Windows.Input.Keyboard]::Modifiers -band 11)) { return }   # 11 = Alt, Ctrl ou Windows
       $t = "$($e.Key)" -replace '^(D|NumPad)(?=\d$)'
       if ($t -notmatch '^[A-Z0-9]$') { return }
       $e.Handled = $true
-      if ($st.Espera -eq 'pergunta') { if ($t -eq 'S') { Responder 's' } elseif ($t -eq 'N') { Responder '0' } }
-      elseif ($st.Espera -eq 'escolha') { if ($t -eq '0') { Cancelar } else { $b = @($c.Lista.Children | Where-Object { "$($_.Tag)" -eq $t })[0]; if ($b) { [void]$b.Focus(); Escolher $b } } }
-      elseif (-not $st.Ocupado -and $todas.Id -contains $t) { Abrir $t }
+      if ($perg) { if ($t -eq 'S') { Confirmar } elseif ($t -eq 'N') { if ($st.Espera -eq 'fechar') { Esperar } else { Responder '0' } } }
+      elseif ($tarefa -and $st.Espera -eq 'escolha') { if ($t -eq '0') { Cancelar } else { $b = @($c.Lista.Children | Where-Object { "$($_.Tag)" -eq $t })[0]; if ($b) { [void]$b.Focus(); Escolher $b } } }
+      elseif ($todas.Id -contains $t -and -not (Cedo)) { Abrir $t }
     })
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
     $w.Add_Closing({ param($o, $e)
-      if ($Elo.Encerrar) { return }
-      $presa = { $st.Ocupado -and $st.Espera -in '', 'parar' }
-      if (-not (& $presa)) { return }
-      if ($Elo.Texto) { $e.Cancel = $true; $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para trocar de menu.'; return }
-      # Tarefa travada nao pode prender o tecnico: pergunta (o padrao e Nao) e encerra este PowerShell a forca, porque quem
-      # trabalha pode estar preso dentro do Windows. Antes traz o terminal de volta, senao ele ficaria escondido para sempre.
-      $r = [Windows.MessageBox]::Show($w, $Elo.AvisoFechar, 'TecnoTools', 'YesNo', 'Warning', 'No')
-      if (-not (& $presa)) { $e.Cancel = "$r" -ne 'Yes'; return }   # terminou enquanto a pergunta estava na tela
-      if ("$r" -ne 'Yes') { $e.Cancel = $true; return }
-      if ($Elo.Log) { try { Add-Content -Path $Elo.Log -Value ("{0:yyyy-MM-dd HH:mm:ss}  Fechado a forca durante: {1}" -f (Get-Date), $c.TituloTarefa.Text) -ErrorAction Stop } catch {} }
-      if ($Elo.Term) { [void][TT.Tela]::ShowWindow($Elo.Term.Janela, $Elo.Term.Volta) }
-      [Diagnostics.Process]::GetCurrentProcess().Kill()
+      if ($Elo.Encerrar -or -not $st.Ocupado -or $st.Espera -notin '', 'parar', 'fechar') { return }
+      $e.Cancel = $true
+      if ($Elo.Texto) { $Elo.Texto = $false; $st.Calado = (Get-Date).AddSeconds(3); $c.Estado.Text = 'Espere a tarefa terminar para trocar de menu.'; return }
+      if ($st.Espera -eq 'fechar') { Treme $c.Folha; return }
+      Perguntar @{ Nivel = 'perigo'; Texto = $Elo.Txt.fechar; Efeito = $Elo.Txt.fecharEfeito; Sim = $Elo.Txt.forcar; Nao = 'Esperar' } 'fechar'
     })
     $tempo = New-Object Windows.Threading.DispatcherTimer; $tempo.Interval = [TimeSpan]::FromMilliseconds(120)
     $tempo.Add_Tick({
@@ -3944,12 +4291,16 @@ $TT_JanelaCodigo = {
       $m = $null; $n = 0
       while ($n -lt 200 -and $Elo.Fila.TryDequeue([ref]$m)) { Tratar $m; $n++ }
       if ($n) { $c.Saida.ScrollToEnd() }
+      if ($st.Arma) {
+        $q = ((Get-Date) - $st.ArmaT).TotalMilliseconds
+        if ($st.Arma -eq 'enchendo') { if ($q -ge 1200) { Armou } elseif (-not $mexe) { Encher ($q / 1200) 0 } } elseif ($q -ge 6000) { Desarmar }
+      }
       if ($st.Prazo) {
         $q = [math]::Ceiling(($st.Prazo - (Get-Date)).TotalSeconds)
-        if ($q -le 0) { Responder '0' } else { $c.Estado.Text = "$($st.Texto) ($q s)" }
-      } elseif ($st.Inicio -and (Get-Date) -gt $st.Calado) {
-        $q = [int]((Get-Date) - $st.Inicio).TotalSeconds
-        if ($q -ge 2) { $c.Estado.Text = "$($st.Fazendo)... $(if ($q -ge 60) { "$([math]::Floor($q / 60)) min " })$($q % 60) s$($st.Pct)" }
+        if ($q -le 0) { Responder '0' } else { $c.Estado.Text = "$($Elo.Txt.sozinho) $q s"; if (-not $mexe) { Anima $c.Contagem SX ($q / $st.PrazoTotal) 0 } }
+      } elseif ($st.Inicio -and $st.Espera -ne 'fechar' -and (Get-Date) -gt $st.Calado) {
+        $q = [int]$st.Inicio.Elapsed.TotalSeconds
+        if ($q -ge 2) { $c.Estado.Text = "$($st.Fazendo)... $(Tempo $q)$($st.Pct)" }
       }
     })
     $w.Add_ContentRendered({ Frente; $Elo.Aberta = $true })
@@ -3994,18 +4345,31 @@ function Invoke-TTOpcao($Item) {
   }
   if (-not $script:TT_Janela -and ($falhou -or -not $Item.Volta)) { Wait-TT }
 }
-function Start-TTJanela {
+# O que as duas pontas compartilham
+function New-TTElo {
   $fila = 'Collections.Concurrent.BlockingCollection[object]'
-  $j = [hashtable]::Synchronized(@{
+  $txt = @{   # textos fixos da janela, que precisam de acento
+    andamento = '{0} de {1} passos feitos'; subCaminho = 'Siga na ordem, ou abra direto o passo que precisar. Resolveu antes? Use Resolvido.'
+    fimCaminho = 'Caminho completo. Se o problema continua, escolha outro ou use os grupos da esquerda.'
+    passook = 'feito'; passoaviso = 'com aviso'; passoerro = 'com erro'; passoDe = 'passo {0} de {1}'; novo = 'Novo atendimento'; verCaminho = 'Ver o caminho'; proximo = 'Proximo'
+    ok = 'Pronto'; aviso = 'Pronto, com avisos'; erro = 'Algo falhou'; achou = 'Problema encontrado'; dados = 'Dados do chamado'
+    teclas = 'No teclado: S aceita, N recusa.'; lendo = 'Leia o aviso enquanto o botao enche.'; armou = 'Toque de novo para confirmar.'; desarmou = 'O tempo passou e nada foi feito.'; sozinho = 'Sem resposta, volta ao que era em'
+    fechar = 'A tarefa ainda nao terminou. Fechar mesmo assim?'; fecharEfeito = 'O trabalho pode ficar pela metade: feche so se ela travou. Programas que ela abriu podem continuar rodando.'; forcar = 'Fechar agora'
+    troca = 'Marcado: {0}. Desmarcado, porque nao combina: {1}.'
+  }
+  foreach ($k in @($txt.Keys)) { $txt[$k] = ConvertTo-TTAcento $txt[$k] }
+  [hashtable]::Synchronized(@{
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
-    Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Inicio = ConvertTo-TTAcento 'Inicio'; Nao = ConvertTo-TTAcento 'Nao'
+    Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
-    Cores = @{ texto = '#D5DBE3'; dim = '#8A94A3'; ok = '#3FB950'; aviso = '#E3B341'; erro = '#F85149'; azul = '#6D8DFF'; ciano = '#9AD2EC'; destaque = '#6D8DFF' }
+    Cores = @{ texto = '#E8ECF2'; dim = '#A3AEBD'; ok = '#32D074'; aviso = '#FFB340'; erro = '#FF6961'; azul = '#7C9BFF'; ciano = '#9AD2EC'; destaque = '#7C9BFF'
+      botao = '#3D62E6'; tecla = '#263145'; cartao = '#161D2A'; escolhido = '#1A2542'; fundoPerigo = '#2A1518'; perigoVazio = '#7A2620'; perigoCheio = '#D92D20' }
     Aberta = $false; Parar = $false; Fechou = $false; Encerrar = $false; Texto = $false; Erro = $null; Term = $null
     Log = $(if ($script:TT_PastaSegura) { $TT_Log })
-    Troca = ConvertTo-TTAcento 'Marcado: {0}. Desmarcado, porque nao combina: {1}.'
-    AvisoFechar = ConvertTo-TTAcento "A tarefa ainda nao terminou. Fechar agora pode deixar o trabalho pela metade.`n`nFeche so se ela travou. Programas que ela abriu podem continuar rodando.`n`nFechar mesmo assim?"
   })
+}
+function Start-TTJanela {
+  $j = New-TTElo
   $rs = [runspacefactory]::CreateRunspace(); $rs.ApartmentState = 'STA'; $rs.ThreadOptions = 'ReuseThread'; $rs.Open()
   $rs.SessionStateProxy.SetVariable('Elo', $j)
   $ps = [powershell]::Create(); $ps.Runspace = $rs; [void]$ps.AddScript($TT_JanelaCodigo.ToString())
@@ -4017,9 +4381,9 @@ function Start-TTJanela {
       if ($j.Aberta -and -not $visto) { $visto = $true; $j.Term = $term = Hide-TTTerminal }   # so depois de a janela aparecer: se ela falhar, o terminal esta la
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
-      $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao 'Reiniciar agora? Salve tudo antes.') { Restart-Computer -Force } } } }
+      $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao -Sim Reiniciar -Nao 'Agora nao' 'Reiniciar agora?' perigo 'O computador reinicia na hora: o que nao foi salvo se perde e o acesso remoto cai.') { Restart-Computer -Force } } } }
             else { Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1 }
-      $j.Parar = $false; $j.Fila.Enqueue(@{ T = 'inicio'; Titulo = (Split-TTTexto $it.Texto)[0] }); $script:TT_Janela = $j
+      $x = Split-TTTexto $it.Texto; $j.Parar = $false; $j.Fila.Enqueue(@{ T = 'inicio'; Tecla = $tecla; Titulo = $x[0]; Detalhe = $x[1] }); $script:TT_Janela = $j
       try { Invoke-TTOpcao $it } finally { $script:TT_Janela = $null; $j.Fila.Enqueue(@{ T = 'fim'; Reiniciar = [bool]$script:TT_PrecisaReiniciar }) }
     }
   } finally {
@@ -4064,7 +4428,7 @@ function Start-TecnoTools {
     } while ($op -ne '0' -and -not $script:TT_Sair)
     Write-TT "=== Sessao encerrada. Log: $TT_Log" dim
     if ($script:TT_PrecisaReiniciar -and $script:TT_Sair) { Write-TT 'Reinicie o computador para concluir as mudancas.' aviso }   # a janela ja tem o botao de reiniciar
-    elseif ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para concluir as mudancas?')) { Reset-TTTela; Restart-Computer -Force; return }
+    elseif ($script:TT_PrecisaReiniciar -and (Read-TTSimNao 'Reiniciar agora para concluir as mudancas?' perigo 'O computador reinicia na hora: o que nao foi salvo se perde e o acesso remoto cai.')) { Reset-TTTela; Restart-Computer -Force; return }
   } finally {
     Set-TTSelecao $true
     Reset-TTTela
