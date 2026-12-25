@@ -151,7 +151,11 @@ irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/tecnotools.ps1 | 
 
 Para voltar ao padrão, execute `Remove-Item Env:TECNOTOOLS_INTERFACE -ErrorAction SilentlyContinue` antes de abrir novamente.
 
-Para mudar o padrão de todos, edite a linha `$TT_InterfacePadrao = 'classica'` em `tecnotools.ps1` no ramo `main`. Use `'nova'` para o novo visual ou `'classica'` para voltar. Teste sem a variável de ambiente e publique o ramo revisado em `estavel` conforme abaixo. Isso publica todas as mudanças pendentes do ramo. O endereço curto continua igual e a mudança vale a partir da próxima execução, salvo escolha local.
+No GitHub Mobile, a conta proprietária pode [criar a issue de controle](https://github.com/Marlen-s/TecnoTools/issues/new?title=Interface%20TecnoTools&body=%2Fclassica) com o título exato `Interface TecnoTools` e o texto `/classica`. Mantenha essa issue para as próximas trocas. Envie um comentário novo contendo apenas `/nova` ou `/classica`. A criação também aceita um desses comandos no corpo. Editar um comentário antigo não dispara a troca. A issue é pública.
+
+Confira a execução em [Actions](https://github.com/Marlen-s/TecnoTools/actions/workflows/interface.yml). Pelo navegador, também é possível usar **Run workflow** no ramo `main`, escolher o visual e desmarcar **Simular sem publicar** para aplicar.
+
+A primeira troca para `nova` na versão 2.15.2 publica a 2.16.0 (commit `4d286ca`). Depois, a ação altera o padrão em `estavel` e integra a alteração em `main`, sem levar outros commits de `main` para os clientes. Se houver conflito, nenhum dos dois ramos é atualizado. Faça `git pull --ff-only origin main` antes de continuar o desenvolvimento local. O endereço curto continua igual. O visual muda nas próximas execuções após a atualização do cache, salvo escolha local.
 
 ### Publicar e voltar
 

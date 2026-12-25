@@ -1,0 +1,87 @@
+name: Interface TecnoTools
+on:
+  issue_comment:
+    types: [created]
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      visual:
+        description: Interface
+        type: choice
+        options: [classica, nova]
+        required: true
+      simular:
+        description: Simular sem publicar
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+concurrency:
+  group: interface-tecnotools
+  cancel-in-progress: false
+
+jobs:
+  configurar:
+    if: >-
+      github.repository == 'Marlen-s/TecnoTools' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (!github.event.issue.pull_request &&
+        github.event.issue.user.login == github.repository_owner &&
+        github.event.issue.title == 'Interface TecnoTools' &&
+        (github.event_name == 'issues' || github.event.comment.user.login == github.repository_owner)))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar escolha
+        id: escolha
+        env:
+          COMANDO: "${{ github.event_name == 'workflow_dispatch' && format('/{0}', inputs.visual) || github.event.comment.body || github.event.issue.body }}"
+        run: |
+          case "$COMANDO" in
+            /nova|/classica) echo "visual=${COMANDO#/}" >> "$GITHUB_OUTPUT" ;;
+            *) echo 'Use /nova ou /classica.'; exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Alterar somente o visual publicado
+        env:
+          VISUAL: ${{ steps.escolha.outputs.visual }}
+          SIMULAR: ${{ inputs.simular || false }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c entrega origin/estavel
+          # Unica migracao permitida: da 2.15.2 original para a 2.16.0 revisada.
+          if [[ $(git rev-parse HEAD) == 0d92ba64376b958019078cbac6a17afe778fdece ]]; then
+            if [[ "$VISUAL" == classica ]]; then echo 'Classica ja ativa'; exit 0; fi
+            git merge --ff-only 4d286cab5cdedd1cf9b41310f2344d7dd8aa40cf
+          fi
+          python3 - <<'PY'
+          import os, re, pathlib
+          path = pathlib.Path('tecnotools.ps1')
+          data = path.read_bytes()
+          new, n = re.subn(rb"(?m)^\$TT_InterfacePadrao = '(?:classica|nova)'",
+                           b"$TT_InterfacePadrao = '" + os.environ['VISUAL'].encode('ascii') + b"'", data)
+          if n != 1:
+              raise SystemExit('Configuracao ausente ou duplicada')
+          path.write_bytes(new)
+          PY
+          if ! git diff --quiet -- tecnotools.ps1; then
+            git diff --check
+            git commit -m "Interface padrao: $VISUAL" -- tecnotools.ps1
+          fi
+          git diff --stat origin/estavel HEAD
+          git switch main
+          git merge --no-edit entrega
+          if [[ "$SIMULAR" == true ]]; then
+            echo "Simulacao concluida: $VISUAL"
+          else
+            git push --atomic origin main entrega:estavel
+            echo "Interface publicada: $VISUAL" >> "$GITHUB_STEP_SUMMARY"
+          fi
