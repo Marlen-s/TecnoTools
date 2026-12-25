@@ -509,7 +509,10 @@ Describe 'Usuarios da maquina (opcao U)' {
     Mock Write-TTSeg { }
     Mock Write-TTValor { $script:msg += "$Rotulo=$Valor" }
     Mock Add-TTLog { }
-    BeforeEach { $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @(); $script:recusa = $false; $script:lig = 'dominio empresa.local' }
+    # $script:quero = o que o tecnico escolhe, uma escolha por volta da lista: 'conta > acao'. Acabou a fila = Voltar.
+    Mock Read-TTAcaoConta { $script:linhas = $Linhas; $q, $script:quero = @($script:quero); if (-not $q) { return }; $c, $a = $q -split ' > '
+        $x = @(($Linhas | Where-Object { $_.Nome -eq $c }).Itens | Where-Object { -not $a -or $_.Titulo -like "$a*" }); if (-not $x) { $script:msg += "SEM $q" }; $x[0] }
+    BeforeEach { $script:adm = @("$m-500", "$m-1001"); $script:fez = @(); $script:msg = @(); $script:recusa = $false; $script:lig = 'dominio empresa.local'; $script:quero = @() }
 
     It 'lista quem e administrador e as outras contas; o que e do Windows ou da empresa fica fixo' {
         $script:adm = "$m-500", "$m-1001", "$m-1003", "$dom-512", "$dom-7777", "$entra-9", 'S-1-5-11', $eu
@@ -540,50 +543,51 @@ Describe 'Usuarios da maquina (opcao U)' {
         }
     }
     Context 'a tela' {
-        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
         Mock Read-TTSimNao { $script:sim }
         Mock Read-TT { $script:digita }
         Mock Get-TTSidConta { @($nomes.Keys | Where-Object { $nomes[$_] -eq $Conta })[0] }
         BeforeEach { $script:sim = $true; $script:digita = '' }
-        It 'troca o unico administrador de uma vez: quem entra vai antes de quem sai' {
-            $script:quero = 'PC\ana', 'PC\bruno'; Invoke-TTUsuarios
+        It 'torna e tira administrador, e a lista volta atualizada depois de cada acao' {
+            $script:quero = 'PC\bruno > Tornar', 'PC\ana > Tirar'; Invoke-TTUsuarios
             $script:fez -join '; ' | Should Be "Add $m-1002; Remove $m-1001"
             $script:adm -join ' ' | Should Be "$m-500 $m-1002"
-            $script:msg -join ' | ' | Should Match 'Nao mudam por aqui=PC\\Administrador \(conta local desativada\).*sair do Windows e entrar de novo'
+            @($script:linhas | Where-Object Id -match '^\d' | ForEach-Object { "$($_.Id) $($_.Nome) $($_.Estado)" }) -join '; ' | Should Be '1 PC\bruno admin; 2 AzureAD\DaniLima comum; 3 EMPRESA\carla comum; 4 PC\ana comum; 5 PC\Administrador admin; 6 PC\velho comum'
+            $script:msg -join ' | ' | Should Match 'sair do Windows e entrar de novo'
+        }
+        It 'cada conta so mostra o que da para fazer com ela' {
+            $script:adm += "$dom-512"; Invoke-TTUsuarios
+            $a = @{}; foreach ($l in $script:linhas) { $a[$l.Nome] = @($l.Acoes | ForEach-Object { ($_ -split ' ')[0] }) -join ' ' }
+            $a['PC\ana'], $a['PC\velho'], $a['PC\Administrador'], $a['EMPRESA\carla'] -join ' | ' | Should Be 'Tirar Trocar Desativar Excluir | Tornar Trocar Reativar Excluir | Trocar Reativar | Tornar'
+            $a.ContainsKey('EMPRESA\Admins. do Dominio') | Should Be $false
+            $script:msg -join ' | ' | Should Match 'Nao mudam por aqui=EMPRESA\\Admins. do Dominio \('
         }
         It 'sem o Sim nada muda' {
-            $script:sim = $false; $script:quero = 'PC\bruno'; Invoke-TTUsuarios
+            $script:sim = $false; $script:quero = 'PC\bruno > Tornar'; Invoke-TTUsuarios
             $script:fez.Count | Should Be 0
         }
-        It 'conta digitada: administrador sai, outra entra; so pessoa ou grupo da empresa' {
-            $script:quero = 'Outra conta, por nome ou e-mail'
-            foreach ($c in 'EMPRESA\carla = Add', 'PC\ana = Remove', ' = Cancelado', 'EMPRESA\nao-existe = nao encontrada', 'Todos = nao serve', 'AUTORIDADE NT\Usuarios autenticados = nao serve', 'EMPRESA\Usuarios do Dominio = nao serve', 'PC\Convidado = nao serve', 'PC\Administrador = nao muda por aqui') {
+        It 'conta digitada: so adiciona, e so pessoa ou grupo da empresa' {
+            foreach ($c in 'EMPRESA\carla = Add', 'PC\ana = ja faz parte', ' = Cancelado', 'EMPRESA\nao-existe = nao encontrada', 'Todos = nao serve', 'AUTORIDADE NT\Usuarios autenticados = nao serve', 'EMPRESA\Usuarios do Dominio = nao serve', 'PC\Convidado = nao serve', 'PC\Administrador = ja faz parte') {
                 $script:digita, $esperado = $c -split ' = '; $script:adm = @("$m-500", "$m-1001", "$m-1002"); $script:fez = @(); $script:msg = @()
-                Invoke-TTUsuarios
-                "$($script:digita) = $([regex]::Match("$($script:fez) $($script:msg)", 'Add|Remove|Cancelado|nao encontrada|nao serve|nao muda por aqui').Value)" | Should Be $c
-                $script:fez.Count | Should Be ([int]($esperado -in 'Add', 'Remove'))
+                $script:quero = 'Adicionar administrador pelo e-mail ou nome'; Invoke-TTUsuarios
+                "$($script:digita) = $([regex]::Match("$($script:fez) $($script:msg)", 'Add|Remove|Cancelado|nao encontrada|nao serve|ja faz parte').Value)" | Should Be $c
+                $script:fez.Count | Should Be ([int]($esperado -eq 'Add'))
             }
-        }
-        It 'a mesma conta marcada na lista e digitada: nao faz duas vezes' {
-            $script:quero = 'Outra conta, por nome ou e-mail', 'PC\bruno'; $script:digita = 'PC\bruno'; Invoke-TTUsuarios
-            $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'ja esta marcada'
         }
     }
     Context 'e-mail da empresa' {
-        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
         Mock Read-TTSimNao { $true }
         Mock Read-TT { $script:digita }
-        It 'em maquina no Entra ID adiciona e tira; fora dela explica por que nao' {
-            $script:dani = "$entra-1"
-            $script:quero = 'Outra conta, por nome ou e-mail'; $script:digita = 'dani@empresa.com'
-            Mock Get-TTSidConta { if ($Conta -eq 'dani@empresa.com' -and $script:lig) { $script:dani } }
-            $script:lig = 'Entra ID'; Invoke-TTUsuarios; Invoke-TTUsuarios
-            $script:fez -join '; ' | Should Be "Add $entra-1; Remove $entra-1"
+        Mock Add-TTAdminEmail { $script:fez += "Windows procura $Conta" }
+        Mock Get-TTSidConta { if ($Conta -eq 'dani@empresa.com' -and $script:lig) { 'S-1-12-1-5-6-7-1' } }   # $entra tambem existe dentro da funcao
+        $ad = 'Adicionar administrador pelo e-mail ou nome'
+        It 'em maquina no Entra ID adiciona; quem nunca entrou no PC, o Windows procura; fora dela explica por que nao' {
+            $script:lig = 'Entra ID'; $script:digita = 'dani@empresa.com'; $script:quero = $ad; Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be "Add $entra-1"
             $script:msg -join ' | ' | Should Match 'AzureAD\\DaniLima \(dani@empresa.com\)'
-            ($script:itens | Where-Object Nome -like 'AzureAD*').Count | Should Not Be 0
-            $script:fez = @(); $script:msg = @(); $script:digita = 'nova@empresa.com'; Invoke-TTUsuarios
-            $script:msg -join ' ' | Should Match 'nunca entrou neste PC.*ID de objeto'
-            foreach ($d in 'dani@empresa.com', '73d664e4-0886-4a73-b745-c694da45ddb4') { $script:lig = @(); $script:msg = @(); $script:digita = $d; Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'nao esta ligada ao Entra ID' }
+            $script:fez = @(); $script:digita = 'nova@empresa.com'; $script:quero = $ad; Invoke-TTUsuarios
+            $script:fez -join '; ' | Should Be 'Windows procura AzureAD\nova@empresa.com'
+            $script:fez = @(); $script:digita = 'nova@x.com" /delete'; $script:quero = $ad; Invoke-TTUsuarios; $script:fez.Count | Should Be 0
+            foreach ($d in 'dani@empresa.com', '73d664e4-0886-4a73-b745-c694da45ddb4') { $script:lig = @(); $script:msg = @(); $script:digita = $d; $script:quero = $ad; Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'nao esta ligada ao Entra ID' }
             $script:fez.Count | Should Be 0
         }
     }
@@ -596,45 +600,48 @@ Describe 'Usuarios da maquina (opcao U)' {
         Mock Get-TTGrupo { New-Object psobject | Add-Member ScriptMethod Invoke { param($o, $q) $script:fez += "grupo Usuarios $o" } -PassThru }
         Mock Get-TTSidsGrupo { "$m-1010" }
         Mock Get-LocalUser { [pscustomobject]@{ PrincipalSource = $script:origem } }
-        Mock Read-TTEscolha { @($Itens | Where-Object { $_.Nome -in $script:quero }) }
-        Mock Read-TTSimNao { if ($Pergunta -like 'Tornar*') { $script:vira } else { $script:sim } }
+        Mock Read-TTSimNao { if ($Pergunta -like 'Tornar*') { $script:vira } elseif ($Pergunta -like 'Sem senha*') { $script:semSenha } else { $script:sim } }
         Mock Read-TT { $r, $script:resp = $script:resp; $r }
         Mock Read-TTLinha { $r, $script:senhas = $script:senhas; if ($r) { ConvertTo-SecureString $r -AsPlainText -Force } else { New-Object securestring } }
-        BeforeEach { $script:sim = $true; $script:vira = $false; $script:origem = 'Local'; $script:log = @(); $script:quero = 'Criar usuario local' }
+        BeforeEach { $script:sim = $true; $script:semSenha = $false; $script:vira = $false; $script:origem = 'Local'; $script:log = @() }
         Mock Add-TTLog { $script:log += "$args $Linha $Texto $Msg" }
+        function Criar([string[]]$Nomes, [string[]]$Senhas) { $script:fez = @(); $script:quero = 'Criar usuario local'; $script:resp = $Nomes; $script:senhas = $Senhas; Invoke-TTUsuarios }
 
         It 'cria com senha sem vencimento e no grupo Usuarios; administrador so com o Sim' {
-            $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
+            Criar 'joao' 'Ab1', 'Ab1'
             $script:fez -join '; ' | Should Be 'nova joao; senha Ab1; grava; grupo Usuarios Add; abre joao; UserFlags 0x10221; grava'
-            $script:fez = @(); $script:vira = $true; $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
+            $script:vira = $true; Criar 'joao' 'Ab1', 'Ab1'
             $script:fez[-1] | Should Be "Add $m-1010"
         }
+        It 'sem senha: so depois de um Sim, e a confirmacao diz que vai sem senha' {
+            Criar 'joao' ''; $script:fez.Count | Should Be 0
+            $script:semSenha = $true; $script:msg = @(); Criar 'joao' ''
+            $script:fez -join '; ' | Should Be 'nova joao; senha ; grava; grupo Usuarios Add; abre joao; UserFlags 0x10221; grava'
+            $script:msg -join ' | ' | Should Match 'joao \(usuario comum, SEM SENHA\)'
+        }
         It 'a senha nunca aparece na tela nem no log' {
-            $script:resp = @('joao'); $script:senhas = 'Segredo-1', 'Segredo-1'; Invoke-TTUsuarios
+            Criar 'joao' 'Segredo-1', 'Segredo-1'
             "$($script:msg) $($script:log)" | Should Not Match 'Segredo'
         }
         It 'nome ruim ou repetido pergunta de novo; senhas diferentes tambem; vazio cancela' {
-            $script:resp = 'x@y.com', 'ana', 'a/b', 'um-nome-comprido-demais', 'joao'; $script:senhas = 'Ab1', 'ab1', 'Ab2', 'Ab2'; Invoke-TTUsuarios
+            Criar 'x@y.com', 'ana', 'a/b', 'um-nome-comprido-demais', 'joao' 'Ab1', 'ab1', 'Ab2', 'Ab2'
             @($script:msg -match 'Digite outro nome').Count | Should Be 4
             @($script:msg -match 'nao ficaram iguais').Count | Should Be 1
             $script:fez -contains 'senha Ab2' | Should Be $true
-            $script:fez = @(); $script:resp = @(''); Invoke-TTUsuarios; $script:resp = @('joao'); $script:senhas = @(''); Invoke-TTUsuarios
-            $script:sim = $false; $script:resp = @('joao'); $script:senhas = 'Ab1', 'Ab1'; Invoke-TTUsuarios
-            $script:fez.Count | Should Be 0
+            Criar ''; $script:fez.Count | Should Be 0
+            $script:sim = $false; Criar 'joao' 'Ab1', 'Ab1'; $script:fez.Count | Should Be 0
         }
         It 'senha recusada pelo Windows aparece com o motivo, e a conta nao e criada' {
-            $script:resp = @('joao'); $script:senhas = 'fraca', 'fraca'; Invoke-TTUsuarios
+            Criar 'joao' 'fraca', 'fraca'
             $script:msg -join ' ' | Should Match 'falhou: A senha nao atende'
             $script:fez -join '; ' | Should Be 'nova joao'
         }
-        It 'troca a senha da conta escolhida (administradores primeiro); conta Microsoft pessoal nao troca por aqui' {
-            $script:quero = 'Trocar a senha de uma conta local'
-            $script:resp = @('1'); $script:senhas = 'Nova1', 'Nova1'
-            Mock Get-CimInstance { [pscustomobject]@{ SID = "$m-1002"; Name = 'bruno'; Disabled = $false }, [pscustomobject]@{ SID = "$m-501"; Name = 'Convidado'; Disabled = $true }, [pscustomobject]@{ SID = "$m-1001"; Name = 'ana'; Disabled = $false } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
-            Invoke-TTUsuarios; $script:fez -join '; ' | Should Be 'abre ana; senha Nova1'
-            $script:fez = @(); $script:resp = @('2'); $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios; $script:fez[0] | Should Be 'abre bruno'
-            $script:fez = @(); $script:resp = @('3'); Invoke-TTUsuarios; $script:fez.Count | Should Be 0
-            $script:origem = 'MicrosoftAccount'; $script:resp = @('1'); $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios
+        It 'troca a senha da conta escolhida; em branco cancela; conta Microsoft pessoal nao troca por aqui' {
+            Mock Get-CimInstance { [pscustomobject]@{ SID = "$m-1002"; Name = 'bruno'; Disabled = $false } } -ParameterFilter { $ClassName -eq 'Win32_UserAccount' }
+            $script:semSenha = $true; $t = 'PC\bruno > Trocar'
+            $script:quero = $t; $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios; $script:fez -join '; ' | Should Be 'abre bruno; senha Nova1'
+            $script:fez = @(); $script:quero = $t; $script:senhas = @(''); Invoke-TTUsuarios; $script:fez.Count | Should Be 0
+            $script:origem = 'MicrosoftAccount'; $script:quero = $t; $script:senhas = 'Nova1', 'Nova1'; Invoke-TTUsuarios
             $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'account.microsoft.com'
         }
     }
@@ -648,52 +655,65 @@ Describe 'Usuarios da maquina (opcao U)' {
             Add-Member ScriptMethod Put { param($k, $v) $script:fez += "$k 0x{0:x}" -f $v; if (-not $script:recusa) { $script:alvo.Des = [bool]($v -band 2) } } -PassThru }
         Mock Get-LocalUser { [pscustomobject]@{ PasswordLastSet = $(if ("$SID" -notlike '*-500') { Get-Date }) } }
         Mock Get-TTSidsLogados { $script:on }
-        Mock Read-TTEscolha { $script:itens = $Itens; @($Itens | Where-Object { $_.Nome -in $script:quero }) }
         Mock Read-TTSimNao { $script:msg += $Pergunta; if ($Pergunta -like 'Apagar*') { $script:apaga } else { $script:sim } }
-        Mock Read-TT { $r, $script:resp = $script:resp; $r }
         BeforeEach { $script:sim = $true; $script:apaga = $false; $script:aberto = $false; $script:on = @(); $script:adm = @("$m-500", "$m-1001", $eu)
             $script:contas = [ordered]@{ Administrador = @{ Sid = "$m-500"; Des = $true }; ana = @{ Sid = "$m-1001"; Des = $false }; bruno = @{ Sid = "$m-1002"; Des = $false }; velho = @{ Sid = "$m-1003"; Des = $true } } }
-        $desat = 'Desativar ou reativar uma conta local'; $excl = 'Excluir uma conta local'
-        # ordem da lista: ana (admin), Administrador (admin desativado), bruno, velho
+        function Fazer([string[]]$O) { $script:fez = @(); $script:quero = $O; Invoke-TTUsuarios }
 
         It 'desativa e reativa; Administrador interno sem senha nao e ativado' {
-            $script:quero = $desat; $script:resp = @('3'); Invoke-TTUsuarios; $script:contas.bruno.Des | Should Be $true; $script:fez -join '; ' | Should Be 'UserFlags 0x223'
-            $script:fez = @(); $script:resp = @('4'); Invoke-TTUsuarios; $script:contas.velho.Des | Should Be $false; $script:fez -join '; ' | Should Be 'UserFlags 0x221'
-            $script:fez = @(); $script:resp = @('2'); Invoke-TTUsuarios; $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'nunca teve senha'
+            Fazer 'PC\bruno > Desativar'; $script:contas.bruno.Des | Should Be $true; $script:fez -join '; ' | Should Be 'UserFlags 0x223'
+            Fazer 'PC\velho > Reativar'; $script:contas.velho.Des | Should Be $false; $script:fez -join '; ' | Should Be 'UserFlags 0x221'
+            Fazer 'PC\Administrador > Reativar'; $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'nunca teve senha'
         }
-        It 'nao desativa nem exclui o ultimo administrador ativo' {
-            $script:adm = @("$m-500", "$m-1001"); $script:resp = '1', '1'
-            foreach ($q in $desat, $excl) { $script:quero = $q; $script:msg = @(); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'falhou: a maquina ficaria sem administrador ativo' }
-            $script:fez.Count | Should Be 0
-        }
-        It 'troca de administrador de uma vez: o novo entra antes de o antigo ser desativado' {
-            $script:adm = @("$m-500", "$m-1001"); $script:quero = $desat, 'PC\bruno'; $script:resp = @('1'); Invoke-TTUsuarios
+        It 'nao desativa nem exclui o ultimo administrador ativo; com outro no lugar, desativa' {
+            $script:adm = @("$m-500", "$m-1001")
+            foreach ($q in 'Desativar', 'Excluir') { $script:msg = @(); Fazer "PC\ana > $q"; $script:msg -join ' ' | Should Match 'falhou: a maquina ficaria sem administrador ativo'; $script:fez.Count | Should Be 0 }
+            Fazer 'PC\bruno > Tornar', 'PC\ana > Desativar'
             $script:fez -join '; ' | Should Be "Add $m-1002; UserFlags 0x223"
         }
-        It 'excluir: vai sozinho, a conta interna nao aparece, e os arquivos so saem com o Sim' {
-            $script:quero = $excl; $script:resp = @('2'); Invoke-TTUsuarios   # sem o Administrador, o 2 e o bruno
+        It 'excluir: os arquivos so saem com o Sim, e a conta some da lista' {
+            Fazer 'PC\bruno > Excluir'
             $script:fez -join '; ' | Should Be 'exclui bruno'; $script:msg -join ' ' | Should Match 'e manter TestDrive.*Os arquivos continuam em'
-            @($script:itens | Where-Object { $_.Nome -ne $excl -and -not (Test-TTConflito ($script:itens | Where-Object Nome -eq $excl) $_) }).Count | Should Be 0
-            $script:fez = @(); $script:msg = @(); $script:apaga = $true; $script:resp = @('1'); Invoke-TTUsuarios
+            @($script:linhas | Where-Object { $_.Nome -eq 'PC\bruno' -and @($_.Itens).Count -gt 1 }).Count | Should Be 0
+            $script:msg = @(); $script:apaga = $true; Fazer 'PC\ana > Excluir'
             $script:fez -join '; ' | Should Be 'exclui ana; apaga pasta'; $script:msg -join ' ' | Should Match 'e APAGAR TestDrive'
         }
         It 'excluir: sem a confirmacao, com a conta em uso ou com recusa do Windows, nenhum arquivo e apagado' {
-            $script:quero = $excl; $script:apaga = $true
-            $script:sim = $false; $script:resp = @('2'); Invoke-TTUsuarios
-            $script:sim = $true; $script:aberto = $true; $script:resp = @('2'); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'em uso'
-            $script:aberto = $false; $script:on = "$m-1002"; $script:resp = @('2'); Invoke-TTUsuarios
-            $script:on = @(); $script:recusa = $true; $script:resp = @('2'); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'falhou: Acesso negado'
-            $script:fez.Count | Should Be 0
+            $x = 'PC\bruno > Excluir'; $script:apaga = $true
+            $script:sim = $false; Fazer $x; $script:fez.Count | Should Be 0
+            $script:sim = $true; $script:aberto = $true; Fazer $x; $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'em uso'
+            $script:aberto = $false; $script:on = "$m-1002"; Fazer $x; $script:fez.Count | Should Be 0
+            $script:on = @(); $script:recusa = $true; Fazer $x; $script:fez.Count | Should Be 0; $script:msg -join ' ' | Should Match 'falhou: Acesso negado'
         }
         It 'pasta que nao sai inteira aparece como falha' {
-            [void](New-Item "TestDrive:\$m-1002" -ItemType Directory); $script:quero = $excl; $script:apaga = $true; $script:resp = @('2'); Invoke-TTUsuarios
+            [void](New-Item "TestDrive:\$m-1002" -ItemType Directory); $script:apaga = $true; Fazer 'PC\bruno > Excluir'
             $script:msg -join ' ' | Should Match 'falhou: a conta foi excluida, mas sobrou arquivo'; $script:fez[-1] | Should Be 'apaga pasta'
         }
         It 'a conta que abriu o TecnoTools nao se desativa nem se exclui' {
-            $script:contas = [ordered]@{ eu = @{ Sid = $eu; Des = $false }; ana = @{ Sid = "$m-1001"; Des = $false } }; $script:resp = '2', '2'
-            foreach ($q in $desat, $excl) { $script:quero = $q; $script:msg = @(); Invoke-TTUsuarios; $script:msg -join ' ' | Should Match 'eu abriu o TecnoTools' }
-            $script:fez.Count | Should Be 0
+            $script:contas = [ordered]@{ eu = @{ Sid = $eu; Des = $false }; ana = @{ Sid = "$m-1001"; Des = $false } }
+            foreach ($q in 'Desativar', 'Excluir') { $script:msg = @(); Fazer "PC\eu > $q"; $script:msg -join ' ' | Should Match 'eu abriu o TecnoTools'; $script:fez.Count | Should Be 0 }
         }
+    }
+}
+Describe 'Usuarios da maquina: escolher na lista' {
+    Mock Write-TT { }
+    Mock Write-TTSeg { }
+    Mock Read-TT { $r, $script:resp = @($script:resp); $r }
+    AfterEach { $script:TT_Janela = $null }
+    $linhas = @{ Id = 'N'; Nome = 'nova'; Itens = @([pscustomobject]@{ Nome = 'criar' }) }, @{ Id = 1; Nome = 'ana'; Itens = @(foreach ($a in 'x', 'y') { [pscustomobject]@{ Nome = "ana $a"; Titulo = $a } }); Acoes = 'x', 'y' }
+    # vazio = saiu da lista; nao = desistiu so desta conta
+    $casos = @{ '1,2' = 'ana y'; 'n' = 'criar'; '1,' = 'nao'; '1,3' = 'nao'; '9' = 'nao'; '' = 'vazio'; '0' = 'vazio' }
+    function Dizer($R) { if ($null -eq $R) { 'vazio' } elseif ($R) { $R.Nome } else { 'nao' } }
+
+    It 'no menu de texto: numero da conta e depois o da acao' {
+        foreach ($c in $casos.Keys) { $script:resp = $c -split ','; "$c = $(Dizer (Read-TTAcaoConta $linhas))" | Should Be "$c = $($casos[$c])" }
+    }
+    It 'na janela: a linha manda o menu junto e responde conta:acao' {
+        $r = New-Object 'Collections.Concurrent.BlockingCollection[object]'; foreach ($x in '1:2', 'N', '1:9', '0') { $r.Add($x) }
+        $script:TT_Janela = @{ Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Respostas = $r; Fechou = $false }
+        @(foreach ($i in 1..4) { Dizer (Read-TTAcaoConta $linhas) }) -join ' | ' | Should Be 'ana y | criar | nao | vazio'
+        $m = $null; [void]$script:TT_Janela.Fila.TryDequeue([ref]$m)
+        @($m.Itens | ForEach-Object { "$($_.Id) $($_.Acoes -join '/')" }) -join '; ' | Should Be 'N ; 1 x/y'
     }
 }
 Describe 'Usuarios da maquina: leitura de verdade' {

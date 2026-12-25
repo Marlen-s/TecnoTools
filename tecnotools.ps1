@@ -13,7 +13,7 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.13.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.14.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -3128,12 +3128,13 @@ function Get-TTSidConta([string]$Conta) {
     try { return (New-Object Security.Principal.NTAccount $n).Translate([Security.Principal.SecurityIdentifier]).Value } catch {}
   }
 }
-# Os administradores e as outras contas da maquina: locais ativas e quem ja entrou nela. Fixo = nao sai por aqui: a conta
-# interna do Windows, os administradores do dominio e as funcoes do Entra ID (o Windows so conhece essas pelo SID).
+# Os administradores e as outras contas da maquina: as locais e quem ja entrou nela. Fixo = nao sai dos administradores por aqui:
+# a conta interna do Windows, os administradores do dominio e as funcoes do Entra ID (o Windows so conhece essas pelo SID).
+# Conta = a conta local do Windows; vazio nas da empresa.
 function Get-TTContasAdmins {
   $adm = @(Get-TTSidsAdmins); $logado = @(Get-TTSidsLogados); $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $loc = @{}; foreach ($u in @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True')) { $loc[$u.SID] = $u }
-  $outras = @($loc.Values | Where-Object { -not $_.Disabled } | ForEach-Object { $_.SID }) + @(Get-CimInstance Win32_UserProfile -Filter 'Special=False' | ForEach-Object { $_.SID }) |
+  $outras = @($loc.Keys) + @(Get-CimInstance Win32_UserProfile -Filter 'Special=False' | ForEach-Object { $_.SID }) |
     Where-Object { $_ -match '^S-1-(5-21|12-1)-' -and $_ -notmatch '-50\d$' -and $adm -notcontains $_ } | Select-Object -Unique
   foreach ($s in $adm + @($outras)) {
     $nome = Get-TTNomeSid $s; $ativo = $adm -contains $s; $u = $loc[$s]; $entra = $s -like 'S-1-12-1-*'
@@ -3147,8 +3148,8 @@ function Get-TTContasAdmins {
       if ($logado -contains $s) { 'logado agora' }
       if ($s -eq $eu) { 'abriu o TecnoTools' })
     [pscustomobject]@{ Nome = $(if ($nome) { $nome } elseif ($entra) { 'Funcao do Entra ID' } else { $s }); Sid = $s; Detalhe = $de -join '; '; Ativo = $ativo; Risco = $ativo -and $s -eq $eu
-      Estado = $(if ($ativo) { 'admin' } else { 'comum' }); Grupo = $(if ($ativo) { 'Administradores agora' } else { 'Outras contas da maquina' })
-      Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
+      Estado = $(if ($ativo) { 'admin' } else { 'comum' }); Grupo = $(if ($u.Disabled) { 'Contas desativadas' } elseif ($ativo) { 'Administradores' } else { 'Outras contas' })
+      Fixo = $s -match '^S-1-5-21-.*-(500|512)$' -or ($entra -and -not $nome); Conta = $u; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
   }
 }
 # Tirando esta conta, tem de sobrar alguem que consiga entrar: conta desativada ou apagada nao conta
@@ -3163,6 +3164,12 @@ function Set-TTAdmin([string]$Sid, [bool]$Admin) {
   try { [void](Get-TTGrupoAdmins).Invoke($(if ($Admin) { 'Add' } else { 'Remove' }), "WinNT://$Sid") } catch { throw $_.Exception.GetBaseException().Message }
   if ((@(Get-TTSidsAdmins) -contains $Sid) -ne $Admin) { throw 'o Windows nao gravou a mudanca' }
 }
+# E-mail do Entra ID que este PC ainda nao conhece: pelo net.exe, como a Microsoft documenta. Quem procura a pessoa e o Windows.
+function Add-TTAdminEmail([string]$Conta) {
+  $antes = @(Get-TTSidsAdmins)
+  [void](& "$env:SystemRoot\System32\net.exe" localgroup ((Get-TTNomeSid 'S-1-5-32-544') -replace '.*\\') $Conta /add 2>&1)
+  if (-not @(Get-TTSidsAdmins | Where-Object { $_ -notin $antes })) { throw "o Windows nao achou $Conta. Confira o e-mail; se estiver certo, a pessoa precisa entrar uma vez neste PC, ou digite o ID de objeto dela (portal do Entra, em Usuarios)" }
+}
 # A que a maquina esta ligada: Entra ID, dominio, os dois (hibrida) ou nada
 function Get-TTLigacao {
   if (Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo' -ErrorAction SilentlyContinue) { 'Entra ID' }
@@ -3171,11 +3178,12 @@ function Get-TTLigacao {
 # Contas locais por ADSI, como os grupos: os cmdlets New-LocalUser e afins falham em algumas versoes do PowerShell 7.
 function Get-TTUsuarioAdsi([string]$Nome, [switch]$Novo) { if ($Novo) { ([ADSI]"WinNT://$env:COMPUTERNAME,computer").Create('user', $Nome) } else { [ADSI]"WinNT://$env:COMPUTERNAME/$Nome,user" } }
 function ConvertFrom-TTSegredo([securestring]$S) { (New-Object Management.Automation.PSCredential 'x', $S).GetNetworkCredential().Password }
-# Pede duas vezes, ate as duas baterem. $null = cancelou.
-function Read-TTNovaSenha([string]$Conta) {
+# Pede duas vezes, ate as duas baterem. $null = cancelou. Com -SemSenha, deixar em branco vale, depois de um Sim.
+function Read-TTNovaSenha([string]$Conta, [switch]$SemSenha) {
   $le = { param($Txt) if ($script:TT_Janela) { Read-TTCampo $Txt -Senha } else { Write-TTSeg "  $Txt " ciano -SemQuebra; Write-TTSeg '> ' destaque -SemQuebra; Read-TTLinha -Senha } }
   while ($true) {
-    $a = & $le "Senha nova de $Conta"; if (-not $a -or $a.Length -eq 0) { return }
+    $a = & $le "Senha nova de $Conta$(if ($SemSenha) { ' (em branco = sem senha)' })"; if (-not $a) { return }
+    if ($a.Length -eq 0) { if ($SemSenha -and (Read-TTSimNao 'Sem senha, qualquer pessoa na frente do computador entra nesta conta, e ela nao serve para acesso remoto nem pasta de rede. Criar assim mesmo?')) { return $a }; return }
     $b = & $le 'A mesma senha, de novo'; if (-not $b -or $b.Length -eq 0) { return }
     if ((ConvertFrom-TTSegredo $a) -ceq (ConvertFrom-TTSegredo $b)) { return $a }
     Write-TT 'As duas senhas nao ficaram iguais. Digite de novo.' aviso
@@ -3183,7 +3191,7 @@ function Read-TTNovaSenha([string]$Conta) {
 }
 # Por que o nome nao serve; nada se serve
 function Test-TTNomeUsuario([string]$Nome) {
-  if ($Nome -match '@') { 'isto e um e-mail: para conta da empresa, use "Outra conta, por nome ou e-mail"' }
+  if ($Nome -match '@') { 'isto e um e-mail: para conta da empresa, use "Adicionar administrador pelo e-mail ou nome"' }
   elseif ($Nome.Length -gt 20) { 'o Windows aceita ate 20 letras' }
   elseif ($Nome -match '["/\\\[\]:;|=,+*?<>]|^[. ]+$|\.$') { 'nome com caractere que o Windows nao aceita' }
   elseif ($Nome -eq $env:COMPUTERNAME) { 'o Windows nao aceita usuario com o nome do computador' }
@@ -3233,31 +3241,14 @@ function Read-TTItemCriar($Item) {
     if (-not $n) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
     $x = Test-TTNomeUsuario $n; if ($x) { Write-TT "$(ConvertTo-TTFrase $x). Digite outro nome." aviso }
   } while ($x)
-  $s = Read-TTNovaSenha "$env:COMPUTERNAME\$n"
-  if (-not $s) { Write-TT 'Cancelado: sem senha a conta nao e criada.' dim; return $false }
+  $s = Read-TTNovaSenha "$env:COMPUTERNAME\$n" -SemSenha
+  if (-not $s) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   $adm = Read-TTSimNao "Tornar $env:COMPUTERNAME\$n administrador? Nao = usuario comum"
-  $Item.Nome = "Criar $env:COMPUTERNAME\$n ($(if ($adm) { 'administrador' } else { 'usuario comum' }))"; $Item.Risco = $adm
+  $Item.Nome = "Criar $env:COMPUTERNAME\$n ($(if ($adm) { 'administrador' } else { 'usuario comum' })$(if (-not $s.Length) { ', SEM SENHA' }))"; $Item.Risco = $adm -or -not $s.Length
   $Item.Dados = @{ Nome = $n; Senha = $s; Admin = $adm }; $true
 }
-# Escolhe uma conta local (administradores primeiro). Nada = cancelou.
-function Read-TTContaLocal([string]$Pergunta, [switch]$SemInterna) {
-  $adm = @(Get-TTSidsAdmins); $logado = @(Get-TTSidsLogados); $eu = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-  $loc = @(Get-CimInstance Win32_UserAccount -Filter 'LocalAccount=True' | Where-Object { $_.SID -notmatch '-50[1-4]$' -and -not ($SemInterna -and $_.SID -like '*-500') } | Sort-Object @{ e = { $adm -notcontains $_.SID } }, Disabled, Name)
-  $lista = @(for ($i = 0; $i -lt $loc.Count; $i++) {
-    $u = $loc[$i]; $de = @($(if ($u.Disabled) { 'conta local desativada' } else { "conta local $($u.FullName)".Trim() }); if ($logado -contains $u.SID) { 'logado agora' }; if ($u.SID -eq $eu) { 'abriu o TecnoTools' })
-    @{ Id = $i + 1; Nome = $u.Name; Estado = $(if ($adm -contains $u.SID) { 'admin' } else { 'comum' }); Detalhe = $de -join '; ' } })
-  if (-not $lista) { Write-TT 'Nenhuma conta local para escolher.' aviso; return }
-  if ($script:TT_Janela) { $n = Read-TTUma $Pergunta $lista -Literal }
-  else {
-    Write-TTSeg "  $Pergunta" texto
-    foreach ($l in $lista) { Write-TTSeg ("   {0,2}  " -f $l.Id) destaque -SemQuebra; Write-TTSeg ("{0,-22}{1,-8}" -f $l.Nome, $l.Estado) texto -SemQuebra; Write-TTSeg $l.Detalhe dim }
-    $n = Read-TT 'Numero da conta (Enter = cancelar)'
-  }
-  if ("$n" -notmatch '^\d{1,4}$' -or [int]$n -lt 1 -or [int]$n -gt $loc.Count) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
-  $loc[[int]$n - 1]
-}
 function Read-TTItemSenha($Item) {
-  $u = Read-TTContaLocal 'Trocar a senha de qual conta?'; if (-not $u) { return $false }
+  $u = $Item.Conta
   if ("$((Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PrincipalSource)" -eq 'MicrosoftAccount') { Write-TT "$env:COMPUTERNAME\$($u.Name) entra com uma conta Microsoft pessoal: a senha se troca em account.microsoft.com." erro; return $false }
   Write-TT 'Trocando por aqui, a pessoa perde as senhas salvas no navegador e os arquivos criptografados. Se ela lembra a senha atual, prefira Ctrl+Alt+Del.' aviso
   $s = Read-TTNovaSenha "$env:COMPUTERNAME\$($u.Name)"
@@ -3266,19 +3257,17 @@ function Read-TTItemSenha($Item) {
   $Item.Nome = "Trocar a senha de $env:COMPUTERNAME\$($u.Name)"; $Item.Dados = @{ Nome = $u.Name; Senha = $s }; $true
 }
 function Read-TTItemAtivar($Item) {
-  $u = Read-TTContaLocal 'Desativar ou reativar qual conta?'; if (-not $u) { return $false }
-  $quem = "$env:COMPUTERNAME\$($u.Name)"
+  $u = $Item.Conta; $quem = "$env:COMPUTERNAME\$($u.Name)"
   if ($u.Disabled) {
     # A conta interna Administrador vem sem senha: ativada assim, qualquer um entraria
-    if (-not (Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PasswordLastSet) { Write-TT "$quem nunca teve senha: use primeiro 'Trocar a senha de uma conta local'. Nada foi alterado." erro; return $false }
+    if (-not (Get-LocalUser -SID $u.SID -ErrorAction SilentlyContinue).PasswordLastSet) { Write-TT "$quem nunca teve senha: use primeiro 'Trocar a senha'. Nada foi alterado." erro; return $false }
   } elseif ($u.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-TT "$quem abriu o TecnoTools: entre com outra conta para desativar esta." erro; return $false }
   elseif (@(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso agora: a pessoa segue trabalhando e so nao entra de novo." aviso }
   $Item.Nome = "$(if ($u.Disabled) { 'Reativar' } else { 'Desativar' }) $quem"; $Item.Risco = -not $u.Disabled
   $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Ativa = [bool]$u.Disabled }; $true
 }
 function Read-TTItemExcluir($Item) {
-  $u = Read-TTContaLocal 'Excluir qual conta?' -SemInterna; if (-not $u) { return $false }
-  $quem = "$env:COMPUTERNAME\$($u.Name)"; $perfil = Get-CimInstance Win32_UserProfile -Filter "SID='$($u.SID)'" -ErrorAction SilentlyContinue
+  $u = $Item.Conta; $quem = "$env:COMPUTERNAME\$($u.Name)"; $perfil = Get-CimInstance Win32_UserProfile -Filter "SID='$($u.SID)'" -ErrorAction SilentlyContinue
   if ($u.SID -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-TT "$quem abriu o TecnoTools: entre com outra conta para excluir esta." erro; return $false }
   if ($perfil.Loaded -or @(Get-TTSidsLogados) -contains $u.SID) { Write-TT "$quem esta em uso: a pessoa precisa sair do Windows (ou reinicie o computador). Nada foi alterado." erro; return $false }
   Write-TT 'Excluir nao tem volta: outra conta com o mesmo nome nao recupera os acessos. Para so bloquear a entrada, use "Desativar".' aviso
@@ -3287,17 +3276,19 @@ function Read-TTItemExcluir($Item) {
   $Item.Nome = "Excluir $quem$(if ($apaga) { " e APAGAR $pasta" } elseif ($pasta) { " e manter $pasta" })"
   $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Arquivos = [bool]$apaga }; $true
 }
-# Administrador digitado sai; outra conta entra.
-function Read-TTItemOutra($Item, [array]$Todas, [string[]]$Ligacao) {
+function Read-TTItemOutra($Item, [string[]]$Ligacao) {
   $perg = "Conta: $($Item.Aceita)"
   $c = "$(if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg })".Trim()
   if (-not $c) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   $entra = $Ligacao -contains 'Entra ID'; $guid = $c -match $TT_Guid
   $sid = if ($entra -or -not $guid) { Get-TTSidConta $c }
+  if (-not $sid -and $entra -and $c -match '^[^\s\\/"]+@[^\s\\/"]+$') {
+    Write-TT "Este PC ainda nao conhece $c. O Windows vai procurar na empresa quando voce confirmar." aviso
+    $Item.Sid = ''; $Item.Nome = "AzureAD\$c"; return $true
+  }
   if (-not $sid) {
     Write-TT "Conta nao encontrada: '$c'. $(
-      if ($entra -and $c -match '@') { 'Confira o e-mail. Se a pessoa nunca entrou neste PC, ela precisa entrar uma vez; ou digite o ID de objeto dela (portal do Entra, em Usuarios).' }
-      elseif (-not $Ligacao -and ($guid -or $c -match '@')) { 'Esta maquina nao esta ligada ao Entra ID nem a um dominio: aqui so vale conta local.' }
+      if (-not $Ligacao -and ($guid -or $c -match '@')) { 'Esta maquina nao esta ligada ao Entra ID nem a um dominio: aqui so vale conta local.' }
       elseif ($guid) { 'O ID de objeto so vale em maquina ligada ao Entra ID.' }
       else { 'A conta do dominio precisa da rede da empresa.' })" erro
     return $false
@@ -3305,39 +3296,73 @@ function Read-TTItemOutra($Item, [array]$Todas, [string[]]$Ligacao) {
   $nome = Get-TTNomeSid $sid; if (-not $nome) { $nome = "conta do Entra ID $c" } elseif ($c -match '@') { $nome = "$nome ($c)" }
   # Todos, Usuarios do Dominio, Convidado...: tornariam qualquer um administrador
   if ($sid -notmatch '^S-1-(5-21|12-1)-' -or $sid -match '^S-1-5-21-.*-5(0[1-4]|1[3-5])$') { Write-TT "$nome nao serve: digite a conta de uma pessoa ou um grupo da equipe de TI." erro; return $false }
-  $ja = $Todas | Where-Object { $_.Ativo -and $_.Sid -eq $sid } | Select-Object -First 1
-  if ($ja.Fixo) { Write-TT "$nome e do Windows ou da empresa: nao muda por aqui." erro; return $false }
-  $Item.Sid = $sid; $Item.Nome = $nome; $Item.Ativo = [bool]$ja; $Item.Risco = [bool]$ja.Risco; $true
+  if (@(Get-TTSidsAdmins) -contains $sid) { Write-TT "$nome ja faz parte dos administradores. Nada mudou." ok; return $false }
+  $Item.Sid = $sid; $Item.Nome = $nome; $true
+}
+# O que da para fazer com uma conta da lista. Titulo = como aparece no menu dela.
+function Get-TTAcoesConta($C) {
+  if (-not $C.Fixo) { [pscustomobject]@{ Titulo = $(if ($C.Ativo) { 'Tirar de administrador' } else { 'Tornar administrador' }); Nome = $C.Nome; Sid = $C.Sid; Ativo = $C.Ativo; Risco = $C.Risco; Acao = $C.Acao } }
+  if (-not $C.Conta) { return }
+  [pscustomobject]@{ Titulo = 'Trocar a senha'; Nome = ''; Ativo = $null; Risco = $false; Conta = $C.Conta; Dados = $null
+    Pergunta = { param($a) Read-TTItemSenha $a }; Acao = { param($a) Set-TTSenhaLocal $a.Dados.Nome $a.Dados.Senha } }
+  [pscustomobject]@{ Titulo = $(if ($C.Conta.Disabled) { 'Reativar' } else { 'Desativar (bloqueia a entrada, nao apaga nada)' }); Nome = ''; Ativo = $null; Risco = $false; Conta = $C.Conta; Dados = $null
+    Pergunta = { param($a) Read-TTItemAtivar $a }; Acao = { param($a) Set-TTContaAtiva $a.Dados.Nome $a.Dados.Sid $a.Dados.Ativa } }
+  if ($C.Sid -like '*-500') { return }   # a conta interna o Windows nao deixa excluir
+  [pscustomobject]@{ Titulo = 'Excluir a conta'; Nome = ''; Ativo = $null; Risco = $true; Conta = $C.Conta; Dados = $null
+    Pergunta = { param($a) Read-TTItemExcluir $a }; Acao = { param($a) Remove-TTContaLocal $a.Dados.Nome $a.Dados.Sid $a.Dados.Arquivos } }
+}
+# Mostra a lista e devolve a acao escolhida; $false = desistiu so desta; nada = sair. Na janela, as acoes abrem na propria linha.
+function Read-TTAcaoConta([array]$Linhas) {
+  $n = '1'   # quem so tem uma acao vai direto para a confirmacao
+  if ($script:TT_Janela) {
+    $id, $x = (Read-TTUma 'Clique numa conta, com qualquer botao do mouse, para abrir as opcoes dela.' $Linhas 'Voltar') -split ':'; if ($x) { $n = $x }
+  } else {
+    $g = ''
+    foreach ($l in $Linhas) {
+      if ($l.Grupo -ne $g) { $g = $l.Grupo; Write-TTSeg ''; Write-TTSeg "  $g" azul }
+      Write-TTSeg ("   {0,2}  " -f $l.Id) destaque -SemQuebra; Write-TTSeg ("{0,-46}{1,-7}" -f $l.Nome, $l.Estado) texto -SemQuebra; Write-TTSeg $l.Detalhe dim
+    }
+    Write-TTSeg ''
+    $id = "$(Read-TT 'Numero da conta, N ou E (Enter = voltar)')".Trim()
+    $it = @(($Linhas | Where-Object { "$($_.Id)" -eq $id }).Itens)
+    if ($it.Count -gt 1) {
+      for ($i = 0; $i -lt $it.Count; $i++) { Write-TTSeg ("   {0,2}  " -f ($i + 1)) destaque -SemQuebra; Write-TTSeg $it[$i].Titulo $(if ($it[$i].Risco) { 'aviso' } else { 'texto' }) }
+      $n = "$(Read-TT 'O que fazer com ela (Enter = cancelar)')".Trim()
+    }
+  }
+  if ($id -in '', '0') { return }
+  $it = @(($Linhas | Where-Object { "$($_.Id)" -eq $id }).Itens | Where-Object { $_ })
+  if ($n -notmatch '^\d{1,2}$' -or [int]$n -lt 1 -or [int]$n -gt $it.Count) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
+  $it[[int]$n - 1]
 }
 function Invoke-TTUsuarios {
   Write-TT 'Usuarios da maquina' titulo
   $lig = @(Get-TTLigacao); $todas = @(Get-TTContasAdmins)
   Write-TTValor 'Ligada a' $(if ($lig) { $lig -join ' e ' } else { 'nada (so contas locais)' })
-  $fixos = @($todas | Where-Object Fixo | ForEach-Object { "$($_.Nome) ($($_.Detalhe))" } | Select-Object -Unique)
+  $fixos = @($todas | Where-Object { $_.Fixo -and -not $_.Conta } | ForEach-Object { "$($_.Nome) ($($_.Detalhe))" } | Select-Object -Unique)
   if ($fixos) { Write-TTValor 'Nao mudam por aqui' ($fixos -join ', ') }
-  Write-TT 'Nas contas da lista: marcar um administrador tira; marcar outra conta torna administrador.' dim   # aqui em cima: na janela, a dica da lista fica no fim da rolagem
+  Write-TT 'Administrador instala programas e muda o Windows: deixe so quem precisa.' dim
   $aceita = @(if ($lig -contains 'Entra ID') { 'e-mail do Microsoft 365' }; if ($lig -like 'dominio*') { 'DOMINIO\usuario' }; 'usuario local') -join ' ou '
-  $itens = @(
-    [pscustomobject]@{ Nome = 'Criar usuario local'; Detalhe = 'pergunta o nome, a senha e se vai ser administrador'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null
-      Pergunta = { param($a) Read-TTItemCriar $a }; Acao = { param($a) New-TTUsuarioLocal $a.Dados.Nome $a.Dados.Senha $a.Dados.Admin } }
-    [pscustomobject]@{ Nome = 'Trocar a senha de uma conta local'; Detalhe = 'administrador ou nao; nao pede a senha antiga'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null
-      Pergunta = { param($a) Read-TTItemSenha $a }; Acao = { param($a) Set-TTSenhaLocal $a.Dados.Nome $a.Dados.Senha } }
-    [pscustomobject]@{ Nome = 'Outra conta, por nome ou e-mail'; Detalhe = "adiciona ou tira dos administradores: $aceita$(if (-not $lig) { ' (e-mail so com a maquina no Entra ID)' })"; Aceita = $aceita; Grupo = 'Contas'; Sid = ''; Ativo = $false; Risco = $false
-      Pergunta = { param($a) Read-TTItemOutra $a $todas $lig }; Acao = { param($a) Set-TTAdmin $a.Sid (-not $a.Ativo) } }
-    [pscustomobject]@{ Nome = 'Desativar ou reativar uma conta local'; Detalhe = 'bloqueia a entrada sem apagar nada'; Grupo = 'Contas'; Ativo = $null; Risco = $false; Dados = $null; Fim = $true
-      Pergunta = { param($a) Read-TTItemAtivar $a }; Acao = { param($a) Set-TTContaAtiva $a.Dados.Nome $a.Dados.Sid $a.Dados.Ativa } }
-    [pscustomobject]@{ Nome = 'Excluir uma conta local'; Detalhe = 'nao tem volta, por isso vai sozinho; pergunta se apaga tambem os arquivos'; Grupo = 'Contas'; Ativo = $null; Risco = $true; Dados = $null; Exclui = '*'
-      Pergunta = { param($a) Read-TTItemExcluir $a }; Acao = { param($a) Remove-TTContaLocal $a.Dados.Nome $a.Dados.Sid $a.Dados.Arquivos } }
-    $todas | Where-Object { -not $_.Fixo } | Sort-Object @{ e = { -not $_.Ativo } }, Nome
-  )
-  $sel = @(Read-TTEscolha $itens 'Administrador instala programas e muda o Windows: deixe so quem precisa.')
-  foreach ($a in @($sel | Where-Object Pergunta)) {
-    if (-not (& $a.Pergunta $a)) { return }
-    if ($a.Sid -and @($sel | Where-Object Sid -eq $a.Sid).Count -gt 1) { Write-TT "$($a.Nome) ja esta marcada na lista: use um dos dois. Nada foi alterado." aviso; return }
+  while ($true) {
+    $n = 0
+    $linhas = @(
+      @{ Id = 'N'; Nome = 'Criar usuario local'; Detalhe = 'com ou sem senha, comum ou administrador'; Grupo = 'Adicionar'; Itens = @([pscustomobject]@{ Nome = ''; Ativo = $null; Risco = $false; Dados = $null
+        Pergunta = { param($a) Read-TTItemCriar $a }; Acao = { param($a) New-TTUsuarioLocal $a.Dados.Nome $a.Dados.Senha $a.Dados.Admin } }) }
+      @{ Id = 'E'; Nome = 'Adicionar administrador pelo e-mail ou nome'; Detalhe = "$aceita$(if (-not $lig) { ' (e-mail so com a maquina no Entra ID)' })"; Grupo = 'Adicionar'; Itens = @([pscustomobject]@{ Nome = ''; Sid = ''; Ativo = $false; Risco = $false; Aceita = $aceita
+        Pergunta = { param($a) Read-TTItemOutra $a $lig }; Acao = { param($a) if ($a.Sid) { Set-TTAdmin $a.Sid $true } else { Add-TTAdminEmail $a.Nome } } }) }
+      foreach ($c in $todas | Sort-Object @{ e = { [bool]$_.Conta.Disabled } }, @{ e = { -not $_.Ativo } }, Nome) {
+        $ac = @(Get-TTAcoesConta $c); if (-not $ac) { continue }
+        $n++; @{ Id = $n; Nome = $c.Nome; Literal = $true; Detalhe = $c.Detalhe; Grupo = $c.Grupo; Estado = $c.Estado; Cor = $(if ($c.Ativo) { 'ciano' }); Itens = $ac; Acoes = @($ac | ForEach-Object Titulo) }
+      }
+    )
+    $item = Read-TTAcaoConta $linhas
+    if ($null -eq $item) { return }
+    if ($script:TT_Janela) { Clear-TTTela }   # em cima da lista fica so o resultado da ultima acao
+    if (-not $item -or ($item.Pergunta -and -not (& $item.Pergunta $item))) { continue }
+    if ((Invoke-TTItens @($item) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and $null -ne $item.Ativo) {
+      Write-TT 'Ser ou deixar de ser administrador vale quando a pessoa sair do Windows e entrar de novo.' aviso }
+    $todas = @(Get-TTContasAdmins)
   }
-  # Quem entra vai primeiro, quem sai ou e desativado vai por ultimo: da para trocar o unico administrador de uma vez
-  if ((Invoke-TTItens @($sel | Sort-Object { if ($_.Fim) { 2 } else { [int][bool]$_.Ativo } }) 'Usuarios' 'tornar administrador', 'tirar de administrador') -and ($sel | Where-Object { $null -ne $_.Ativo })) {
-    Write-TT 'Ser ou deixar de ser administrador vale quando a pessoa sair do Windows e entrar de novo.' aviso }
 }
 
 function Show-TTDadosChamado {
@@ -3384,13 +3409,13 @@ function Get-TTItensMenu {
     @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
     @{ Tecla = '8'; Texto = 'Aplicar recomendado'; Acao = { Invoke-TTRecomendado } }
     @{ Tecla = 'M'; Texto = 'Melhorias do Windows (tweaks: recomendados para a empresa e adicionais)'; Acao = { Invoke-TTMelhorias } }
-    @{ Secao = 'LIMPEZA E APPS' }
-    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Usado = $true; Acao = { Invoke-TTLimpeza } }
+    @{ Tecla = '9'; Texto = 'Limpeza de disco (mostra antes de apagar)'; Acao = { Invoke-TTLimpeza } }
+    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
+    @{ Secao = 'APLICATIVOS' }
     @{ Tecla = 'A'; Texto = 'Apps de fabrica e de consumo (Dell, Lenovo, Xbox, Edge...)'; Acao = { Invoke-TTAppsFabrica } }
     @{ Tecla = 'D'; Texto = 'Desinstalar aplicativos (busca pelo nome)'; Acao = { Invoke-TTDesinstalar } }
     @{ Tecla = 'L'; Texto = 'Instalar aplicativos (Microsoft 365, Teams, AnyDesk, Chrome...)'; Acao = { Invoke-TTInstalar } }
     @{ Tecla = 'P'; Texto = 'Programas que iniciam com o Windows (Teams, Spotify...)'; Acao = { Invoke-TTInicializacao } }
-    @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Usado = $true; Acao = { Invoke-TTPrivacidade } }
     @{ Tecla = 'O'; Texto = 'Office: remover por completo ou limpar sobras (beta)'; Acao = { Invoke-TTRemoverOffice } }
     @{ Secao = 'CHAMADOS DO DIA A DIA' }
     @{ Tecla = 'I'; Texto = 'Impressao: limpar fila, spooler, teste, remover, erro 0x11b'; Acao = { Invoke-TTImpressao } }
@@ -3465,7 +3490,7 @@ function Split-TTTexto([string]$Texto) {
 }
 # O menu de sempre, dividido nos grupos da barra lateral.
 function Get-TTSecoesJanela {
-  $nomes = @{ 'DIAGNOSTICO' = 'Diagnostico'; 'OTIMIZACAO' = 'Otimizacao'; 'LIMPEZA E APPS' = 'Limpeza e apps'; 'CHAMADOS DO DIA A DIA' = 'Chamados' }
+  $nomes = @{ 'DIAGNOSTICO' = 'Diagnostico'; 'OTIMIZACAO' = 'Otimizacao'; 'APLICATIVOS' = 'Aplicativos'; 'CHAMADOS DO DIA A DIA' = 'Chamados' }
   $sec = New-Object Collections.Generic.List[object]
   foreach ($it in Get-TTItensMenu) {
     if ($it.ContainsKey('Secao')) {
@@ -3497,10 +3522,11 @@ function Read-TTResposta([hashtable]$Pergunta) {
   $r
 }
 # Itens das listas: Id, Nome, Detalhe, Grupo, Estado, Cor (do estado), Marcado, Risco. $Literal = o nome vem da maquina: nao mexe nele.
+# Acoes = nomes do menu da linha (so nas escolhas): a resposta vira 'Id:numero da acao'.
 function ConvertTo-TTItensJanela([array]$Itens, [bool]$Literal) {
   foreach ($i in $Itens) {
-    @{ Id = "$($i.Id)"; Nome = $(if ($Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
-      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco; Fora = @($i.Fora | Where-Object { $_ }) }
+    @{ Id = "$($i.Id)"; Nome = $(if ($Literal -or $i.Literal) { "$($i.Nome)" } else { ConvertTo-TTAcento $i.Nome }); Detalhe = ConvertTo-TTFrase $i.Detalhe
+      Grupo = ConvertTo-TTAcento $i.Grupo; Estado = ConvertTo-TTAcento $i.Estado; Cor = $(if ($i.Cor) { $i.Cor } else { 'dim' }); Marcado = [bool]$i.Marcado; Risco = [bool]$i.Risco; Fora = @($i.Fora | Where-Object { $_ }); Acoes = @($i.Acoes | Where-Object { $_ } | ForEach-Object { ConvertTo-TTAcento $_ }) }
   }
 }
 # Uma escolha so: clicando na linha, ou pelo numero dela no teclado. Devolve o Id, ou '0' se cancelar.
@@ -3576,6 +3602,18 @@ $TT_JanelaXaml = @'
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
         <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Foreground" Value="#FFFFFF"/></Trigger>
       </Style.Triggers>
+    </Style>
+    <Style x:Key="MenuLinha" TargetType="ContextMenu">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+        <Border Background="#14203A" BorderBrush="#4F75FE" BorderThickness="1" Padding="0,4"><StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/></Border>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="MenuAcao" TargetType="MenuItem">
+      <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FontSize" Value="14"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+        <Border x:Name="b" Background="Transparent" Padding="16,8"><ContentPresenter ContentSource="Header"/></Border>
+        <ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#3D62E6"/><Setter Property="Foreground" Value="#FFFFFF"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ListBoxItem">
       <Setter Property="Foreground" Value="#D5DBE3"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
@@ -3727,6 +3765,21 @@ $TT_JanelaCodigo = {
     Mostra Pergunta $m.Pergunta; Mostra Campo ($m.Busca -or ($m.T -eq 'campo' -and -not $m.Senha)); Mostra Senha $m.Senha; Mostra PagMarcados ($m.T -eq 'lista')
     $st.Espera = ''; $c.Campo.Text = $m.Padrao; Area $true
   }
+  # Linha com Acoes: o botao direito abre o menu sozinho; o clique e o teclado passam por Escolher
+  function MenuDe($X) {
+    $m = New-Object Windows.Controls.ContextMenu; $m.Style = $w.FindResource('MenuLinha'); $n = 0
+    foreach ($a in $X.Acoes) {
+      $n++; $i = New-Object Windows.Controls.MenuItem; $i.Style = $w.FindResource('MenuAcao'); $i.Header = $a; $i.Tag = "$($X.Id):$n"
+      $i.Add_Click({ param($o, $e) if ($st.Espera -eq 'escolha') { Responder $o.Tag } }); [void]$m.Items.Add($i)
+    }
+    $m.Add_Opened({ param($o, $e) $st.Menu = $o; [void]$o.Items[0].Focus() }); $m
+  }
+  function Escolher($B) {
+    if ($st.Espera -ne 'escolha') { return }
+    if (-not $B.ContextMenu) { Responder $B.Tag; return }
+    $B.ContextMenu.PlacementTarget = $B; $B.ContextMenu.Placement = $(if ($B.IsMouseOver) { 'MousePoint' } else { 'Bottom' }); $B.ContextMenu.IsOpen = $true
+  }
+  function Titulo([string]$Txt) { $t = Texto $Txt ciano 13; $t.Margin = '0,12,0,4'; [void]$c.Lista.Children.Add($t) }
   function Paragrafo { $p = New-Object Windows.Documents.Paragraph; $p.Margin = '0'; $c.Saida.Document.Blocks.Add($p); $st.Par = $p; $p }
   function Trecho([string]$Txt, [string]$Tom) { $r = New-Object Windows.Documents.Run $Txt; $r.Foreground = $pincel[$Tom]; $r }
   function Limpa { $c.Saida.Document.Blocks.Clear(); $st.Par = $null; $st.Linhas = 0 }
@@ -3766,17 +3819,20 @@ $TT_JanelaCodigo = {
         Montar $m; $st.Botao = $m.Botao; $st.Fora = @{}; foreach ($x in $m.Itens) { $st.Fora["$($x.Id)"] = @($x.Fora) }
         $g = ''
         foreach ($x in $m.Itens) {
-          if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; $t = Texto $g ciano 13; $t.Margin = '0,12,0,4'; [void]$c.Lista.Children.Add($t) }
+          if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; Titulo $g }
           $k = Peca CheckBox Marca $x.Id (Conteudo $x) $x.Nome; $k.IsChecked = $x.Marcado; [void]$c.Lista.Children.Add($k)
         }
         Barra '' dim 'Cancelar' $m.Botao 'lista'; Contar
         if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }   # o primeiro pode ser um titulo
       }
       'escolha' {
-        Montar $m
-        foreach ($x in $m.Itens) { [void]$c.Lista.Children.Add((Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome)) }
+        Montar $m; $g = ''
+        foreach ($x in $m.Itens) {
+          if ($x.Grupo -and $x.Grupo -ne $g) { $g = $x.Grupo; Titulo $g }
+          $b = Peca Button Linha $x.Id (Conteudo $x $(if (-not $m.Busca) { $x.Id })) $x.Nome; if ($x.Acoes) { $b.ContextMenu = MenuDe $x }; [void]$c.Lista.Children.Add($b)
+        }
         Barra '' dim $m.Voltar '' 'escolha'
-        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]$c.Lista.Children[0].Focus() }
+        if ($m.Busca) { [void]$c.Campo.Focus() } elseif ($m.Itens) { [void]@($c.Lista.Children | Where-Object Focusable)[0].Focus() }
       }
       'campo' {
         Montar $m; Barra '' dim 'Cancelar' 'OK' 'campo'
@@ -3805,7 +3861,7 @@ $TT_JanelaCodigo = {
     $w = [Windows.Markup.XamlReader]::Parse($Elo.Xaml)
     $c = @{}; foreach ($n in [regex]::Matches($Elo.Xaml, 'x:Name="([A-Z]\w+)"')) { $n = $n.Groups[1].Value; $c[$n] = $w.FindName($n) }
     $pincel = @{}; foreach ($k in $Elo.Cores.Keys) { $pincel[$k] = New-Object Windows.Media.SolidColorBrush ([Windows.Media.ColorConverter]::ConvertFromString($Elo.Cores[$k])); $pincel[$k].Freeze() }
-    $st = @{ Ocupado = $false; Espera = 'fim'; Ir = $false; Cancelou = $false; Linhas = 0; Inicio = $null; Prazo = $null; Texto = ''; Fazendo = ''; Par = $null; Botao = ''; Pct = ''; Quieto = $false; Calado = [datetime]::MinValue }
+    $st = @{ Ocupado = $false; Espera = 'fim'; Ir = $false; Cancelou = $false; Linhas = 0; Inicio = $null; Prazo = $null; Texto = ''; Fazendo = ''; Par = $null; Botao = ''; Pct = ''; Quieto = $false; Menu = $null; Calado = [datetime]::MinValue }
     $c.Saida.Document.PagePadding = '0'
     $w.Height = [math]::Min($w.Height, [Windows.SystemParameters]::WorkArea.Height); $w.Width = [math]::Min($w.Width, [Windows.SystemParameters]::WorkArea.Width)   # tela pequena
     $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
@@ -3817,7 +3873,7 @@ $TT_JanelaCodigo = {
     $c.Menu.Add_PreviewMouseLeftButtonUp({ if ($c.PagTarefa.Visibility -eq 'Visible') { Secao } })   # clicar no grupo ja marcado tambem volta
     $clique = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
     foreach ($n in 'Usados', 'Opcoes') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
-    $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($st.Espera -eq 'escolha') { Responder $e.Source.Tag } })
+    $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($e.Source -is [Windows.Controls.Button]) { Escolher $e.Source } })
     $c.Marcados.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) $e.Source.Tag.IsChecked = $false })
     $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::CheckedEvent, [Windows.RoutedEventHandler]{ param($o, $e) Separar $e.OriginalSource; Contar })
     $c.Lista.AddHandler([Windows.Controls.Primitives.ToggleButton]::UncheckedEvent, [Windows.RoutedEventHandler]{ Contar })
@@ -3850,7 +3906,7 @@ $TT_JanelaCodigo = {
     $c.Reiniciar.Add_Click({ Abrir 'reiniciar' })
     # Teclado: S/N nas perguntas, o numero ou a letra da linha nas escolhas e nas opcoes, Esc para voltar
     $w.Add_PreviewKeyDown({ param($o, $e)
-      if ($e.IsRepeat) { return }
+      if ($e.IsRepeat -or $st.Menu.IsOpen) { return }   # com o menu de uma linha aberto, as teclas (e o Esc) sao dele
       if ($e.Key -eq 'Escape') {
         if ($c.PagTarefa.Visibility -ne 'Visible' -or $st.Espera -in '', 'parar') { return }
         $e.Handled = $true
@@ -3863,7 +3919,7 @@ $TT_JanelaCodigo = {
       if ($t -notmatch '^[A-Z0-9]$') { return }
       $e.Handled = $true
       if ($st.Espera -eq 'pergunta') { if ($t -eq 'S') { Responder 's' } elseif ($t -eq 'N') { Responder '0' } }
-      elseif ($st.Espera -eq 'escolha') { if ($t -eq '0') { Cancelar } elseif (@($c.Lista.Children | Where-Object { "$($_.Tag)" -eq $t })) { Responder $t } }
+      elseif ($st.Espera -eq 'escolha') { if ($t -eq '0') { Cancelar } else { $b = @($c.Lista.Children | Where-Object { "$($_.Tag)" -eq $t })[0]; if ($b) { [void]$b.Focus(); Escolher $b } } }
       elseif (-not $st.Ocupado -and $todas.Id -contains $t) { Abrir $t }
     })
     $w.Add_SourceInitialized({ try { $v = 1; [void][TT.Con]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $w).Handle, 20, [ref]$v, 4) } catch {} })   # barra de titulo escura
