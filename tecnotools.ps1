@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.16.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.17.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2974,6 +2974,78 @@ function Confirm-TTMudanca([int]$Segundos = 90) {
   Add-TTLog ("{0:yyyy-MM-dd HH:mm:ss}  Mudanca de rede {1}" -f (Get-Date), $(if ($ok) { 'confirmada' } else { 'sem confirmacao: desfeita' }))
   $ok
 }
+# Apenas na nova janela. As sondas independentes evitam confundir ICMP bloqueado com queda da internet.
+function Get-TTProvasRede {
+  $placas = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq 'Up' -and ($_.IPv4DefaultGateway -or $_.NetAdapter.HardwareInterface) })
+  if (-not $placas) { @{ Nome='Adaptadores'; Valor='Nenhuma interface ativa detectada'; Cor='aviso' } }
+  foreach ($p in $placas) {
+    $ip = @($p.IPv4Address.IPAddress) -join ', '
+    $dns = @($p.DNSServer.ServerAddresses | Where-Object { $_ } | Select-Object -Unique) -join ', '
+    @{ Nome='Interface'; Valor="$($p.InterfaceAlias)  $ip"; Cor='texto' }
+    @{ Nome='Servidores DNS'; Valor=$(if ($dns) { $dns } else { 'Nao informados' }); Cor='texto' }
+    if ($ip -match '\b169\.254\.') { @{ Nome='IPv4 local'; Valor='Confira DHCP e conexao fisica'; Cor='aviso' } }
+    if (-not $p.IPv4DefaultGateway) { @{ Nome='Gateway IPv4'; Valor='Ausente nesta interface'; Cor='aviso' }; continue }
+    foreach ($gw in $p.IPv4DefaultGateway.NextHop) {
+      $ping = New-Object Net.NetworkInformation.Ping
+      try {
+        $r = $ping.Send([ipaddress]$gw, 1200)
+        if ($r.Status -ne 'Success') { throw 'ICMP' }
+        @{ Nome='Gateway IPv4'; Valor="$gw  $($r.RoundtripTime) ms"; Cor='ok' }
+      } catch { @{ Nome='Gateway IPv4'; Valor="$gw sem resposta (ICMP pode estar bloqueado)"; Cor='aviso' } }
+      finally { $ping.Dispose() }
+    }
+  }
+  $tempo = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    $ips = @(Resolve-DnsName www.microsoft.com -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object IPAddress)
+    if (-not $ips) { throw 'DNS' }
+    @{ Nome='DNS do Windows'; Valor="www.microsoft.com resolvido em $($tempo.ElapsedMilliseconds) ms"; Cor='ok' }
+  } catch { @{ Nome='DNS do Windows'; Valor='Confira os servidores DNS e a VPN'; Cor='erro' } }
+  $tempo.Restart()
+  try {
+    $web = Invoke-WebRequest 'https://www.microsoft.com/' -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
+    if ($web.StatusCode -ne 200) { throw 'HTTP' }
+    @{ Nome='Internet HTTPS'; Valor="Microsoft respondeu em $($tempo.ElapsedMilliseconds) ms"; Cor='ok' }
+  } catch { @{ Nome='Internet HTTPS'; Valor='Teste inconclusivo. Confira proxy, portal de acesso e conectividade.'; Cor='aviso' } }
+}
+function ConvertTo-TTEvidencia($Linhas, $Data) {
+  $html = foreach ($l in $Linhas) {
+    $classe = if ($l.Cor -in 'ok','aviso','erro') { $l.Cor } else { 'texto' }
+    $nome = [Net.WebUtility]::HtmlEncode($l.Nome)
+    $valor = [Net.WebUtility]::HtmlEncode($l.Valor)
+    "<tr><th>$nome</th><td class='$classe'>$valor</td></tr>"
+  }
+  "<!doctype html><html lang='pt-BR'><meta charset='utf-8'><title>TecnoTools | Rede</title><style>body{font:15px Segoe UI,sans-serif;color:#132739;max-width:860px;margin:5% auto;padding:24px}h1,.ok{color:#096f70}table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:12px;border-bottom:1px solid #d4dde4;overflow-wrap:anywhere}th{width:26%}.aviso{color:#895100}.erro{color:#ae2419}</style><body><b>TECNOTOOLS / USO INTERNO</b><h1>Triagem de rede</h1><p>$($Data.ToString('dd/MM/yyyy HH:mm:ss zzz'))</p><table>$($html -join '')</table><p>Testes pontuais desta estacao. Nenhum reparo executado.</p></body></html>"
+}
+function Invoke-TTRedeRapida {
+  Write-TTEspera 'Verificando gateway, DNS e HTTPS'
+  $data = Get-Date
+  $linhas = @(@{ Nome='Computador'; Valor=$env:COMPUTERNAME }, @{ Nome='Equipamento'; Valor=$script:TT_Maq.Equipamento })
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    $linhas += @{ Nome='Windows'; Valor="$($os.Caption) (build $($os.BuildNumber))" }
+    $linhas += @{ Nome='Ultimo boot'; Valor=$os.LastBootUpTime.ToString('dd/MM/yyyy HH:mm') }
+    $linhas += @{ Nome='RAM livre'; Valor="$(Format-TTBytes ($os.FreePhysicalMemory * 1KB)) de $(Format-TTBytes ($os.TotalVisibleMemorySize * 1KB))" }
+    $linhas += @{ Nome='Disco livre'; Valor=Format-TTBytes (Get-PSDrive ($env:SystemDrive.TrimEnd(':'))).Free }
+  } catch { $linhas += @{ Nome='Sistema'; Valor='Dados locais incompletos'; Cor='aviso' } }
+  $linhas += @(Get-TTProvasRede)
+  foreach ($l in $linhas) { Write-TTValor $l.Nome $l.Valor $(if ($l.Cor) { $l.Cor } else { 'texto' }) }
+  if ($linhas.Cor -contains 'erro' -or $linhas.Cor -contains 'aviso') { Write-TT 'Para investigar e escolher reparos, abra a opcao N.' aviso }
+  if (-not $script:TT_PastaSegura) { Write-TT 'Evidencia nao salva: pasta sem protecao.' aviso; return }
+  try {
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $pasta = Join-Path $TT_Dir "Evidencias-$sid"
+    Protect-TTPasta $pasta
+    $acl = Get-Acl -LiteralPath $pasta
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'ReadAndExecute','ContainerInherit, ObjectInherit','None','Allow'))
+    Set-Acl -LiteralPath $pasta -AclObject $acl -ErrorAction Stop
+    $arq = Join-Path $pasta ("Rede-{0:yyyyMMdd-HHmmss}-{1}.html" -f $data, [guid]::NewGuid().ToString('N').Substring(0,6))
+    [IO.File]::WriteAllText($arq, (ConvertTo-TTEvidencia $linhas $data), [Text.Encoding]::UTF8)
+    Write-TT 'Evidencia interna salva. Revise os dados de rede antes de compartilhar.' ok
+    Write-TTValor 'Arquivo' $arq
+    if (Read-TTSimNao 'Mostrar o arquivo na pasta?' -Sim 'Mostrar' -Nao 'Fechar') { Start-Process explorer.exe -ArgumentList ('/select,"' + $arq + '"') }
+  } catch { Write-TT 'Falha ao salvar ou exibir a evidencia. Use Copiar texto.' aviso }
+}
 function Test-TTRede {
   Write-TT 'Teste de rede' titulo
   $ligadas = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.NetAdapter.Status -eq 'Up' })
@@ -3682,7 +3754,45 @@ function Read-TTMarcados([array]$Itens, [string]$Botao, [string[]]$Notas = @(), 
 # Interface entregue pelo link publico quando este arquivo estiver no estavel.
 $TT_InterfacePadrao = 'classica'   # classica ou nova
 $TT_Interface = if ($env:TECNOTOOLS_INTERFACE -in 'classica','nova') { $env:TECNOTOOLS_INTERFACE } else { $TT_InterfacePadrao }
+$TT_Suporte = ''
+$TT_N2 = ''
 if ($TT_Interface -eq 'nova') {
+  $TT_Suporte = @'
+          <StackPanel x:Name="AcoesN1" Margin="0,0,0,12">
+            <TextBlock Text="N1   /   COLETA E DIAGN&#211;STICO" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11" Margin="0,0,0,6"/>
+            <WrapPanel>
+              <Button x:Name="RedeRapida" Style="{StaticResource Botao}" Background="#096F70" Content="Testar rede e gerar HTML" Margin="0,0,6,6" ToolTip="Gateway, DNS e internet. Salva evid&#234;ncia local com IPs."/>
+              <Button x:Name="ResumoPC" Style="{StaticResource Botao}" Content="Resumo do PC" Margin="0,0,6,6"/>
+              <Button x:Name="TicketN1" Style="{StaticResource Botao}" Content="Copiar dados do PC" Margin="0,0,6,6"/>
+            </WrapPanel>
+          </StackPanel>
+          <StackPanel x:Name="FerramentasBusca"/>
+          <StackPanel x:Name="Painel365" Margin="0,0,0,12">
+            <DockPanel>
+              <Button x:Name="Limpar365" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Limpar todas as fichas" Visibility="Collapsed"/>
+              <TextBlock Text="N1   /   MICROSOFT 365" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11" VerticalAlignment="Center"/>
+            </DockPanel>
+            <WrapPanel x:Name="Guias365" Margin="0,6,0,0"/>
+            <Border x:Name="Ficha365" Background="#0F1C29" CornerRadius="12" Padding="14" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel>
+                  <Button x:Name="Fechar365" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Recolher"/>
+                  <TextBlock x:Name="Titulo365" Foreground="White" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                </DockPanel>
+                <TextBlock Text="Marque o que verificou. Nenhuma consulta ou altera&#231;&#227;o &#233; feita na conta." Foreground="#AEC1CF" TextWrapping="Wrap" Margin="0,4,0,10"/>
+                <StackPanel x:Name="Itens365"/>
+                <TextBlock Text="Resultado e pr&#243;ximo passo (sem senhas ou c&#243;digos)" TextWrapping="Wrap" Margin="0,8,0,5"/>
+                <TextBox x:Name="Notas365" AutomationProperties.Name="Resultado e pr&#243;ximo passo" Style="{StaticResource Caixa}" CaretBrush="White" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" MinHeight="60" MaxHeight="110" Padding="10,6"/>
+                <WrapPanel Margin="0,10,0,0">
+                  <Button x:Name="Copiar365" Style="{StaticResource Botao}" Background="#096F70" Content="Copiar resumo"/>
+                  <Button x:Name="Zerar365" Style="{StaticResource Link}" Content="Limpar roteiro" Margin="12,0"/>
+                  <TextBlock x:Name="Estado365" Foreground="#58DDCD" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+          <TextBlock x:Name="LegendaProblemas" Text="ROTEIROS POR SINTOMA" FontSize="11" Foreground="#58DDCD" FontWeight="SemiBold" Margin="0,0,0,8"/>
+'@
   $TT_Marca = @'
       <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="18,20,0,22">
         <Border Background="#58DDCD" CornerRadius="9" Width="32" Height="32">
@@ -3690,18 +3800,27 @@ if ($TT_Interface -eq 'nova') {
         </Border>
         <TextBlock Margin="10,0,0,0" VerticalAlignment="Center" FontSize="20" FontWeight="SemiBold"><Run Foreground="White">Tecno</Run><Run Foreground="#58DDCD">Tools</Run></TextBlock>
       </StackPanel>
-      <TextBlock DockPanel.Dock="Top" Margin="21,0,0,8" Text="FERRAMENTAS" Foreground="#90ACBF" FontSize="11" FontWeight="SemiBold"/>
+      <TextBlock DockPanel.Dock="Top" Margin="21,0,0,8" Text="ATENDIMENTO" Foreground="#90ACBF" FontSize="11" FontWeight="SemiBold"/>
+'@
+  $TT_N2 = @'
+      <Border DockPanel.Dock="Bottom" Background="#152534" CornerRadius="10" Margin="10,4,10,0" Padding="10,9">
+        <StackPanel>
+          <TextBlock Text="N2   /   SUPORTE" Foreground="#58DDCD" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
+          <Button x:Name="RelatorioN2" Style="{StaticResource Link}" Content="Diagn&#243;stico completo" Margin="0,3"/>
+          <Button x:Name="ReparosN2" Style="{StaticResource Link}" Content="Rede e reparos" Margin="0,3"/>
+          <Button x:Name="PrivadoN2" Style="{StaticResource Link}" Content="Central 365 privada" Margin="0,3" Visibility="Collapsed"/>
+        </StackPanel>
+      </Border>
 '@
   $TT_Inicio = @'
-        <TextBlock DockPanel.Dock="Top" Text="DIAGN&#211;STICO GUIADO" Foreground="#58DDCD" FontWeight="SemiBold" FontSize="11"/>
-        <TextBlock DockPanel.Dock="Top" Text="Qual &#233; o problema?" Style="{StaticResource Titulao}" FontSize="28" Margin="0,3,0,12"/>
+        <TextBlock DockPanel.Dock="Top" Text="Central de atendimento" Style="{StaticResource Titulao}" FontSize="26" Margin="0,0,0,12"/>
         <Grid DockPanel.Dock="Top" Margin="0,0,8,16">
-          <TextBox x:Name="Sintoma" AutomationProperties.Name="Buscar por sintoma" Style="{StaticResource Caixa}" CaretBrush="White" Padding="38,10,74,10"/>
+          <TextBox x:Name="Sintoma" AutomationProperties.Name="Sintomas ou ferramentas" Style="{StaticResource Caixa}" CaretBrush="White" Padding="38,10,74,10"/>
           <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" Margin="14,0" VerticalAlignment="Center" Foreground="#58DDCD" IsHitTestVisible="False"/>
-          <TextBlock x:Name="DicaBusca" Text="Buscar por sintoma   (Ctrl+F)" Margin="40,0,0,0" VerticalAlignment="Center" Foreground="#AEC1CF" IsHitTestVisible="False"/>
+          <TextBlock x:Name="DicaBusca" Text="Sintomas ou ferramentas   (Ctrl+F)" Margin="40,0,0,0" VerticalAlignment="Center" Foreground="#AEC1CF" IsHitTestVisible="False"/>
           <Button x:Name="LimparBusca" Content="Limpar" Style="{StaticResource Link}" HorizontalAlignment="Right" Margin="0,0,14,0" Visibility="Collapsed"/>
         </Grid>
-        <TextBlock x:Name="SemSintoma" DockPanel.Dock="Top" Text="Nenhum problema encontrado. Tente outro termo." TextWrapping="Wrap" Margin="0,4,0,16" Visibility="Collapsed"/>
+        <TextBlock x:Name="SemSintoma" DockPanel.Dock="Top" Text="Nenhum resultado. Tente outro termo." TextWrapping="Wrap" Margin="0,4,0,16" Visibility="Collapsed"/>
 '@
   $TT_Equipamento = @'
           <Border Background="#0F1C29" BorderBrush="#294154" BorderThickness="1" CornerRadius="14" Padding="18,14" Margin="0,12,0,0"><StackPanel>
@@ -3861,13 +3980,13 @@ $TT_JanelaXaml = @'
         <TextBlock Text="Reinicie o computador para concluir as mudan&#231;as." FontSize="12.5" Foreground="#FFB340" TextWrapping="Wrap"/>
         <Button x:Name="Reiniciar" Content="Reiniciar agora" Style="{StaticResource Link}" Margin="0,4,0,0"/>
       </StackPanel></Border>
-      <ListBox x:Name="Menu" AutomationProperties.Name="Grupos"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
+<!--N2-->      <ListBox x:Name="Menu" AutomationProperties.Name="Grupos"><ListBox.Template><ControlTemplate TargetType="ListBox"><ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><ItemsPresenter/></ScrollViewer></ControlTemplate></ListBox.Template></ListBox>
     </DockPanel>
     <Grid Grid.Column="1" Margin="28,22,20,20">
       <DockPanel x:Name="PagInicio">
 <!--Inicio-->
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><StackPanel Margin="0,0,8,0">
-          <UniformGrid x:Name="Problemas" Columns="3" Margin="0,0,-8,0"/>
+<!--Suporte-->          <UniformGrid x:Name="Problemas" Columns="3" Margin="0,0,-8,0"/>
 <!--Equipamento-->
             <DockPanel><Button x:Name="DadosChamado" DockPanel.Dock="Right" Content="Copiar dados do chamado" Style="{StaticResource Link}" Margin="12,0,0,0"/>
               <TextBlock x:Name="Equipamento" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF" TextWrapping="Wrap"/></DockPanel>
@@ -3942,7 +4061,7 @@ $TT_JanelaXaml = @'
 </Window>
 '@
 
-$TT_JanelaXaml = $TT_JanelaXaml.Replace('<!--Marca-->', $TT_Marca).Replace('<!--Inicio-->', $TT_Inicio).Replace('<!--Equipamento-->', $TT_Equipamento)
+$TT_JanelaXaml = $TT_JanelaXaml.Replace('<!--Marca-->', $TT_Marca).Replace('<!--Inicio-->', $TT_Inicio).Replace('<!--Equipamento-->', $TT_Equipamento).Replace('<!--Suporte-->', $TT_Suporte).Replace('<!--N2-->', $TT_N2)
 $TT_CoresJanela = @{ texto = '#E8ECF2'; dim = '#AEC1CF'; ok = '#32D074'; aviso = '#FFB340'; erro = '#FF6961'; azul = '#58DDCD'; ciano = '#9AD2EC'; destaque = '#58DDCD'
   botao = '#096F70'; tecla = '#263145'; cartao = '#152534'; escolhido = '#123F45'; fundoPerigo = '#2A1518'; perigoVazio = '#7A2620'; perigoCheio = '#D92D20' }
 if ($TT_Interface -eq 'classica') {
@@ -4036,6 +4155,7 @@ $TT_JanelaCodigo = {
   }
   # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem; vazio = trabalhando.
   function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
+    if ($c.Sintoma) { $c.ReparosN2.IsEnabled = $c.RelatorioN2.IsEnabled = $Espera -eq 'fim' }
     $st.Espera = $Espera; $st.Prazo = $null; $st.Arma = ''; $st.Perigo = $false; $st.Desde = Get-Date; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
     foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; Mostra $x[0] $x[1] }
     $c.Principal.Background = $pincel.botao; Mostra Folha $false; Mostra Contagem $false; Mostra Andamento $false; Mostra Atalhos $false; Mostra Copiar ($Espera -eq 'fim' -and $st.Linhas); Calma
@@ -4072,6 +4192,98 @@ $TT_JanelaCodigo = {
   }
 
   # ---- caminho: do problema ao chamado. $st.Cam = o problema; $st.Res = como cada passo terminou; $st.Fim = o analista disse que resolveu
+  function TemNotas365 {
+    foreach ($b in $c.Guias365.Children) {
+      if ($b.Tag.Notas -or $b.Tag.Marcados -contains $true) { return $true }
+    }
+    $false
+  }
+  function LimparFichas365 {
+    if (-not (TemNotas365)) { return $true }
+    if ([Windows.MessageBox]::Show($w, 'Apagar todas as notas e marcas do Microsoft 365 para iniciar outro atendimento?', 'Microsoft 365', 'YesNo', 'Question', 'No') -ne 'Yes') { return $false }
+    foreach ($b in $c.Guias365.Children) {
+      $b.Tag.Notas = ''
+      $b.Tag.Marcados = [bool[]]::new($b.Tag.Itens.Count)
+    }
+    $c.Notas365.Clear()
+    $c.Notas365.IsUndoEnabled = $false; $c.Notas365.IsUndoEnabled = $true
+    $c.Itens365.Children.Clear()
+    Mostra Ficha365 $false
+    Mostra Limpar365 $false
+    $true
+  }
+  function Atualizar365 {
+    $g = $c.Ficha365.Tag
+    $n = @($g.Marcados | Where-Object { $_ }).Count
+    $c.Estado365.Text = "$n de $($g.Itens.Count) verificados"
+    Mostra Limpar365 (TemNotas365)
+  }
+  function Abrir365($g) {
+    $c.Ficha365.Tag = $g
+    $c.Titulo365.Text = $g.Nome
+    $c.Itens365.Children.Clear()
+    for ($i = 0; $i -lt $g.Itens.Count; $i++) {
+      $item = $g.Itens[$i]
+      $b = Peca CheckBox Marca $i (Texto $item) $item @{}
+      $b.IsChecked = $g.Marcados[$i]
+      $b.Add_Click({ param($origem,$evento)
+        $c.Ficha365.Tag.Marcados[$origem.Tag] = $origem.IsChecked
+        Atualizar365
+      })
+      [void]$c.Itens365.Children.Add($b)
+    }
+    $c.Notas365.Text = $g.Notas
+    $c.Notas365.IsUndoEnabled = $false; $c.Notas365.IsUndoEnabled = $true
+    Atualizar365
+    Mostra Ficha365 $true
+  }
+  function Resumo365($g) {
+    $linhas = @("Triagem Microsoft 365 - $($g.Nome)")
+    for ($i = 0; $i -lt $g.Itens.Count; $i++) {
+      $estado = if ($g.Marcados[$i]) { 'Verificado' } else { 'Pendente' }
+      $linhas += "[$estado] $($g.Itens[$i])"
+    }
+    if ($g.Notas.Trim()) { $linhas += "Notas: $($g.Notas.Trim())" }
+    $linhas -join [Environment]::NewLine
+  }
+  function Preparar365 {
+    $guias = @(
+      @{ Rotulo='Outlook'; Nome='Outlook - mensagem ausente'; Busca='exchange email e-mail entrega spam'; Itens=@(
+        'Remetente, destino, data e hora do envio', 'Alcance do problema e aviso de devolu&ccedil;&atilde;o',
+        'Outlook na Web, lixo eletr&ocirc;nico e regras', 'Resultado do rastreamento e quarentena com o administrador') }
+      @{ Rotulo='Teams'; Nome='Teams - falha de entrada'; Busca='login MFA senha conta acesso'; Itens=@(
+        'Conta e organiza&ccedil;&atilde;o selecionadas', 'Hor&aacute;rio e mensagem de erro sem dados secretos',
+        'Compara&ccedil;&atilde;o entre navegador e aplicativo', 'Impacto em outros usu&aacute;rios e disponibilidade do servi&ccedil;o') }
+      @{ Rotulo='SharePoint'; Nome='SharePoint - acesso a pasta'; Busca='onedrive arquivo link compartilhar permissao'; Itens=@(
+        'Site, pasta e tipo de acesso solicitado', 'Conta usada no navegador e mensagem exibida',
+        'Acesso pelo site e pela pasta sincronizada', 'Aprova&ccedil;&atilde;o do respons&aacute;vel e permiss&otilde;es atuais') }
+      @{ Rotulo='Caixa compartilhada'; Nome='Exchange - caixa compartilhada'; Busca='outlook enviar como automapping alias'; Itens=@(
+        'Caixa de destino e conta que solicita acesso', 'Necessidade de leitura, envio como ou envio em nome de',
+        'Autoriza&ccedil;&atilde;o do respons&aacute;vel e delega&ccedil;&otilde;es atuais', 'Teste na Web e no Outlook instalado') }
+    )
+    foreach ($g in $guias) {
+      $g.Itens = @($g.Itens | ForEach-Object { [Net.WebUtility]::HtmlDecode($_) })
+      $g.Marcados = [bool[]]::new($g.Itens.Count)
+      $g.Notas = ''
+      $b = Peca Button Botao $g $g.Rotulo $g.Nome @{}
+      $b.Margin = '0,0,6,6'
+      $b.Add_Click({ param($origem,$evento) Abrir365 $origem.Tag })
+      [void]$c.Guias365.Children.Add($b)
+    }
+    $c.Notas365.Add_TextChanged({ $c.Ficha365.Tag.Notas = $c.Notas365.Text; Atualizar365 })
+    $c.Fechar365.Add_Click({ Mostra Ficha365 $false })
+    $c.Limpar365.Add_Click({ [void](LimparFichas365) })
+    $c.Zerar365.Add_Click({
+      $g = $c.Ficha365.Tag
+      if ([Windows.MessageBox]::Show($w, 'Limpar as notas e marcas deste roteiro?', $g.Nome, 'YesNo', 'Question', 'No') -eq 'Yes') {
+        $g.Notas = ''; $g.Marcados = [bool[]]::new($g.Itens.Count); Abrir365 $g
+      }
+    })
+    $c.Copiar365.Add_Click({
+      try { [Windows.Clipboard]::SetText((Resumo365 $c.Ficha365.Tag)); $c.Estado365.Text = 'Resumo copiado' }
+      catch { $c.Estado365.Text = 'Falha ao copiar. Tente novamente.' }
+    })
+  }
   function FiltrarSintomas {
     $q = $c.Sintoma.Text.Trim()
     $comp = [Globalization.CultureInfo]::InvariantCulture.CompareInfo
@@ -4081,7 +4293,27 @@ $TT_JanelaCodigo = {
       $visivel = $comp.IndexOf("$($p.Nome) $($p.Detalhe)", $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -ge 0
       $b.Visibility = if ($visivel) { $total++; 'Visible' } else { 'Collapsed' }
     }
-    Mostra SemSintoma ($total -eq 0)
+    $c.FerramentasBusca.Children.Clear()
+    Mostra AcoesN1 (-not $q -or $q -match 'rede|dns|gateway|internet|evid.ncia|html|wi-?fi')
+    Mostra LegendaProblemas ($total -gt 0)
+    if ($q) {
+      foreach ($o in $todas) {
+        if ($q -ne $o.Id -and $comp.IndexOf("$($o.Nome) $($o.Detalhe)", $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -lt 0) { continue }
+        $b = Peca Button Linha $o.Id (Conteudo $o $o.Id (Ficha $Elo.Cenas[$o.Id].Icone azul)) $o.Nome $o
+        $b.Add_Click({ param($origem,$evento) Abrir $origem.Tag })
+        [void]$c.FerramentasBusca.Children.Add($b)
+        $total++
+      }
+    }
+    $guias = 0
+    foreach ($b in $c.Guias365.Children) {
+      $g = $b.Tag
+      $textoGuia = "Microsoft 365 M365 $($g.Nome) $($g.Busca) $($g.Itens)"
+      $b.Visibility = if ($comp.IndexOf($textoGuia, $q, [Globalization.CompareOptions]'IgnoreCase, IgnoreNonSpace') -ge 0) { $guias++; 'Visible' } else { 'Collapsed' }
+      if ($b.Visibility -eq 'Collapsed' -and $c.Ficha365.Tag -eq $g) { Mostra Ficha365 $false }
+    }
+    Mostra Painel365 ($guias -gt 0)
+    Mostra SemSintoma ($total + $guias -eq 0 -and $c.AcoesN1.Visibility -eq 'Collapsed')
     Mostra DicaBusca ($c.Sintoma.Text.Length -eq 0)
     Mostra LimparBusca ($c.Sintoma.Text.Length -gt 0)
   }
@@ -4134,7 +4366,14 @@ $TT_JanelaCodigo = {
     for ($i = 0; $i -lt $st.Cam.Passos.Count; $i++) { $s = Sinal $st.Res[$i] ($i -eq $st.Passo); $s.VerticalAlignment = 'Center'; $s.Margin = '0,0,7,0'; [void]$c.Trilha.Children.Add($s) }
   }
   function Encerrar { Abrir 'T' ($st.Cam.Passos.Count - 1); $st.Fim = $true }
-  function Novo { $st.Cam = $null; $st.Passo = -1; $c.Menu.SelectedIndex = 0; Secao }
+  function Novo {
+    if ($c.Sintoma) {
+      if (-not (LimparFichas365)) { return }
+      $c.Sintoma.Clear()
+      Mostra Ficha365 $false
+    }
+    $st.Cam = $null; $st.Passo = -1; $c.Menu.SelectedIndex = 0; Secao
+  }
   function Voltar { if ($st.Rota) { Caminho -14 } else { Secao } }
   function Seguir { $n = Proximo; if ($n -lt 0) { Novo } else { Abrir $st.Cam.Passos[$n].Id $n } }
 
@@ -4342,11 +4581,28 @@ $TT_JanelaCodigo = {
     $w.Height = [math]::Min($w.Height, [Windows.SystemParameters]::WorkArea.Height); $w.Width = [math]::Min($w.Width, [Windows.SystemParameters]::WorkArea.Width)   # tela pequena
     $c.Versao.Text = $Elo.Versao; $c.Equipamento.Text = $Elo.Equipamento
     $todas = @($Elo.Secoes | ForEach-Object { $_.Itens })
-    foreach ($x in @(@{ Nome = 'Problemas'; Icone = 'E80F' }) + @($Elo.Secoes)) {
+    $inicio = if ($c.Sintoma) { 'In' + [char]237 + 'cio' } else { 'Problemas' }
+    foreach ($x in @(@{ Nome = $inicio; Icone = 'E80F' }) + @($Elo.Secoes)) {
       $d = New-Object Windows.Controls.StackPanel; $d.Orientation = 'Horizontal'; $i = Desenho $x.Icone azul 16; $i.Margin = '0,0,12,0'; [void]$d.Children.Add($i)
       $t = New-Object Windows.Controls.TextBlock; $t.Text = $x.Nome; [void]$d.Children.Add($t); $li = New-Object Windows.Controls.ListBoxItem; $li.Content = $d; [Windows.Automation.AutomationProperties]::SetName($li, $x.Nome); [void]$c.Menu.Items.Add($li)
     }
     if ($c.Sintoma) {
+      $Elo.Cenas['rede-rapida'] = $Elo.Cenas.N
+      $c.RedeRapida.Add_Click({ Abrir 'rede-rapida' })
+      $c.ResumoPC.Add_Click({ Abrir '1' })
+      $c.TicketN1.Add_Click({ Abrir 'T' })
+      $c.ReparosN2.Add_Click({ Abrir 'N' })
+      $c.RelatorioN2.Add_Click({ Abrir '2' })
+      if ($Elo.Privado) {
+        Mostra PrivadoN2 $true
+        $c.PrivadoN2.Add_Click({
+          try {
+            # O Explorer abre o processo no contexto do usuario interativo, sem elevar o modulo.
+            (New-Object -ComObject Shell.Application).ShellExecute('pwsh.exe', ('-NoProfile -STA -File "' + $Elo.Privado + '"'), $env:SystemRoot, 'open', 1)
+          } catch { [void][Windows.MessageBox]::Show($w, 'Confira o PowerShell 7 e a pasta do modulo privado.', 'Central 365') }
+        })
+      }
+      Preparar365
       $c.Sintoma.Add_TextChanged({ FiltrarSintomas })
       $c.LimparBusca.Add_Click({ $c.Sintoma.Clear(); [void]$c.Sintoma.Focus() })
     }
@@ -4493,6 +4749,17 @@ function Invoke-TTOpcao($Item) {
 }
 # O que as duas pontas compartilham
 function New-TTElo {
+  $privado = $null
+  if ($TT_Interface -eq 'nova') {
+    $raizes = if ($env:TECNOTOOLS_MODULO365) { $env:TECNOTOOLS_MODULO365 } else {
+      if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Tecnoporto\TP-Equipe\Scripts' }
+      if ($PSScriptRoot) { Join-Path $PSScriptRoot '..\TP-Equipe\Scripts' }
+    }
+    foreach ($raiz in $raizes) {
+      $modulo = Join-Path $raiz 'm365-central.ps1'
+      if (Test-Path -LiteralPath $modulo -PathType Leaf) { $privado = (Get-Item -LiteralPath $modulo).FullName; break }
+    }
+  }
   $fila = 'Collections.Concurrent.BlockingCollection[object]'
   $txt = @{   # textos fixos da janela, que precisam de acento
     andamento = '{0} de {1} passos feitos'; subCaminho = 'Siga na ordem, ou abra direto o passo que precisar. Resolveu antes? Use Resolvido.'
@@ -4506,6 +4773,7 @@ function New-TTElo {
   foreach ($k in @($txt.Keys)) { $txt[$k] = ConvertTo-TTAcento $txt[$k] }
   [hashtable]::Synchronized(@{
     Fila = New-Object 'Collections.Concurrent.ConcurrentQueue[object]'; Pedidos = New-Object $fila; Respostas = New-Object $fila
+    Privado = $privado
     Xaml = $TT_JanelaXaml; Secoes = @(Get-TTSecoesJanela); Problemas = @(Get-TTProblemas); Cenas = Get-TTCenas; Txt = $txt
     Versao = ConvertTo-TTAcento "Versao $TT_Versao"; Equipamento = $script:TT_Maq.Equipamento
     Cores = $TT_CoresJanela.Clone()
@@ -4527,6 +4795,7 @@ function Start-TTJanela {
       $tecla = $null
       if (-not $j.Pedidos.TryTake([ref]$tecla, 300)) { continue }
       $it = if ($tecla -eq 'reiniciar') { @{ Texto = 'Reiniciar o computador'; Acao = { if (Read-TTSimNao -Sim Reiniciar -Nao 'Agora nao' 'Reiniciar agora?' perigo 'O computador reinicia na hora: o que nao foi salvo se perde e o acesso remoto cai.') { Restart-Computer -Force } } } }
+            elseif ($tecla -eq 'rede-rapida' -and $TT_Interface -eq 'nova') { @{ Texto='Triagem de rede: gateway, DNS e internet'; Acao={ Invoke-TTRedeRapida } } }
             else { Get-TTItensMenu | Where-Object { $_.Tecla -eq $tecla } | Select-Object -First 1 }
       $x = Split-TTTexto $it.Texto; $j.Parar = $false; $j.Fila.Enqueue(@{ T = 'inicio'; Tecla = $tecla; Titulo = $x[0]; Detalhe = $x[1] }); $script:TT_Janela = $j
       try { Invoke-TTOpcao $it } finally { $script:TT_Janela = $null; $j.Fila.Enqueue(@{ T = 'fim'; Reiniciar = [bool]$script:TT_PrecisaReiniciar }) }

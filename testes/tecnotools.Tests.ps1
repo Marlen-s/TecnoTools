@@ -1797,6 +1797,8 @@ Describe 'Janela (opcao J)' {
                 $TT_Interface | Should Be $esperada
                 $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
                 $busca = 'Sintoma','LimparBusca','DicaBusca','SemSintoma'
+                $busca += 'AcoesN1','RedeRapida','ResumoPC','TicketN1','ReparosN2','RelatorioN2','PrivadoN2','LegendaProblemas'
+                $busca += 'Limpar365','FerramentasBusca','Painel365','Guias365','Ficha365','Fechar365','Titulo365','Itens365','Notas365','Copiar365','Zerar365','Estado365'
                 foreach ($nome in $busca) { [bool]$w.FindName($nome) | Should Be ($esperada -eq 'nova') }
                 $faltam = @([regex]::Matches($TT_JanelaCodigo.ToString(), '\$c\.([A-Z]\w+)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique | Where-Object { $_ -notin $busca -and -not $w.FindName($_) })
                 $faltam -join ', ' | Should BeNullOrEmpty
@@ -1805,6 +1807,69 @@ Describe 'Janela (opcao J)' {
             $env:TECNOTOOLS_INTERFACE = $antes
             $env:TECNOTOOLS_SEM_MENU = $semMenu
         }
+    }
+    It 'a evidencia HTML escapa dados da maquina e nao permite scripts' {
+        $html = ConvertTo-TTEvidencia @(@{ Nome='IP'; Valor='<script>teste</script>'; Cor='erro' }) (Get-Date)
+        $html | Should Match '&lt;script&gt;'
+        $html | Should Not Match '<script>'
+    }
+    It 'a triagem continua depois de uma falha DNS e nao altera a rede' {
+        function Get-NetIPConfiguration { @{ NetAdapter=@{ Status='Up'; HardwareInterface=$true }; IPv4Address=@{IPAddress='169.254.1.1'} } }
+        function Resolve-DnsName { throw 'falha simulada' }
+        function Invoke-WebRequest { @{StatusCode=200} }
+        $linhas = @(Get-TTProvasRede)
+        ($linhas | Where-Object Nome -eq 'IPv4 local').Cor | Should Be 'aviso'
+        ($linhas | Where-Object Nome -eq 'DNS do Windows').Cor | Should Be 'erro'
+        ($linhas | Where-Object Nome -eq 'Internet HTTPS').Cor | Should Be 'ok'
+    }
+    It 'a nova interface filtra ferramentas e separa os roteiros e notas do Microsoft 365' {
+        $antes = $env:TECNOTOOLS_INTERFACE
+        $semMenu = $env:TECNOTOOLS_SEM_MENU
+        try {
+            $env:TECNOTOOLS_INTERFACE = 'nova'
+            $env:TECNOTOOLS_SEM_MENU = '1'
+            . $arquivo
+        } finally {
+            $env:TECNOTOOLS_INTERFACE = $antes
+            $env:TECNOTOOLS_SEM_MENU = $semMenu
+        }
+        Add-Type -AssemblyName PresentationFramework
+        $w = [Windows.Markup.XamlReader]::Parse($TT_JanelaXaml)
+        $c = @{}
+        foreach ($m in [regex]::Matches($TT_JanelaXaml, 'x:Name="([A-Z]\w+)"')) { $c[$m.Groups[1].Value] = $w.FindName($m.Groups[1].Value) }
+        $pincel = $TT_CoresJanela; $fraco = @{ azul='Black' }
+        $Elo = @{ Cenas=Get-TTCenas }
+        $todas = @(Get-TTSecoesJanela | ForEach-Object { $_.Itens })
+        foreach ($fn in $TT_JanelaCodigo.Ast.FindAll({ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] },$true)) {
+            if ($fn.Name -in 'TemNotas365','LimparFichas365','Preparar365','Abrir365','Atualizar365','Resumo365','FiltrarSintomas','Peca','Texto','Mostra','Conteudo','Desenho','Moldar','Ficha','Lado','Glifo') { . ([scriptblock]::Create($fn.Extent.Text)) }
+        }
+        Preparar365
+        $c.Guias365.Children.Count | Should Be 4
+        $clique = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+        $c.Guias365.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new($clique))
+        $c.Itens365.Children[0].IsChecked = $true
+        $c.Itens365.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new($clique))
+        $c.Notas365.Text = 'teste local'
+        $resumo = Resumo365 $c.Ficha365.Tag
+        $resumo | Should Match 'Verificado'
+        $resumo | Should Match 'Pendente'
+        $resumo | Should Match 'teste local'
+        Abrir365 $c.Guias365.Children[1].Tag
+        $c.Notas365.CanUndo | Should Be $false
+        $c.Limpar365.Visibility | Should Be 'Visible'
+        (Resumo365 $c.Ficha365.Tag) | Should Not Match 'teste local|Verificado'
+        Abrir365 $c.Guias365.Children[0].Tag
+        $c.Notas365.Text | Should Be 'teste local'
+        $c.Sintoma.Text = 'onedrive'; FiltrarSintomas
+        $c.Guias365.Children[2].Visibility | Should Be 'Visible'
+        $c.Ficha365.Visibility | Should Be 'Collapsed'
+        $c.Sintoma.Text = 'DNS'; FiltrarSintomas
+        $c.FerramentasBusca.Children[0].Tag | Should Be 'N'
+        $c.Sintoma.Text = 'semresultadoxyz'; FiltrarSintomas
+        $c.SemSintoma.Visibility | Should Be 'Visible'
+        $c.Sintoma.Clear(); FiltrarSintomas
+        $c.FerramentasBusca.Children.Count | Should Be 0
+        $c.Painel365.Visibility | Should Be 'Visible'
     }
     It 'o codigo da janela nao chama funcao do menu (roda em outra thread, onde elas nao existem)' {
         @([regex]::Matches($TT_JanelaCodigo.ToString(), '\w+-TT\w+') | ForEach-Object Value) -join ', ' | Should BeNullOrEmpty
