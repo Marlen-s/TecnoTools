@@ -140,16 +140,6 @@ Quem roda `irm | iex` executa código remoto como administrador. Para proteger o
 - A cada envio, suba `$TT_Versao` no `tecnotools.ps1`. A versão aparece no cabeçalho, no log e no relatório, e mostra qual versão o técnico rodou.
 - Combine com o cliente antes de alterar a BIOS da máquina dele.
 
-### Central 365 para analistas autorizados
-
-Somente em estações da equipe. No PowerShell comum, sem elevação, execute para instalar ou atualizar:
-
-```powershell
-irm https://raw.githubusercontent.com/Marlen-s/TecnoTools/main/365.ps1 | iex
-```
-
-O instalador usa o WinGet se precisar instalar o PowerShell 7.4+ ou o GitHub CLI. Entre na conta do GitHub com acesso ao repositório privado quando solicitado. A central abre ao final. Nas próximas vezes, procure **Tecnoporto 365** no menu Iniciar ou abra **N2 → Central 365 privada** na interface nova com o mesmo perfil do Windows. O login do Microsoft Graph é separado. O instalador não baixa o cadastro dos clientes.
-
 ### Escolher a interface padrão
 
 As interfaces `classica` e `nova` usam as mesmas rotinas. A nova inclui busca por sintoma com Ctrl+F. Para testar só na janela atual do PowerShell como administrador, escolha uma das duas e carregue o código do ramo de testes:
