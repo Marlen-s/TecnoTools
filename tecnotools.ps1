@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.17.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.17.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -4752,7 +4752,12 @@ function New-TTElo {
   $privado = $null
   if ($TT_Interface -eq 'nova') {
     $raizes = if ($env:TECNOTOOLS_MODULO365) { $env:TECNOTOOLS_MODULO365 } else {
-      if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Tecnoporto\TP-Equipe\Scripts' }
+      if ($env:LOCALAPPDATA) {
+        $central = Join-Path $env:LOCALAPPDATA 'Tecnoporto\Central365'
+        $ativa = Get-Content -LiteralPath (Join-Path $central 'ativa.txt') -Raw -ErrorAction SilentlyContinue
+        if ($ativa -cmatch '\A[0-9a-f]{40}\z') { Join-Path $central "$ativa\Scripts" }
+        Join-Path $env:LOCALAPPDATA 'Tecnoporto\TP-Equipe\Scripts'
+      }
       if ($PSScriptRoot) { Join-Path $PSScriptRoot '..\TP-Equipe\Scripts' }
     }
     foreach ($raiz in $raizes) {
