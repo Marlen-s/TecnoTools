@@ -25,6 +25,14 @@ Describe 'Arquivo tecnotools.ps1' {
                    Where-Object { $_.VariablePath.UserPath -match '.\?' } | ForEach-Object { "linha $($_.Extent.StartLineNumber): $($_.Extent.Text)" })
         $ruins -join '; ' | Should BeNullOrEmpty
     }
+    It 'aberto de dentro do PowerShell 7, o 5.1 larga os modulos dele e fica com os proprios' {
+        $antes = $env:PSModulePath; $env:TECNOTOOLS_SEM_MENU = '1'
+        $meus = 'C:\Program Files\WindowsPowerShell\Modules;C:\WINDOWS\system32\WindowsPowerShell\v1.0\Modules'
+        $do7 = 'C:\x\Documentos\PowerShell\Modules;C:\Program Files\PowerShell\Modules;c:\program files\powershell\7\Modules;c:\program files\windowsapps\microsoft.powershell_7.7.1.0_x64__8wekyb3d8bbwe\Modules'
+        try { $env:PSModulePath = "$do7;$meus"; & { . $arquivo }; $ficou = $env:PSModulePath }
+        finally { $env:PSModulePath = $antes; Remove-Item Env:\TECNOTOOLS_SEM_MENU -ErrorAction SilentlyContinue }
+        $ficou | Should Be $(if ($PSVersionTable.PSEdition -eq 'Core') { "$do7;$meus" } else { $meus })
+    }
     It 'baixa os scripts extras do ramo estavel; so troca para o main se pedido, e ignora qualquer outro valor' {
         $base = 'https://raw.githubusercontent.com/Marlen-s/TecnoTools'
         $urls = foreach ($v in '', 'main', 'https://outro.exemplo/x', 'Main ', 'estavel') {
@@ -1191,7 +1199,7 @@ Describe 'Compartilhamento de arquivos (opcao S)' {
     Mock Add-TTLog { }
     Mock Read-TTSimNao { $true }
     Mock Read-TTEscolha { $script:itens = $Itens; $Itens | Where-Object { $_.Nome -in $script:marca } }
-    Mock Get-CimInstance { [pscustomobject]@{ InstallState = $(if (($Filter -replace ".*-|'") -in $script:on) { 1 } else { 2 }) } }
+    Mock Get-CimInstance { foreach ($x in 'Client', 'Server', 'Deprecation') { if ($Filter -like "*'SMB1Protocol-$x'*") { [pscustomobject]@{ Name = "SMB1Protocol-$x"; InstallState = $(if ($x -in $script:on) { 1 } else { 2 }) } } } }
     Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $script:v2; RequireSecuritySignature = $script:as } }
     Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $script:ac } }
     Mock Set-SmbServerConfiguration { $script:fez += $(if ($EnableSMB2Protocol) { 'liga v2' } else { "servidor exige=$RequireSecuritySignature" }) }
@@ -1346,7 +1354,7 @@ Describe 'Reinicio pendente' {
     Mock Show-TTCabecalho { }
     Mock Read-TTSimNao { $true }
     Mock Read-TTEscolha { $Itens | Where-Object { $_.Nome -in $script:escolha } }
-    Mock Get-CimInstance { [pscustomobject]@{ InstallState = 2 } }
+    Mock Get-CimInstance { foreach ($x in 'Client', 'Server', 'Deprecation') { [pscustomobject]@{ Name = "SMB1Protocol-$x"; InstallState = 2 } } }
     Mock Get-SmbServerConfiguration { [pscustomobject]@{ EnableSMB2Protocol = $true; RequireSecuritySignature = $true } }
     Mock Get-SmbClientConfiguration { [pscustomobject]@{ RequireSecuritySignature = $true } }
     BeforeEach { $script:TT_PrecisaReiniciar = $false; $script:rodou = @(); $script:ditos = @() }

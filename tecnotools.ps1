@@ -13,7 +13,9 @@
 #   TECNOTOOLS_RAMO=main   baixa o removedor de Office do main em vez do estavel (testar antes de promover)
 
 $ErrorActionPreference = 'Continue'
-$TT_Versao  = '2.14.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+# Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
+if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
+$TT_Versao  = '2.14.1'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -2796,9 +2798,9 @@ function Invoke-TTSmb {
   # SMBv1: lido uma vez e anotado a cada mudanca, porque ate reiniciar o Windows pode mostrar o estado antigo.
   # CIM e dism.exe em vez do modulo Dism: no PowerShell 7 ele da "Classe nao registrada". InstallState 1 = ativo, 2 = desativado.
   $smb1 = @{}; $mudou = @{}
-  foreach ($f in 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'SMB1Protocol-Deprecation') {
-    $smb1[$f] = switch ((Get-CimInstance Win32_OptionalFeature -Filter "Name='$f'" -ErrorAction SilentlyContinue).InstallState) { 1 { $true } 2 { $false } default { $null } }
-  }
+  $nomes = 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'SMB1Protocol-Deprecation'
+  $lidos = @(Get-CimInstance Win32_OptionalFeature -Filter "Name='$($nomes -join "' OR Name='")'" -ErrorAction SilentlyContinue)   # uma consulta: tres levam 4 s a mais
+  foreach ($f in $nomes) { $smb1[$f] = switch (($lidos | Where-Object Name -eq $f).InstallState) { 1 { $true } 2 { $false } default { $null } } }
   $dism = { param($Op, $Feat, $Tudo) Dism.exe /Online $Op $Tudo "/FeatureName:$Feat" /NoRestart /Quiet; if ($LASTEXITCODE -notin 0, 3010) { throw "DISM terminou com codigo $LASTEXITCODE" }; $mudou.Smb1 = $script:TT_PrecisaReiniciar = $true }
   $rec = { param($Feat, $Nome, $Detalhe, $Grupo)
     [pscustomobject]@{ Nome = $Nome; Detalhe = $(if ($smb1[$Feat]) { $desliga } else { $Detalhe }); Grupo = $Grupo; Feat = $Feat; Risco = $true; Ativo = [bool]$smb1[$Feat]; NaoCom = @()
@@ -3024,7 +3026,7 @@ function Invoke-TTHora {
   Write-TTValor 'Agora' (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')
   Write-TTValor 'Fuso horario' (Get-TimeZone).DisplayName
   $sv = (Get-Service w32time).Status
-  Write-TTValor 'Servico de hora' $sv $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
+  Write-TTValor 'Servico de hora' $(if ($sv -eq 'Running') { 'ligado' } else { 'parado' }) $(if ($sv -eq 'Running') { 'ok' } else { 'aviso' })
   if ($sv -eq 'Running') {
     $fonte = (w32tm.exe /query /source 2>$null | Out-String).Trim()
     # Sem servidor de hora o Windows nunca corrige o relogio (o texto da fonte nao muda com o idioma)
@@ -3140,7 +3142,7 @@ function Get-TTContasAdmins {
     $nome = Get-TTNomeSid $s; $ativo = $adm -contains $s; $u = $loc[$s]; $entra = $s -like 'S-1-12-1-*'
     if (-not $nome -and -not $ativo) { continue }   # pasta que sobrou de conta apagada
     $de = @(
-      if ($u) { if ($u.Disabled) { 'conta local desativada' } else { "conta local $($u.FullName)".Trim() } }
+      if ($u) { if ($u.Disabled) { 'conta local desativada' } else { "conta local $(if ($u.FullName -ne $u.Name) { $u.FullName })".Trim() } }
       elseif (-not $nome) { if ($entra) { 'administradores da empresa no Microsoft 365' } else { 'conta apagada, ou dominio fora do ar' } }
       elseif ($entra) { 'conta do Microsoft 365 (Entra ID)' }
       elseif ($s -like 'S-1-5-21-*') { 'conta ou grupo do dominio' }
@@ -3277,7 +3279,7 @@ function Read-TTItemExcluir($Item) {
   $Item.Dados = @{ Nome = $u.Name; Sid = $u.SID; Arquivos = [bool]$apaga }; $true
 }
 function Read-TTItemOutra($Item, [string[]]$Ligacao) {
-  $perg = "Conta: $($Item.Aceita)"
+  $perg = "Quem vira administrador ($($Item.Aceita))"
   $c = "$(if ($script:TT_Janela) { Read-TTCampo $perg } else { Read-TT $perg })".Trim()
   if (-not $c) { Write-TT 'Cancelado. Nada foi alterado.' dim; return $false }
   $entra = $Ligacao -contains 'Entra ID'; $guid = $c -match $TT_Guid
@@ -3870,7 +3872,6 @@ $TT_JanelaCodigo = {
     foreach ($o in $todas | Where-Object { $_.Usado }) { [void]$c.Usados.Children.Add((Peca Button Linha $o.Id (Conteudo $o $o.Id) $o.Nome)) }
     $c.Menu.SelectedIndex = 0
     $c.Menu.Add_SelectionChanged({ Secao })
-    $c.Menu.Add_PreviewMouseLeftButtonUp({ if ($c.PagTarefa.Visibility -eq 'Visible') { Secao } })   # clicar no grupo ja marcado tambem volta
     $clique = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
     foreach ($n in 'Usados', 'Opcoes') { $c[$n].AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) Abrir $e.Source.Tag }) }
     $c.Lista.AddHandler($clique, [Windows.RoutedEventHandler]{ param($o, $e) if ($e.Source -is [Windows.Controls.Button]) { Escolher $e.Source } })
