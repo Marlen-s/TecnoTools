@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Continue'
 # Aberto de dentro do PowerShell 7, o 5.1 herda os modulos dele, e param o log, a conferencia da assinatura e as senhas
 if ($PSVersionTable.PSEdition -ne 'Core') { $env:PSModulePath = @($env:PSModulePath -split ';' -notmatch '\\PowerShell\\|\\Microsoft\.PowerShell') -join ';' }
-$TT_Versao  = '2.21.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
+$TT_Versao  = '2.22.0'   # subir a cada envio ao GitHub: aparece no cabecalho, no log e no relatorio
 $TT_Dir     = Join-Path $env:ProgramData 'TecnoTools'
 $TT_Log     = Join-Path $TT_Dir 'tecnotools.log'
 # Ramo de onde vem o removedor de Office (scripts extras). So aceita 'main' ou 'estavel': nada de URL vinda de fora.
@@ -367,6 +367,13 @@ $TT_DescCarga = @{
   PrimAcUse     = 'vive na tomada: carrega menos para preservar'
   Custom        = 'voce define inicio e fim (ex.: 50% a 80%)'
 }
+# Luz do teclado Dell: numero no menu da BIOS = atributo e nome na tela
+$TT_LuzTeclado = [ordered]@{
+  '4' = 'KeyboardIllumination', 'Luz do teclado'
+  '5' = 'KbdBacklightTimeoutAc', 'Luz na tomada apaga em'
+  '6' = 'KbdBacklightTimeoutBatt', 'Luz na bateria apaga em'
+}
+$TT_DescLuz = @{ Disabled = 'desligada'; Dim = 'fraca'; Bright = 'forte'; Never = 'nunca apaga; na bateria, gasta mais' }
 # Lista as opcoes que a BIOS aceita e devolve a escolhida ($null se invalida). Enter = $Padrao.
 function Read-TTOpcaoBios([string]$Nome, [hashtable]$Desc, [string]$Padrao, [string]$Titulo) {
   $a = Get-TTAtributoBios $Nome
@@ -2408,12 +2415,16 @@ function Restore-TTPadroes {
     Write-TTMuda 'Ligar ao abrir a tampa' (Get-TTBiosValor 'PowerOnLidOpen') 'Enabled'
     Write-TTMuda 'Modo de carga da bateria' (Get-TTBiosValor 'PrimaryBattChargeCfg') 'Adaptive'
   }
+  # O padrao da luz vem da propria BIOS: muda por modelo
+  $luz = @(if ($dell) { foreach ($l in $TT_LuzTeclado.Values) { if ($p = (Get-TTDellAtributo $l[0]).DefaultValue) { , @($l[0], $l[1], $p) } } })
+  foreach ($l in $luz) { Write-TTMuda $l[1] (Get-TTBiosValor $l[0]) $l[2] }
   if ($lenovo) { Write-TTMuda 'Perfil termico na tomada' (Get-TTBiosValor $TT_Termico.Lenovo[0]) $TT_Termico.Lenovo[1] }
   if (-not (Read-TTSimNao -Sim Restaurar 'Restaurar os padroes?' perigo 'Volta ao padrao de fabrica, nao ao que estava antes. Planos de energia personalizados se perdem.')) { Write-TT 'Cancelado. Nada foi alterado.' dim; return }
   if ($dell) {
     [void](Set-TTBios 'ThermalManagement' 'Optimized'); [void](Set-TTBios 'PowerOnLidOpen' 'Enabled')
     if ($null -ne (Get-TTBiosValor 'PrimaryBattChargeCfg')) { [void](Set-TTBios 'PrimaryBattChargeCfg' 'Adaptive') }
   }
+  foreach ($l in $luz) { [void](Set-TTBios $l[0] $l[2]) }
   if ($lenovo) { [void](Set-TTBios $TT_Termico.Lenovo[0] $TT_Termico.Lenovo[1]) }
   $z = [Guid]::Empty
   [void][TT.Power]::PowerSetUserConfiguredACPowerMode([ref]$z)
@@ -2524,9 +2535,10 @@ function Show-TTMenuBios {
     & $linha '1' 'Perfil termico' $termico
     & $linha '2' 'Ligar ao abrir a tampa' $tampa
     & $linha '3' 'Modo de carga da bateria' $carga
+    foreach ($k in $TT_LuzTeclado.Keys) { & $linha $k $TT_LuzTeclado[$k][1] (Get-TTBiosValor $TT_LuzTeclado[$k][0]) }
     & $linha ' ' 'Turbo Boost' $turbo $(if ($turbo -eq 'Disabled') { 'aviso' } else { 'ok' })
     & $linha ' ' 'Speed Shift' $shift $(if ($shift -eq 'Disabled') { 'aviso' } else { 'ok' })
-    if ($religar) { & $linha '4' 'Religar Turbo e Speed Shift' 'recomendado' aviso }
+    if ($religar) { & $linha '7' 'Religar Turbo e Speed Shift' 'recomendado' aviso }
     if ($script:TT_Janela) { $op = Read-TTUma '' $ops 'Voltar' }
     else {
       Write-TTSeg '   0  ' destaque -SemQuebra; Write-TTSeg 'Voltar' texto
@@ -2547,7 +2559,13 @@ function Show-TTMenuBios {
         Wait-TT
       }
       '3' { Set-TTCargaBateria; Wait-TT }
-      '4' {
+      { $_ -in $TT_LuzTeclado.Keys } {
+        $n, $t = $TT_LuzTeclado[$_]
+        $v = Read-TTOpcaoBios $n $TT_DescLuz (Get-TTBiosValor $n) $t
+        if ($v) { [void](Set-TTBios $n $v) } else { Write-TT 'Nada alterado.' dim }
+        Wait-TT
+      }
+      '7' {
         if (-not $religar) { break }
         if ($turbo -eq 'Disabled') { [void](Set-TTBios 'TurboMode' 'Enabled') }
         if ($shift -eq 'Disabled') { [void](Set-TTBios 'SpeedShift' 'Enabled') }
@@ -3698,7 +3716,7 @@ function Get-TTItensMenu {
     @{ Tecla = 'C'; Texto = 'Privacidade e IA (Copilot, Recall, propaganda, telemetria)'; Acao = { Invoke-TTPrivacidade } }
     @{ Tecla = '6'; Texto = 'Hibernacao: desligar ou religar'; Acao = { Set-TTHibernacao } }
     @{ Tecla = '7'; Texto = 'Acao ao fechar a tampa'; Nota = $(if (-not $m.Portatil) { 'nao e notebook' }); Acao = { Set-TTAcaoTampa } }
-    @{ Tecla = 'B'; Texto = "Opcoes de BIOS ($($m.Marca))"; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
+    @{ Tecla = 'B'; Texto = "Opcoes de BIOS ($($m.Marca)$(if ($m.Marca -eq 'Dell') { ': termico, tampa, carga, luz do teclado' }))"; Nota = $biosNota; Volta = $true; Acao = { Show-TTMenuBios } }
     @{ Tecla = 'R'; Texto = 'Restaurar padroes'; Acao = { Restore-TTPadroes } }
     @{ Secao = '' }
     @{ Tecla = 'J'; Texto = 'Abrir em janela (beta)'; Volta = $true; Acao = { Start-TTJanela } }
@@ -4324,6 +4342,7 @@ $TT_JanelaXaml = @'
         </DockPanel>
         <DockPanel DockPanel.Dock="Bottom" MinHeight="36" Margin="0,14,0,0">
           <Button x:Name="Principal" DockPanel.Dock="Right" RenderTransformOrigin="0.5,0.5" Stylus.IsPressAndHoldEnabled="False"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource Botao}"><Setter Property="Foreground" Value="#FFFFFF"/></Style></Button.Style></Button>
+          <Button x:Name="Pular" DockPanel.Dock="Right" Style="{StaticResource Botao}" Content="Pular" ToolTip="Avan&#231;ar sem aplicar esta sele&#231;&#227;o" Visibility="Collapsed"/>
           <Button x:Name="Secundario" DockPanel.Dock="Right" Style="{StaticResource Botao}"/>
           <TextBlock x:Name="Estado" Style="{StaticResource Corta}" VerticalAlignment="Center" MaxHeight="58" AutomationProperties.LiveSetting="Polite"/>
         </DockPanel>
@@ -4459,6 +4478,7 @@ $TT_JanelaCodigo = {
   # Barra de baixo: texto a esquerda e ate dois botoes. $Espera diz o que os botoes respondem; vazio = trabalhando.
   function Barra([string]$Txt, [string]$Tom, [string]$Sec, [string]$Pri, [string]$Espera) {
     if ($c.Sintoma) { $c.OfficeN2.IsEnabled = $c.ReparosN2.IsEnabled = $c.RelatorioN2.IsEnabled = $Espera -eq 'fim' }
+    Mostra Pular ($st.Passo -ge 0 -and $Espera -in 'lista', 'escolha')
     $st.Espera = $Espera; $st.Prazo = $null; $st.Arma = ''; $st.Perigo = $false; $st.Desde = Get-Date; $c.Estado.Text = $Txt; $c.Estado.Foreground = $pincel[$Tom]
     foreach ($x in @('Secundario', $Sec), @('Principal', $Pri)) { $b = $c[$x[0]]; $b.Content = $x[1]; $b.IsEnabled = $true; Mostra $x[0] $x[1] }
     $c.Principal.Background = $pincel.botao; Mostra Folha $false; Mostra Contagem $false; Mostra Andamento $false; Mostra Atalhos $false; Mostra Copiar ($Espera -eq 'fim' -and $st.Linhas); Calma
@@ -4537,6 +4557,7 @@ $TT_JanelaCodigo = {
     $st.Relogio = $null
     if ($st.Ficha.Etapa -eq 'ativa') {
       $estado=@('Cancelada','Finalizada','Com aviso','Com erro')[$resultado]
+      if ($st.Pulando -and -not $resultado) { $estado = 'Pulada' }
       EventoAt $st.FerramentaAt $estado @('dim','ok','aviso','erro')[$resultado] (Tempo $seg)
     }
     $linha = '{0:yyyy-MM-dd HH:mm:ss}|{1}|{2}|{3}' -f (Get-Date),$st.Tecla,$resultado,$seg
@@ -5423,6 +5444,7 @@ $TT_JanelaCodigo = {
   function Proximo { if ($st.Fim) { return -1 }; for ($i = 0; $i -lt $st.Cam.Passos.Count; $i++) { if (-not $st.Res[$i]) { return $i } }; -1 }
   function NomeOpcao([string]$Tecla) { @($todas | Where-Object { $_.Id -eq $Tecla })[0].Nome }
   function Sinal($R, [bool]$Atual) {   # ok, aviso, erro, atual ou por fazer
+    if ($R -eq 'pulado') { Desenho 'E738' dim 14; return }
     if ($R) { Desenho @{ ok = 'E73E'; aviso = 'E7BA'; erro = 'E783' }[$R] $R 14 } else { $e = New-Object Windows.Shapes.Ellipse; $e.Width = $e.Height = 10; $e.StrokeThickness = 2; $e.Stroke = $pincel[$(if ($Atual) { 'azul' } else { 'dim' })]; if ($Atual) { $e.Fill = $pincel.azul }; $e }
   }
   function Caminho([double]$De = 14) {
@@ -5430,7 +5452,7 @@ $TT_JanelaCodigo = {
     $c.SubCaminho.Text = $(if ($n -lt 0) { $Elo.Txt.fimCaminho } else { $Elo.Txt.subCaminho })
     foreach ($s in $p.Passos) {
       $sin = New-Object Windows.Controls.Grid; $sin.Width = 20; [void]$sin.Children.Add((Sinal $st.Res[$i] ($i -eq $n))); $sin.VerticalAlignment = 'Center'
-      $x = @{ Nome = NomeOpcao $s.Id; Detalhe = $s.Porque; Estado = $(if ($st.Res[$i]) { $Elo.Txt["passo$($st.Res[$i])"] }); Cor = $st.Res[$i] }
+      $x = @{ Nome = NomeOpcao $s.Id; Detalhe = $s.Porque; Estado = $(if ($st.Res[$i]) { $Elo.Txt["passo$($st.Res[$i])"] }); Cor = $(if ($st.Res[$i] -eq 'pulado') { 'dim' } else { $st.Res[$i] }) }
       $b = Peca Button Linha $i (Conteudo $x $s.Id $sin) $x.Nome $x; if ($i -eq $n) { $b.Background = $pincel.escolhido }
       [void]$c.Passos.Children.Add($b); if ($i -lt 12) { Anima $b O 0, 1 (140 + 45 * $i) }; $i++
     }
@@ -5564,7 +5586,7 @@ $TT_JanelaCodigo = {
     foreach ($x in [regex]::Matches($Txt, '\bop\S{1,2}o ([A-Z1-9])\b')) { $k = $x.Groups[1].Value; if ($k -cne $st.Tecla -and $k -cnotin $st.Citadas -and $todas.Id -ccontains $k) { $st.Citadas += $k } }
   }
   function Tratar($m) {
-    if ($st.Ir -and $m.T -in 'lista', 'escolha', 'campo', 'continua') { $Elo.Respostas.Add('0'); return }
+    if (($st.Ir -or $st.Pulando) -and $m.T -in 'lista', 'escolha', 'campo', 'continua') { $Elo.Respostas.Add('0'); return }
     switch ($m.T) {
       'atividade' { EventoAt $m.Nome $m.Estado $m.Cor $m.Detalhe }
       'dados' {
@@ -5643,6 +5665,12 @@ $TT_JanelaCodigo = {
           else { $u = $prox -eq $st.Cam.Passos.Count - 1; @($(if ($u) { $Elo.Txt.verCaminho } else { 'Resolvido' }), "$($Elo.Txt.proximo): $(NomeOpcao $st.Cam.Passos[$prox].Id)") })
         if ($c.Sintoma) { RegistrarAtividade $v; $Elo.Reinicio = $m.Reiniciar }
         Barra '' dim $b[0] $b[1] 'fim'
+        if ($st.Pulando) {
+          $st.Pulando = $false
+          if (-not $st.Res[$st.Passo]) { $st.Res[$st.Passo] = 'pulado' }
+          if ((Proximo) -lt 0) { Caminho } else { Seguir }
+          return
+        }
         if ($sai) { if ($foi) { Secao } else { Voltar }; return }
         [void](Desfecho); $c.Atalhos.Children.Clear()
         foreach ($k in @($st.Citadas | Where-Object { $prox -lt 0 -or $_ -ne $st.Cam.Passos[$prox].Id }) | Select-Object -First 3) { [void]$c.Atalhos.Children.Add((Peca Button Etiqueta $k "Abrir $k  $([char]0xB7)  $(NomeOpcao $k)" "Abrir $(NomeOpcao $k)")) }
@@ -5725,6 +5753,11 @@ $TT_JanelaCodigo = {
         $x.Visibility = $(if ($v) { 'Visible' } else { 'Collapsed' }); $n += [int]$v
       }
       $c.Estado.Text = $(if ($n) { '' } else { 'Nada com esse nome.' })
+    })
+    $c.Pular.Add_Click({
+      if ((Cedo) -or $st.Passo -lt 0 -or $st.Espera -notin 'lista', 'escolha') { return }
+      $st.Pulando = $true
+      Cancelar
     })
     $c.Principal.Add_Click({
       if (Cedo) { return }
@@ -5867,7 +5900,7 @@ function New-TTElo {
   $txt = @{   # textos fixos da janela, que precisam de acento
     andamento = '{0} de {1} passos feitos'; subCaminho = 'Siga na ordem, ou abra direto o passo que precisar. Resolveu antes? Use Resolvido.'
     fimCaminho = 'Caminho completo. Se o problema continua, escolha outro ou use os grupos da esquerda.'
-    passook = 'feito'; passoaviso = 'com aviso'; passoerro = 'com erro'; passoDe = 'passo {0} de {1}'; novo = 'Novo atendimento'; verCaminho = 'Ver o caminho'; proximo = 'Proximo'
+    passopulado = 'pulado'; passook = 'feito'; passoaviso = 'com aviso'; passoerro = 'com erro'; passoDe = 'passo {0} de {1}'; novo = 'Novo atendimento'; verCaminho = 'Ver o caminho'; proximo = 'Proximo'
     ok = 'Pronto'; aviso = 'Pronto, com avisos'; erro = 'Algo falhou'; achou = 'Problema encontrado'; dados = 'Dados do chamado'
     teclas = 'No teclado: S aceita, N recusa.'; lendo = 'Leia o aviso enquanto o botao enche.'; armou = 'Toque de novo para confirmar.'; desarmou = 'O tempo passou e nada foi feito.'; sozinho = 'Sem resposta, volta ao que era em'
     fechar = 'A tarefa ainda nao terminou. Fechar mesmo assim?'; fecharEfeito = 'O trabalho pode ficar pela metade: feche so se ela travou. Programas que ela abriu podem continuar rodando.'; forcar = 'Fechar agora'

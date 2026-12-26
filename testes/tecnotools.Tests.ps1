@@ -1549,6 +1549,41 @@ Describe 'BIOS Dell (WMI simulado)' {
         Set-TTBios 'ThermalManagement' 'UltraPerformance' | Should Be $true
         Assert-MockCalled Invoke-CimMethod -Exactly 0 -Scope It
     }
+    Context 'luz do teclado' {
+        $luz = [pscustomobject]@{ AttributeName = 'KeyboardIllumination'; CurrentValue = 'Bright'; DefaultValue = 'Dim'; PossibleValue = @('Disabled', 'Dim', 'Bright') },
+            [pscustomobject]@{ AttributeName = 'KbdBacklightTimeoutAc'; CurrentValue = '10s'; DefaultValue = '10s'; PossibleValue = @('5s', '10s', 'Never') },
+            [pscustomobject]@{ AttributeName = 'KbdBacklightTimeoutBatt'; CurrentValue = 'Never'; DefaultValue = '10s'; PossibleValue = @('5s', '10s', 'Never') }
+        Mock Clear-TTTela { }
+        Mock Show-TTCabecalho { }
+        Mock Wait-TT { }
+        Mock Set-TTBios { $script:fez += "$Nome=$Valor"; $true }
+        BeforeEach { $script:fez = @(); $script:TT_BiosDell = @{}; $luz | ForEach-Object { $script:TT_BiosDell[$_.AttributeName] = $_ } }
+        AfterEach { $script:TT_BiosDell = $null; $script:TT_Janela = $null }
+
+        It 'o menu B muda o brilho e o tempo de cada fonte; Enter mantem o atual e numero errado nao grava' {
+            $script:resp = New-Object Collections.Queue
+            foreach ($x in '4', '1', '5', '3', '6', '1', '4', '', '5', '9', '7', '0') { $script:resp.Enqueue($x) }
+            Mock Read-TT { $script:resp.Dequeue() }
+            Show-TTMenuBios
+            $script:resp.Count | Should Be 0
+            $script:fez -join ' ' | Should Be 'KeyboardIllumination=Disabled KbdBacklightTimeoutAc=Never KbdBacklightTimeoutBatt=5s KeyboardIllumination=Bright'
+        }
+        It 'na janela, cada linha mostra o valor de agora, e o modelo sem luz nao mostra as linhas' {
+            $script:TT_Janela = @{}
+            Mock Read-TTUma { $script:linhas = @($Itens | ForEach-Object { "$($_.Id) $($_.Estado)" }) -join '|'; '0' }
+            Show-TTMenuBios; $script:linhas | Should Be '4 Bright|5 10s|6 Never'
+            $script:TT_BiosDell = @{ ThermalManagement = [pscustomobject]@{ CurrentValue = 'Cool' } }
+            Show-TTMenuBios; $script:linhas | Should Be '1 Cool'
+        }
+        It 'Restaurar padroes mostra a luz indo para o padrao que a BIOS informa, e cancelar nao grava' {
+            Mock Show-TTEnergia { }
+            Mock Read-TTSimNao { $false }   # so ate a confirmacao: dali em diante a funcao muda a energia do PC de verdade
+            Mock Write-TTMuda { $script:muda += "$Rotulo $De>$Para" }
+            $script:muda = @(); Restore-TTPadroes
+            ($script:muda -match '^Luz') -join '|' | Should Be 'Luz do teclado Bright>Dim|Luz na tomada apaga em 10s>10s|Luz na bateria apaga em Never>10s'
+            $script:fez.Count | Should Be 0
+        }
+    }
 }
 
 Describe 'BIOS Lenovo (WMI simulado)' {
@@ -2193,6 +2228,16 @@ Describe 'Janela (opcao J)' {
         Proximo | Should Be 1   # os dados do chamado copiados no comeco nao encerram o caminho
         Escreveu dim 'Cancelado. Nada foi apagado.'; Tratar @{ T = 'fim' }
         $st.Res[1] | Should BeNullOrEmpty
+        function Seguir { $st.Destino = Proximo }
+        function Caminho { $st.Destino = -1 }
+        $st.Res[2] = $null; $st.Pulando = $true; $st.Cancelou = $true
+        Tratar @{ T = 'fim' }
+        $st.Res[1] | Should Be 'pulado'
+        $st.Destino | Should Be 2
+        $st.Pulando | Should Be $false
+        $st.Res[2] = 'ok'; $st.Pulando = $true
+        Tratar @{ T = 'fim' }
+        $st.Destino | Should Be -1
         $st.Fez = 1; Tratar @{ T = 'fim' }   # saiu pelo Voltar, mas ja tinha feito
         $st.Res[1] | Should Be 'ok'
         $st.Res[1] = $null; $st.Fim = $true; Proximo | Should Be -1
